@@ -76,6 +76,20 @@ CREATE TABLE IF NOT EXISTS incidents (
   started_at TEXT NOT NULL,
   ended_at TEXT
 );
+CREATE TABLE IF NOT EXISTS incident_records (
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  closed_at TEXT,
+  PRIMARY KEY(workspace_id, project_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_incident_records_scope_status_time
+  ON incident_records(workspace_id, project_id, status, started_at);
 CREATE TABLE IF NOT EXISTS telemetry_snapshots (
   id TEXT PRIMARY KEY,
   incident_id TEXT,

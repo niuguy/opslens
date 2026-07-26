@@ -262,6 +262,24 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		queryResults[0].StartLine <= 1 {
 		t.Fatalf("unexpected Prometheus query search: %+v", queryResults)
 	}
+	for _, incident := range []struct {
+		id    string
+		title string
+	}{
+		{id: "incident-prometheus-e2e", title: "Prometheus payment failures"},
+		{id: "incident-loki-e2e", title: "Loki payment failures"},
+		{id: "incident-e2e", title: "Replay payment failures"},
+	} {
+		runBinary(
+			t,
+			binary,
+			project,
+			environment,
+			"incident", "create", incident.title,
+			"--id", incident.id,
+			"--start", "2026-07-26T09:00:00Z",
+		)
+	}
 	prometheusJSON := runBinary(
 		t,
 		binary,
@@ -411,6 +429,63 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		afterObservationAnswer.Embeddings != counts.Embeddings ||
 		afterObservationAnswer.Responses != counts.Responses+1 {
 		t.Fatalf("unexpected OpenAI calls for observation answer: before=%+v after=%+v", counts, afterObservationAnswer)
+	}
+	detailJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"incident", "show", "incident-e2e", "--json",
+	)
+	var detail struct {
+		Incident     domain.Incident            `json:"incident"`
+		Observations []domain.ObservationWindow `json:"observations"`
+	}
+	if err := json.Unmarshal([]byte(detailJSON), &detail); err != nil {
+		t.Fatalf("decode incident detail: %v\n%s", err, detailJSON)
+	}
+	if detail.Incident.Status != domain.IncidentStatusOpen ||
+		len(detail.Observations) != 1 ||
+		detail.Observations[0].ID != "e2e-capture" {
+		t.Fatalf("unexpected incident detail: %+v", detail)
+	}
+	closeJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"incident", "close", "incident-e2e",
+		"--summary", "Payment connectivity recovered.",
+		"--end", "2026-07-26T09:30:00Z",
+		"--json",
+	)
+	var closed domain.Incident
+	if err := json.Unmarshal([]byte(closeJSON), &closed); err != nil {
+		t.Fatalf("decode closed incident: %v\n%s", err, closeJSON)
+	}
+	if closed.Status != domain.IncidentStatusClosed ||
+		closed.Summary != "Payment connectivity recovered." {
+		t.Fatalf("unexpected closed incident: %+v", closed)
+	}
+	incidentSearchJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "incident",
+		"--incident", "incident-e2e",
+		"--json",
+		"connectivity recovered",
+	)
+	var incidentResults []domain.SearchResult
+	if err := json.Unmarshal([]byte(incidentSearchJSON), &incidentResults); err != nil {
+		t.Fatalf("decode incident search: %v\n%s", err, incidentSearchJSON)
+	}
+	if len(incidentResults) != 1 ||
+		incidentResults[0].EvidenceKind != domain.EvidenceKindIncident {
+		t.Fatalf("unexpected incident search: %+v", incidentResults)
 	}
 }
 

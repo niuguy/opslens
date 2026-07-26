@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,6 +49,7 @@ func newRootCommand(version string) *cobra.Command {
 		newAskCommand(),
 		newStatsCommand(),
 		newCatalogCommand(),
+		newIncidentCommand(),
 		newTelemetryCommand(),
 	)
 	return root
@@ -263,7 +266,7 @@ func newSearchCommand() *cobra.Command {
 		&evidenceKind,
 		"evidence-kind",
 		"",
-		"filter evidence: document, service, signal, query, or observation",
+		"filter evidence: document, service, signal, query, incident, or observation",
 	)
 	return cmd
 }
@@ -324,7 +327,7 @@ func newAskCommand() *cobra.Command {
 		&evidenceKind,
 		"evidence-kind",
 		"",
-		"filter evidence: document, service, signal, query, or observation",
+		"filter evidence: document, service, signal, query, incident, or observation",
 	)
 	return cmd
 }
@@ -351,7 +354,7 @@ func newRetrievalService(
 	}
 	if kind != "" && !kind.Valid() {
 		return nil, fmt.Errorf(
-			"invalid evidence kind %q; expected document, service, signal, query, or observation",
+			"invalid evidence kind %q; expected document, service, signal, query, incident, or observation",
 			kindName,
 		)
 	}
@@ -691,6 +694,284 @@ func plural(count int, singular, plural string) string {
 	return plural
 }
 
+func newIncidentCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "incident",
+		Short: "Manage incident lifecycles and their bounded observations",
+	}
+	cmd.AddCommand(
+		newIncidentCreateCommand(),
+		newIncidentListCommand(),
+		newIncidentShowCommand(),
+		newIncidentCloseCommand(),
+	)
+	return cmd
+}
+
+func newIncidentCreateCommand() *cobra.Command {
+	var id string
+	var summary string
+	var startValue string
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "create <title>",
+		Short: "Create an open incident",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			startedAt := time.Now().UTC()
+			var err error
+			if strings.TrimSpace(startValue) != "" {
+				startedAt, err = parseTelemetryTime("--start", startValue)
+				if err != nil {
+					return err
+				}
+			}
+			if strings.TrimSpace(id) == "" {
+				id, err = newIncidentID(startedAt)
+				if err != nil {
+					return err
+				}
+			}
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			incident := domain.Incident{
+				ID:          id,
+				WorkspaceID: r.cfg.Catalog.WorkspaceID,
+				ProjectID:   r.cfg.Catalog.ProjectID,
+				Status:      domain.IncidentStatusOpen,
+				Title:       args[0],
+				Summary:     summary,
+				StartedAt:   startedAt.UTC(),
+				UpdatedAt:   startedAt.UTC(),
+			}
+			if err := r.store.CreateIncident(cmd.Context(), incident); err != nil {
+				return err
+			}
+			if err := r.store.ReplaceEvidenceProjection(
+				cmd.Context(),
+				evidencepkg.Incident(incident),
+			); err != nil {
+				return err
+			}
+			return writeIncident(cmd, incident, outputJSON)
+		},
+	}
+	cmd.Flags().StringVar(&id, "id", "", "incident ID; generated when omitted")
+	cmd.Flags().StringVar(&summary, "summary", "", "initial incident summary")
+	cmd.Flags().StringVar(&startValue, "start", "", "RFC3339 incident start; defaults to now")
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	return cmd
+}
+
+func newIncidentListCommand() *cobra.Command {
+	var statusName string
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List incidents in the configured workspace and project",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			status := domain.IncidentStatus(statusName)
+			if status != "" && !status.Valid() {
+				return fmt.Errorf("invalid incident status %q; expected open or closed", statusName)
+			}
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			incidents, err := r.store.Incidents(cmd.Context(), domain.IncidentFilter{
+				WorkspaceID: r.cfg.Catalog.WorkspaceID,
+				ProjectID:   r.cfg.Catalog.ProjectID,
+				Status:      status,
+			})
+			if err != nil {
+				return err
+			}
+			if incidents == nil {
+				incidents = []domain.Incident{}
+			}
+			if outputJSON {
+				encoder := json.NewEncoder(cmd.OutOrStdout())
+				encoder.SetIndent("", "  ")
+				return encoder.Encode(incidents)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Incidents (%d):\n", len(incidents))
+			for _, incident := range incidents {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"- %s  %s  %s  started=%s\n",
+					incident.ID,
+					incident.Status,
+					incident.Title,
+					incident.StartedAt.Format(time.RFC3339Nano),
+				)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&statusName, "status", "", "filter by status: open or closed")
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	return cmd
+}
+
+type incidentDetail struct {
+	Incident     domain.Incident            `json:"incident"`
+	Observations []domain.ObservationWindow `json:"observations"`
+}
+
+func newIncidentShowCommand() *cobra.Command {
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "show <incident-id>",
+		Short: "Show an incident and its bounded observations",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			incident, found, err := r.store.Incident(
+				cmd.Context(),
+				r.cfg.Catalog.WorkspaceID,
+				r.cfg.Catalog.ProjectID,
+				args[0],
+			)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return fmt.Errorf("incident %q was not found", args[0])
+			}
+			observations, err := r.store.ObservationWindows(
+				cmd.Context(),
+				domain.ObservationFilter{
+					WorkspaceID: incident.WorkspaceID,
+					ProjectID:   incident.ProjectID,
+					IncidentID:  incident.ID,
+				},
+			)
+			if err != nil {
+				return err
+			}
+			if observations == nil {
+				observations = []domain.ObservationWindow{}
+			}
+			if outputJSON {
+				encoder := json.NewEncoder(cmd.OutOrStdout())
+				encoder.SetIndent("", "  ")
+				return encoder.Encode(incidentDetail{
+					Incident:     incident,
+					Observations: observations,
+				})
+			}
+			if err := writeIncident(cmd, incident, false); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Observations (%d):\n", len(observations))
+			for _, observation := range observations {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"- %s  provider=%s  service=%s  window=%s..%s\n",
+					observation.ID,
+					observation.Provider,
+					observation.ServiceKey,
+					observation.StartTime.Format(time.RFC3339Nano),
+					observation.EndTime.Format(time.RFC3339Nano),
+				)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	return cmd
+}
+
+func newIncidentCloseCommand() *cobra.Command {
+	var summary string
+	var endValue string
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "close <incident-id>",
+		Short: "Close an open incident",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			closedAt := time.Now().UTC()
+			var err error
+			if strings.TrimSpace(endValue) != "" {
+				closedAt, err = parseTelemetryTime("--end", endValue)
+				if err != nil {
+					return err
+				}
+			}
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			incident, err := r.store.CloseIncident(
+				cmd.Context(),
+				r.cfg.Catalog.WorkspaceID,
+				r.cfg.Catalog.ProjectID,
+				args[0],
+				summary,
+				closedAt.UTC(),
+			)
+			if err != nil {
+				return err
+			}
+			if err := r.store.ReplaceEvidenceProjection(
+				cmd.Context(),
+				evidencepkg.Incident(incident),
+			); err != nil {
+				return err
+			}
+			return writeIncident(cmd, incident, outputJSON)
+		},
+	}
+	cmd.Flags().StringVar(&summary, "summary", "", "final summary; preserves the current summary when omitted")
+	cmd.Flags().StringVar(&endValue, "end", "", "RFC3339 close time; defaults to now")
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	return cmd
+}
+
+func writeIncident(cmd *cobra.Command, incident domain.Incident, outputJSON bool) error {
+	if outputJSON {
+		encoder := json.NewEncoder(cmd.OutOrStdout())
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(incident)
+	}
+	fmt.Fprintf(
+		cmd.OutOrStdout(),
+		"Incident: %s\nStatus: %s\nTitle: %s\nStarted: %s\n",
+		incident.ID,
+		incident.Status,
+		incident.Title,
+		incident.StartedAt.Format(time.RFC3339Nano),
+	)
+	if incident.ClosedAt != nil {
+		fmt.Fprintf(cmd.OutOrStdout(), "Closed: %s\n", incident.ClosedAt.Format(time.RFC3339Nano))
+	}
+	if incident.Summary != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), "Summary: %s\n", incident.Summary)
+	}
+	return nil
+}
+
+func newIncidentID(startedAt time.Time) (string, error) {
+	random := make([]byte, 4)
+	if _, err := rand.Read(random); err != nil {
+		return "", fmt.Errorf("generate incident ID: %w", err)
+	}
+	return "incident-" +
+		startedAt.UTC().Format("20060102T150405Z") +
+		"-" + hex.EncodeToString(random), nil
+}
+
 func newTelemetryCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "telemetry",
@@ -1013,6 +1294,30 @@ func persistObservation(
 	observation.WorkspaceID = r.cfg.Catalog.WorkspaceID
 	observation.ProjectID = r.cfg.Catalog.ProjectID
 	observation.IncidentID = incidentID
+	if incidentID != "" {
+		incident, found, err := r.store.Incident(
+			ctx,
+			observation.WorkspaceID,
+			observation.ProjectID,
+			incidentID,
+		)
+		if err != nil {
+			return domain.ObservationWindow{}, err
+		}
+		if !found {
+			return domain.ObservationWindow{}, fmt.Errorf(
+				"incident %q was not found; create it before capture",
+				incidentID,
+			)
+		}
+		if incident.Status != domain.IncidentStatusOpen {
+			return domain.ObservationWindow{}, fmt.Errorf(
+				"incident %q is %s; telemetry can only be attached to open incidents",
+				incidentID,
+				incident.Status,
+			)
+		}
+	}
 	if strings.TrimSpace(observationID) != "" {
 		observation.ID = observationID
 	}

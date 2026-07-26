@@ -60,6 +60,9 @@ Implemented and verified:
   and compact observations.
 - `search` and `ask` filters for service, incident, and evidence kind, with
   observation-grounded built-binary answer coverage.
+- Workspace/project-scoped incident create, list, show, and close workflows.
+- Open-incident validation for telemetry attachment, incident-to-observation
+  listing, and rebuildable searchable incident lifecycle evidence.
 - Backend-neutral `store.Store` interface for the future MongoDB adapter.
 
 Current commands:
@@ -74,6 +77,10 @@ opslens stats
 opslens catalog build [manifest]
 opslens catalog import-prometheus <rules.yml> --service <key>
 opslens catalog list
+opslens incident create <title>
+opslens incident list
+opslens incident show <incident-id>
+opslens incident close <incident-id>
 opslens telemetry query-prometheus --query <name-or-id> --service <key> --start <time> --end <time>
 opslens telemetry query-loki --query <name-or-id> --service <key> --start <time> --end <time>
 opslens telemetry replay <jsonl> --service <key> --start <time> --end <time>
@@ -202,11 +209,12 @@ docs/architecture.md                 architecture and MongoDB boundary
   configured models are accessible.
 - No retrieval evaluation corpus exists beyond focused unit tests and the sample
   smoke test.
-- No telemetry adapters, incidents CLI, lab controller, or scenario runner yet.
+- No trace adapter, incident capture orchestration, lab controller, or scenario
+  runner yet.
 - Operational evidence projections are lexical-only; embedding provider/model/
   dimension metadata and re-embedding are not implemented yet.
-- Stored observations can be fetched by ID but not listed by incident, service,
-  or time range.
+- Stored observations can be fetched by ID and listed by incident, service, or
+  provider, but not yet by arbitrary time range.
 - Manifest citations currently reference the complete manifest line range rather
   than the individual service or signal object.
 - No migrations table/versioning mechanism beyond idempotent schema creation.
@@ -479,10 +487,20 @@ Implementation started on 2026-07-26:
 - Added `telemetry query-loki`, bearer or basic authentication, optional
   `X-Scope-OrgID`, catalog alignment, compact observation persistence/search,
   fake-server integration tests, and built-binary E2E coverage.
+- Added backend-neutral incident lifecycle records plus scoped SQLite create,
+  retrieve, list, and close operations.
+- Added `incident create`, `incident list`, `incident show`, and `incident close`.
+  Incident detail resolves all attached observations, and captures can attach
+  only to an existing open incident.
+- Added rebuildable searchable incident evidence and integration/E2E coverage
+  for create, replay/capture, show, close, status filtering, retrieval, scope
+  isolation, and rejection of post-close telemetry.
 
-Next executable step: add incident lifecycle commands that group one or more
-bounded observations and make incident-scoped investigation the primary
-workflow, while keeping provider adapters storage-independent.
+Next executable step: add incident-scoped investigation assembly that retrieves
+the incident lifecycle, every bounded observation, and relevant static catalog
+and runbook evidence as one explicit evidence set for `ask`. Record the
+observation IDs used by each answer so the later MongoDB backend and evaluation
+runner preserve identical provenance.
 
 ## Controlled incident lab
 
@@ -603,14 +621,16 @@ When opening a new task:
 2. Read `README.md`, `PLAN.md`, and `docs/architecture.md`.
 3. Run the verification baseline.
 4. Check `git status` before editing; preserve unrelated user changes.
-5. Continue with incident lifecycle commands; keep v0.2 retrieval hardening as a
-   parallel prerequisite before production use.
+5. Continue with incident-scoped investigation assembly and answer provenance;
+   keep v0.2 retrieval hardening as a parallel prerequisite before production
+   use.
 6. Re-run the demo smoke test as soon as the first change is executable.
 7. Keep the final answer explicit about what was verified with the real OpenAI
    API versus fakes.
 
 Suggested continuation prompt:
 
-> Continue OpsLens from PLAN.md. Add incident create/list/close workflows around
-> bounded observations, keep raw telemetry external, run integration/E2E tests
-> early, and preserve identical SQLite/MongoDB domain and store boundaries.
+> Continue OpsLens from PLAN.md. Assemble incident-scoped investigation evidence
+> from lifecycle, bounded observations, catalog context, and runbooks; record the
+> observation IDs used by answers, keep raw telemetry external, and preserve
+> identical SQLite/MongoDB domain and store boundaries.

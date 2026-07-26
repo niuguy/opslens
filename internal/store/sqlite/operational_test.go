@@ -240,6 +240,91 @@ func TestObservationWindowRoundTripAndScopeIsolation(t *testing.T) {
 	} else if found {
 		t.Fatal("observation lookup crossed workspace boundary")
 	}
+	windows, err := s.ObservationWindows(ctx, domain.ObservationFilter{
+		WorkspaceID: "workspace-a",
+		ProjectID:   "checkout",
+		IncidentID:  "incident-1",
+		ServiceKey:  "shop/payment",
+		Provider:    "prometheus+loki",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(windows) != 1 || !reflect.DeepEqual(windows[0], want) {
+		t.Fatalf("unexpected filtered observation windows: %+v", windows)
+	}
+}
+
+func TestIncidentLifecycleRoundTripAndScopeIsolation(t *testing.T) {
+	ctx := context.Background()
+	s := openMigratedStore(t)
+	start := time.Date(2026, 7, 26, 9, 0, 0, 0, time.UTC)
+	want := domain.Incident{
+		ID:          "incident-1",
+		WorkspaceID: "workspace-a",
+		ProjectID:   "checkout",
+		Status:      domain.IncidentStatusOpen,
+		Title:       "Checkout payment failures",
+		Summary:     "Customers cannot complete checkout.",
+		StartedAt:   start,
+		UpdatedAt:   start,
+	}
+	if err := s.CreateIncident(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := s.Incident(ctx, "workspace-a", "checkout", "incident-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found || !reflect.DeepEqual(got, want) {
+		t.Fatalf("incident round trip mismatch: got=%+v want=%+v", got, want)
+	}
+	if _, found, err := s.Incident(ctx, "workspace-b", "checkout", "incident-1"); err != nil {
+		t.Fatal(err)
+	} else if found {
+		t.Fatal("incident lookup crossed workspace boundary")
+	}
+	incidents, err := s.Incidents(ctx, domain.IncidentFilter{
+		WorkspaceID: "workspace-a",
+		ProjectID:   "checkout",
+		Status:      domain.IncidentStatusOpen,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(incidents) != 1 || incidents[0].ID != want.ID {
+		t.Fatalf("unexpected incident list: %+v", incidents)
+	}
+
+	closedAt := start.Add(30 * time.Minute)
+	closed, err := s.CloseIncident(
+		ctx,
+		"workspace-a",
+		"checkout",
+		"incident-1",
+		"Payment endpoint recovered.",
+		closedAt,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closed.Status != domain.IncidentStatusClosed ||
+		closed.Summary != "Payment endpoint recovered." ||
+		closed.ClosedAt == nil ||
+		!closed.ClosedAt.Equal(closedAt) ||
+		!closed.UpdatedAt.Equal(closedAt) {
+		t.Fatalf("unexpected closed incident: %+v", closed)
+	}
+	if _, err := s.CloseIncident(
+		ctx,
+		"workspace-a",
+		"checkout",
+		"incident-1",
+		"",
+		closedAt.Add(time.Minute),
+	); err == nil || !strings.Contains(err.Error(), "already closed") {
+		t.Fatalf("expected already-closed error, got %v", err)
+	}
 }
 
 func TestPutObservationWindowRejectsUnboundedTimeRange(t *testing.T) {

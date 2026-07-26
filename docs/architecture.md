@@ -222,8 +222,10 @@ multi-user deployments, higher write concurrency, and larger vector corpora.
 
 ## Next vertical slice
 
-1. Add incident lifecycle commands around one or more captured observations.
-2. Join incident queries and answers to all observation IDs in that incident.
+1. Assemble incident queries and answers from the lifecycle record, all bounded
+   observations, relevant catalog definitions, and runbooks.
+2. Persist the observation IDs and evidence references used by each incident
+   answer so provenance is backend-independent.
 3. Add projection embedding metadata and controlled re-embedding.
 4. Add a bounded trace-reference adapter.
 5. Add a scenario runner with reversible command/HTTP fault controls.

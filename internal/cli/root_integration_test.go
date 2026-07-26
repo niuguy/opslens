@@ -401,6 +401,12 @@ func TestCLIIntegrationPrometheusTelemetryWorkflow(t *testing.T) {
 	configurePrometheus(t, project, server.URL)
 	chdirForTest(t, project)
 	runCLICommand(t, "catalog", "build")
+	runCLICommand(
+		t,
+		"incident", "create", "Payment failures",
+		"--id", "incident-prometheus",
+		"--start", "2026-07-26T09:00:00Z",
+	)
 
 	captureJSON := runCLICommand(
 		t,
@@ -542,6 +548,12 @@ func TestCLIIntegrationLokiTelemetryWorkflow(t *testing.T) {
 	configureLoki(t, project, server.URL)
 	chdirForTest(t, project)
 	runCLICommand(t, "catalog", "build")
+	runCLICommand(
+		t,
+		"incident", "create", "Payment log failures",
+		"--id", "incident-loki",
+		"--start", "2026-07-26T09:00:00Z",
+	)
 
 	captureJSON := runCLICommand(
 		t,
@@ -629,6 +641,13 @@ func TestCLIIntegrationTelemetryReplayWorkflow(t *testing.T) {
 	}, "\n")+"\n")
 	chdirForTest(t, project)
 	runCLICommand(t, "catalog", "build")
+	runCLICommand(
+		t,
+		"incident", "create", "Payment replay failure",
+		"--id", "incident-1",
+		"--summary", "Checkout cannot reach payment.",
+		"--start", "2026-07-26T09:00:00Z",
+	)
 
 	replayOutput := runCLICommand(
 		t,
@@ -688,6 +707,65 @@ func TestCLIIntegrationTelemetryReplayWorkflow(t *testing.T) {
 		results[0].IncidentID != "incident-1" ||
 		results[0].Path != "observation:capture-1" {
 		t.Fatalf("unexpected observation search: %+v", results)
+	}
+	detailOutput := runCLICommand(t, "incident", "show", "incident-1", "--json")
+	var detail incidentDetail
+	if err := json.Unmarshal([]byte(detailOutput), &detail); err != nil {
+		t.Fatalf("decode incident detail: %v\n%s", err, detailOutput)
+	}
+	if detail.Incident.Status != domain.IncidentStatusOpen ||
+		len(detail.Observations) != 1 ||
+		detail.Observations[0].ID != "capture-1" {
+		t.Fatalf("unexpected incident detail: %+v", detail)
+	}
+	closeOutput := runCLICommand(
+		t,
+		"incident", "close", "incident-1",
+		"--summary", "Payment connectivity recovered.",
+		"--end", "2026-07-26T09:30:00Z",
+		"--json",
+	)
+	var closed domain.Incident
+	if err := json.Unmarshal([]byte(closeOutput), &closed); err != nil {
+		t.Fatalf("decode closed incident: %v\n%s", err, closeOutput)
+	}
+	if closed.Status != domain.IncidentStatusClosed ||
+		closed.Summary != "Payment connectivity recovered." {
+		t.Fatalf("unexpected closed incident: %+v", closed)
+	}
+	listOutput := runCLICommand(t, "incident", "list", "--status", "closed", "--json")
+	var incidents []domain.Incident
+	if err := json.Unmarshal([]byte(listOutput), &incidents); err != nil {
+		t.Fatalf("decode incident list: %v\n%s", err, listOutput)
+	}
+	if len(incidents) != 1 || incidents[0].ID != "incident-1" {
+		t.Fatalf("unexpected incident list: %+v", incidents)
+	}
+	_, replayErr := executeCLICommand(
+		"telemetry", "replay", "incident.jsonl",
+		"--service", "shop/payment",
+		"--start", "2026-07-26T09:00:00Z",
+		"--end", "2026-07-26T09:01:00Z",
+		"--incident", "incident-1",
+		"--id", "capture-after-close",
+	)
+	if replayErr == nil || !strings.Contains(replayErr.Error(), "telemetry can only be attached to open incidents") {
+		t.Fatalf("expected closed incident capture rejection, got %v", replayErr)
+	}
+	incidentSearchOutput := runCLICommand(
+		t,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "incident",
+		"--incident", "incident-1",
+		"--json",
+		"connectivity recovered",
+	)
+	if err := json.Unmarshal([]byte(incidentSearchOutput), &results); err != nil {
+		t.Fatalf("decode incident search: %v\n%s", err, incidentSearchOutput)
+	}
+	if len(results) != 1 || results[0].EvidenceKind != domain.EvidenceKindIncident {
+		t.Fatalf("unexpected incident search: %+v", results)
 	}
 
 	stats := runCLICommand(t, "stats")
@@ -837,6 +915,14 @@ func chdirForTest(t *testing.T, directory string) {
 
 func runCLICommand(t *testing.T, args ...string) string {
 	t.Helper()
+	stdout, err := executeCLICommand(args...)
+	if err != nil {
+		t.Fatalf("opslens %s: %v", strings.Join(args, " "), err)
+	}
+	return stdout
+}
+
+func executeCLICommand(args ...string) (string, error) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	cmd := newRootCommand("test")
@@ -844,7 +930,13 @@ func runCLICommand(t *testing.T, args ...string) string {
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stderr)
 	if err := cmd.Execute(); err != nil {
-		t.Fatalf("opslens %s: %v\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), err, stdout.String(), stderr.String())
+		return stdout.String(), fmt.Errorf(
+			"opslens %s: %w\nstdout:\n%s\nstderr:\n%s",
+			strings.Join(args, " "),
+			err,
+			stdout.String(),
+			stderr.String(),
+		)
 	}
-	return stdout.String()
+	return stdout.String(), nil
 }

@@ -240,6 +240,179 @@ ORDER BY service_key, kind, name, source_path, start_line, id`,
 	return signals, rows.Err()
 }
 
+func (s *Store) CreateIncident(ctx context.Context, incident domain.Incident) error {
+	if err := validateIncident(incident); err != nil {
+		return err
+	}
+	var closedAt any
+	if incident.ClosedAt != nil {
+		closedAt = formatTime(*incident.ClosedAt)
+	}
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO incident_records(
+  workspace_id, project_id, id, status, title, summary, started_at, updated_at,
+  closed_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		incident.WorkspaceID, incident.ProjectID, incident.ID,
+		string(incident.Status), incident.Title, incident.Summary,
+		formatTime(incident.StartedAt), formatTime(incident.UpdatedAt), closedAt)
+	if err != nil {
+		return fmt.Errorf("create incident %q: %w", incident.ID, err)
+	}
+	return nil
+}
+
+func (s *Store) Incident(
+	ctx context.Context,
+	workspaceID string,
+	projectID string,
+	id string,
+) (domain.Incident, bool, error) {
+	if strings.TrimSpace(workspaceID) == "" ||
+		strings.TrimSpace(projectID) == "" ||
+		strings.TrimSpace(id) == "" {
+		return domain.Incident{}, false, errors.New("workspace, project, and incident ID are required")
+	}
+	incident, err := scanIncident(s.db.QueryRowContext(ctx, `
+SELECT id, workspace_id, project_id, status, title, summary, started_at,
+       updated_at, closed_at
+FROM incident_records
+WHERE workspace_id = ? AND project_id = ? AND id = ?`,
+		workspaceID, projectID, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Incident{}, false, nil
+	}
+	if err != nil {
+		return domain.Incident{}, false, err
+	}
+	return incident, true, nil
+}
+
+func (s *Store) Incidents(
+	ctx context.Context,
+	filter domain.IncidentFilter,
+) ([]domain.Incident, error) {
+	if strings.TrimSpace(filter.WorkspaceID) == "" ||
+		strings.TrimSpace(filter.ProjectID) == "" {
+		return nil, errors.New("incident workspace and project are required")
+	}
+	if filter.Status != "" && !filter.Status.Valid() {
+		return nil, fmt.Errorf("invalid incident status %q", filter.Status)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, workspace_id, project_id, status, title, summary, started_at,
+       updated_at, closed_at
+FROM incident_records
+WHERE workspace_id = ? AND project_id = ?
+  AND (? = '' OR status = ?)
+ORDER BY started_at DESC, id`,
+		filter.WorkspaceID, filter.ProjectID,
+		string(filter.Status), string(filter.Status))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var incidents []domain.Incident
+	for rows.Next() {
+		incident, err := scanIncident(rows)
+		if err != nil {
+			return nil, err
+		}
+		incidents = append(incidents, incident)
+	}
+	return incidents, rows.Err()
+}
+
+func (s *Store) CloseIncident(
+	ctx context.Context,
+	workspaceID string,
+	projectID string,
+	id string,
+	summary string,
+	closedAt time.Time,
+) (domain.Incident, error) {
+	if strings.TrimSpace(workspaceID) == "" ||
+		strings.TrimSpace(projectID) == "" ||
+		strings.TrimSpace(id) == "" ||
+		closedAt.IsZero() {
+		return domain.Incident{}, errors.New(
+			"workspace, project, incident ID, and close time are required",
+		)
+	}
+	current, found, err := s.Incident(ctx, workspaceID, projectID, id)
+	if err != nil {
+		return domain.Incident{}, err
+	}
+	if !found {
+		return domain.Incident{}, fmt.Errorf("incident %q was not found", id)
+	}
+	if current.Status != domain.IncidentStatusOpen {
+		return domain.Incident{}, fmt.Errorf("incident %q is already %s", id, current.Status)
+	}
+	if closedAt.Before(current.StartedAt) {
+		return domain.Incident{}, errors.New("incident close time cannot precede start time")
+	}
+	result, err := s.db.ExecContext(ctx, `
+UPDATE incident_records
+SET status = ?, summary = CASE WHEN ? = '' THEN summary ELSE ? END,
+    updated_at = ?, closed_at = ?
+WHERE workspace_id = ? AND project_id = ? AND id = ? AND status = ?`,
+		string(domain.IncidentStatusClosed), summary, summary,
+		formatTime(closedAt), formatTime(closedAt),
+		workspaceID, projectID, id, string(domain.IncidentStatusOpen))
+	if err != nil {
+		return domain.Incident{}, fmt.Errorf("close incident %q: %w", id, err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return domain.Incident{}, err
+	}
+	if changed == 0 {
+		incident, found, err := s.Incident(ctx, workspaceID, projectID, id)
+		if err != nil {
+			return domain.Incident{}, err
+		}
+		if !found {
+			return domain.Incident{}, fmt.Errorf("incident %q was not found", id)
+		}
+		return domain.Incident{}, fmt.Errorf("incident %q is already %s", id, incident.Status)
+	}
+	incident, _, err := s.Incident(ctx, workspaceID, projectID, id)
+	return incident, err
+}
+
+type scanner interface {
+	Scan(...any) error
+}
+
+func scanIncident(row scanner) (domain.Incident, error) {
+	var incident domain.Incident
+	var status, startedAt, updatedAt string
+	var closedAt sql.NullString
+	if err := row.Scan(
+		&incident.ID, &incident.WorkspaceID, &incident.ProjectID, &status,
+		&incident.Title, &incident.Summary, &startedAt, &updatedAt, &closedAt,
+	); err != nil {
+		return domain.Incident{}, err
+	}
+	incident.Status = domain.IncidentStatus(status)
+	var err error
+	if incident.StartedAt, err = parseTime(startedAt); err != nil {
+		return domain.Incident{}, fmt.Errorf("decode incident start: %w", err)
+	}
+	if incident.UpdatedAt, err = parseTime(updatedAt); err != nil {
+		return domain.Incident{}, fmt.Errorf("decode incident update: %w", err)
+	}
+	if closedAt.Valid {
+		value, err := parseTime(closedAt.String)
+		if err != nil {
+			return domain.Incident{}, fmt.Errorf("decode incident close: %w", err)
+		}
+		incident.ClosedAt = &value
+	}
+	return incident, nil
+}
+
 func (s *Store) PutObservationWindow(ctx context.Context, window domain.ObservationWindow) error {
 	if err := validateObservationWindow(window); err != nil {
 		return err
@@ -314,43 +487,88 @@ func (s *Store) ObservationWindow(
 		return domain.ObservationWindow{}, false, errors.New("workspace, project, and observation window ID are required")
 	}
 
-	var window domain.ObservationWindow
-	var startedAt, endedAt, capturedAt string
-	var filters, logs, metrics, traces, unmatched string
-	var expiresAt sql.NullString
-	err := s.db.QueryRowContext(ctx, `
+	window, err := scanObservation(s.db.QueryRowContext(ctx, `
 SELECT id, workspace_id, project_id, incident_id, service_key, provider,
        started_at, ended_at, captured_at, summary, source_query, source_url,
        filters_json, representative_logs_json, metric_summaries_json,
        trace_references_json, unmatched_signals_json, expires_at
 FROM observation_windows
 WHERE workspace_id = ? AND project_id = ? AND id = ?`,
-		workspaceID, projectID, id).Scan(
-		&window.ID, &window.WorkspaceID, &window.ProjectID, &window.IncidentID,
-		&window.ServiceKey, &window.Provider, &startedAt, &endedAt, &capturedAt,
-		&window.Summary, &window.SourceQuery, &window.SourceURL, &filters, &logs,
-		&metrics, &traces, &unmatched, &expiresAt,
-	)
+		workspaceID, projectID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.ObservationWindow{}, false, nil
 	}
 	if err != nil {
 		return domain.ObservationWindow{}, false, err
 	}
+	return window, true, nil
+}
 
+func (s *Store) ObservationWindows(
+	ctx context.Context,
+	filter domain.ObservationFilter,
+) ([]domain.ObservationWindow, error) {
+	if strings.TrimSpace(filter.WorkspaceID) == "" ||
+		strings.TrimSpace(filter.ProjectID) == "" {
+		return nil, errors.New("observation workspace and project are required")
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, workspace_id, project_id, incident_id, service_key, provider,
+       started_at, ended_at, captured_at, summary, source_query, source_url,
+       filters_json, representative_logs_json, metric_summaries_json,
+       trace_references_json, unmatched_signals_json, expires_at
+FROM observation_windows
+WHERE workspace_id = ? AND project_id = ?
+  AND (? = '' OR incident_id = ?)
+  AND (? = '' OR service_key = ?)
+  AND (? = '' OR provider = ?)
+ORDER BY started_at, id`,
+		filter.WorkspaceID, filter.ProjectID,
+		filter.IncidentID, filter.IncidentID,
+		filter.ServiceKey, filter.ServiceKey,
+		filter.Provider, filter.Provider)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var windows []domain.ObservationWindow
+	for rows.Next() {
+		window, err := scanObservation(rows)
+		if err != nil {
+			return nil, err
+		}
+		windows = append(windows, window)
+	}
+	return windows, rows.Err()
+}
+
+func scanObservation(row scanner) (domain.ObservationWindow, error) {
+	var window domain.ObservationWindow
+	var startedAt, endedAt, capturedAt string
+	var filters, logs, metrics, traces, unmatched string
+	var expiresAt sql.NullString
+	if err := row.Scan(
+		&window.ID, &window.WorkspaceID, &window.ProjectID, &window.IncidentID,
+		&window.ServiceKey, &window.Provider, &startedAt, &endedAt, &capturedAt,
+		&window.Summary, &window.SourceQuery, &window.SourceURL, &filters, &logs,
+		&metrics, &traces, &unmatched, &expiresAt,
+	); err != nil {
+		return domain.ObservationWindow{}, err
+	}
+	var err error
 	if window.StartTime, err = parseTime(startedAt); err != nil {
-		return domain.ObservationWindow{}, false, fmt.Errorf("decode observation start: %w", err)
+		return domain.ObservationWindow{}, fmt.Errorf("decode observation start: %w", err)
 	}
 	if window.EndTime, err = parseTime(endedAt); err != nil {
-		return domain.ObservationWindow{}, false, fmt.Errorf("decode observation end: %w", err)
+		return domain.ObservationWindow{}, fmt.Errorf("decode observation end: %w", err)
 	}
 	if window.CapturedAt, err = parseTime(capturedAt); err != nil {
-		return domain.ObservationWindow{}, false, fmt.Errorf("decode observation capture time: %w", err)
+		return domain.ObservationWindow{}, fmt.Errorf("decode observation capture time: %w", err)
 	}
 	if expiresAt.Valid {
 		value, err := parseTime(expiresAt.String)
 		if err != nil {
-			return domain.ObservationWindow{}, false, fmt.Errorf("decode observation expiration: %w", err)
+			return domain.ObservationWindow{}, fmt.Errorf("decode observation expiration: %w", err)
 		}
 		window.ExpiresAt = &value
 	}
@@ -365,10 +583,10 @@ WHERE workspace_id = ? AND project_id = ? AND id = ?`,
 		"unmatched signals":   {unmatched, &window.UnmatchedSignals},
 	} {
 		if err := json.Unmarshal([]byte(value.data), value.target); err != nil {
-			return domain.ObservationWindow{}, false, fmt.Errorf("decode observation %s: %w", name, err)
+			return domain.ObservationWindow{}, fmt.Errorf("decode observation %s: %w", name, err)
 		}
 	}
-	return window, true, nil
+	return window, nil
 }
 
 func validateCatalogSnapshot(snapshot domain.CatalogSnapshot) error {
@@ -446,6 +664,36 @@ func validateSourceRef(ref domain.SourceRef, expectedPath string) error {
 func validateCatalogFilter(filter domain.CatalogFilter) error {
 	if strings.TrimSpace(filter.WorkspaceID) == "" || strings.TrimSpace(filter.ProjectID) == "" {
 		return errors.New("catalog workspace and project are required")
+	}
+	return nil
+}
+
+func validateIncident(incident domain.Incident) error {
+	if strings.TrimSpace(incident.ID) == "" ||
+		strings.TrimSpace(incident.WorkspaceID) == "" ||
+		strings.TrimSpace(incident.ProjectID) == "" ||
+		strings.TrimSpace(incident.Title) == "" {
+		return errors.New("incident ID, workspace, project, and title are required")
+	}
+	if !incident.Status.Valid() {
+		return fmt.Errorf("incident %q has invalid status %q", incident.ID, incident.Status)
+	}
+	if incident.StartedAt.IsZero() || incident.UpdatedAt.IsZero() {
+		return errors.New("incident start and update times are required")
+	}
+	if incident.UpdatedAt.Before(incident.StartedAt) {
+		return errors.New("incident update time cannot precede start time")
+	}
+	if incident.Status == domain.IncidentStatusOpen && incident.ClosedAt != nil {
+		return errors.New("open incident cannot have a close time")
+	}
+	if incident.Status == domain.IncidentStatusClosed {
+		if incident.ClosedAt == nil {
+			return errors.New("closed incident requires a close time")
+		}
+		if incident.ClosedAt.Before(incident.StartedAt) {
+			return errors.New("incident close time cannot precede start time")
+		}
 	}
 	return nil
 }

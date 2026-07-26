@@ -13,6 +13,7 @@ import (
 
 const (
 	OwnerKindCatalogSource = "catalog_source"
+	OwnerKindIncident      = "incident"
 	OwnerKindObservation   = "observation"
 )
 
@@ -133,6 +134,50 @@ func Catalog(snapshot domain.CatalogSnapshot) domain.EvidenceProjection {
 		})
 	}
 	return projection
+}
+
+func Incident(incident domain.Incident) domain.EvidenceProjection {
+	title := "Incident " + incident.ID + ": " + incident.Title
+	var content strings.Builder
+	fmt.Fprintf(&content, "Incident: %s\n", incident.ID)
+	fmt.Fprintf(&content, "Status: %s\n", incident.Status)
+	fmt.Fprintf(&content, "Title: %s\n", incident.Title)
+	fmt.Fprintf(
+		&content,
+		"Started: %s\n",
+		incident.StartedAt.UTC().Format(time.RFC3339Nano),
+	)
+	if incident.ClosedAt != nil {
+		fmt.Fprintf(
+			&content,
+			"Closed: %s\n",
+			incident.ClosedAt.UTC().Format(time.RFC3339Nano),
+		)
+	}
+	if incident.Summary != "" {
+		fmt.Fprintf(&content, "Summary: %s\n", incident.Summary)
+	}
+	document := domain.SearchEvidence{
+		ID:          "evidence:incident:" + incident.ID,
+		WorkspaceID: incident.WorkspaceID,
+		ProjectID:   incident.ProjectID,
+		OwnerKind:   OwnerKindIncident,
+		OwnerID:     incident.ID,
+		Kind:        domain.EvidenceKindIncident,
+		IncidentID:  incident.ID,
+		Title:       title,
+		Content:     content.String(),
+		Path:        "incident:" + incident.ID,
+		ContentHash: hash(title + "\x00" + content.String()),
+		UpdatedAt:   incident.UpdatedAt,
+	}
+	return domain.EvidenceProjection{
+		WorkspaceID: incident.WorkspaceID,
+		ProjectID:   incident.ProjectID,
+		OwnerKind:   OwnerKindIncident,
+		OwnerID:     incident.ID,
+		Documents:   []domain.SearchEvidence{document},
+	}
 }
 
 func Observation(window domain.ObservationWindow) domain.EvidenceProjection {

@@ -129,3 +129,32 @@ func TestObservationProjectionContainsOnlyCompactEvidence(t *testing.T) {
 		t.Fatalf("unexpected observation evidence: %+v", document)
 	}
 }
+
+func TestIncidentProjectionPreservesLifecycleAndScope(t *testing.T) {
+	start := time.Date(2026, 7, 26, 9, 0, 0, 0, time.UTC)
+	closed := start.Add(time.Hour)
+	projection := Incident(domain.Incident{
+		ID:          "incident-1",
+		WorkspaceID: "workspace-a",
+		ProjectID:   "checkout",
+		Status:      domain.IncidentStatusClosed,
+		Title:       "Checkout payment failures",
+		Summary:     "Payment recovered after the endpoint was corrected.",
+		StartedAt:   start,
+		UpdatedAt:   closed,
+		ClosedAt:    &closed,
+	})
+	if projection.OwnerKind != OwnerKindIncident ||
+		projection.OwnerID != "incident-1" ||
+		len(projection.Documents) != 1 {
+		t.Fatalf("unexpected incident projection: %+v", projection)
+	}
+	document := projection.Documents[0]
+	if document.Kind != domain.EvidenceKindIncident ||
+		document.IncidentID != "incident-1" ||
+		document.Path != "incident:incident-1" ||
+		!strings.Contains(document.Content, "Status: closed") ||
+		!strings.Contains(document.Content, "Payment recovered") {
+		t.Fatalf("unexpected incident evidence: %+v", document)
+	}
+}

@@ -18,11 +18,11 @@ backend can be added in phase two without changing the CLI or ingestion model.
 
 ## Status
 
-This is an MVP. It supports a complete local document RAG path plus bounded
-Prometheus and Loki range-query capture, but it does not yet query traces or run
-fault-injection scenarios. Its checked-in service, telemetry-signal, and
-PromQL/LogQL query catalog provides the static context joined to incident-time
-observations.
+This is an MVP. It supports a complete local document RAG path, incident
+lifecycle tracking, and bounded Prometheus and Loki range-query capture, but it
+does not yet query traces or run fault-injection scenarios. Its checked-in
+service, telemetry-signal, and PromQL/LogQL query catalog provides the static
+context joined to incident-time observations.
 
 ## Build
 
@@ -178,6 +178,36 @@ credentials:
 }
 ```
 
+## Incident investigations
+
+Create an incident before attaching telemetry to it:
+
+```bash
+opslens incident create "Checkout cannot reach payment" \
+  --id incident-123 \
+  --start 2026-07-26T09:00:00Z \
+  --summary "Payment requests are failing."
+
+# Run one or more bounded telemetry captures with --incident incident-123.
+
+opslens incident show incident-123 --json
+opslens ask --mode lexical \
+  --incident incident-123 \
+  "What evidence was captured for this incident?"
+
+opslens incident close incident-123 \
+  --end 2026-07-26T09:30:00Z \
+  --summary "Payment connectivity recovered."
+opslens incident list --status closed
+```
+
+Incident IDs are scoped to the configured workspace and project. A capture that
+uses `--incident` must reference an existing open incident; closed incidents
+reject new observations. `incident show` returns the lifecycle record together
+with every bounded observation attached to it. Creating and closing an incident
+also refreshes searchable incident evidence, while the original observation
+projections remain independently citable.
+
 ## Bounded Prometheus telemetry
 
 Execute one cataloged PromQL definition over an explicit inclusive time window:
@@ -270,8 +300,9 @@ document or vector index.
 ## Searching operational evidence
 
 Catalog commands create rebuildable search records for services, signal
-definitions, and query definitions. Telemetry capture commands do the same for
-compact observations, never for complete provider responses or raw JSONL events.
+definitions, and query definitions. Incident lifecycle and telemetry capture
+commands do the same for incident summaries and compact observations, never for
+complete provider responses or raw JSONL events.
 
 ```bash
 opslens search --mode lexical \
@@ -293,6 +324,11 @@ opslens ask --mode lexical \
   --evidence-kind observation \
   --incident incident-123 \
   "What failure evidence was captured?"
+
+opslens search --mode lexical \
+  --evidence-kind incident \
+  --incident incident-123 \
+  "connectivity recovered"
 ```
 
 Projected evidence is always filtered by the configured workspace and project.
@@ -335,6 +371,10 @@ opslens stats                  Display index size and embedding coverage
 opslens catalog build          Reconcile the checked-in service manifest
 opslens catalog import-prometheus  Import a checked-in Prometheus rule file
 opslens catalog list           List cataloged services, signals, and queries
+opslens incident create        Create an open incident
+opslens incident list          List incidents, optionally filtered by status
+opslens incident show          Show an incident and its bounded observations
+opslens incident close         Close an incident and update its summary
 opslens telemetry query-prometheus  Capture a bounded cataloged PromQL query
 opslens telemetry query-loki    Capture a bounded cataloged LogQL log query
 opslens telemetry replay       Capture a bounded JSONL observation
@@ -351,6 +391,7 @@ opslens search --mode hybrid --full "checkout payment failure"
 opslens search --mode lexical --evidence-kind signal --service shop/payment "failures"
 opslens search --mode lexical --evidence-kind query --service shop/payment "failure rate"
 opslens search --mode lexical --evidence-kind observation --incident incident-123 "errors"
+opslens search --mode lexical --evidence-kind incident --incident incident-123 "recovered"
 ```
 
 ## What gets indexed

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/feng/opslens/internal/domain"
 )
@@ -33,6 +34,14 @@ type CatalogStore interface {
 type ObservationStore interface {
 	PutObservationWindow(context.Context, domain.ObservationWindow) error
 	ObservationWindow(context.Context, string, string, string) (domain.ObservationWindow, bool, error)
+	ObservationWindows(context.Context, domain.ObservationFilter) ([]domain.ObservationWindow, error)
+}
+
+type IncidentStore interface {
+	CreateIncident(context.Context, domain.Incident) error
+	Incident(context.Context, string, string, string) (domain.Incident, bool, error)
+	Incidents(context.Context, domain.IncidentFilter) ([]domain.Incident, error)
+	CloseIncident(context.Context, string, string, string, string, time.Time) (domain.Incident, error)
 }
 
 // EvidenceStore owns rebuildable lexical projections of catalog and observation
@@ -48,6 +57,7 @@ type EvidenceStore interface {
 type OperationalStore interface {
 	Store
 	CatalogStore
+	IncidentStore
 	ObservationStore
 	EvidenceStore
 }

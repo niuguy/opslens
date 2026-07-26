@@ -1,0 +1,513 @@
+# OpsLens Continuation Plan
+
+Last updated: 2026-07-26
+
+This file is the handoff context for continuing OpsLens in a new Codex task or a
+fresh development session. Start by reading `README.md`, this file, and
+`docs/architecture.md`.
+
+## Product objective
+
+OpsLens is a language-independent, local-first operational knowledge and incident
+assistant. It should ingest selected project documentation and source code,
+retrieve relevant evidence with lexical and semantic search, and produce cited,
+grounded answers. Later phases add bounded live-telemetry queries, controlled
+failure scenarios, evaluation, and an optional shared MongoDB backend.
+
+The distribution goal is a single Go CLI binary. SQLite is the default embedded
+store; MongoDB is a phase-two backend for shared and larger deployments.
+
+## Current MVP state
+
+Implemented and verified:
+
+- One CGo-free Go binary using Go 1.25.
+- Cobra command tree.
+- Project initialization into `.opslens/`.
+- SQLite schema and migrations.
+- SQLite FTS5 lexical search.
+- Exact cosine vector search over float32 BLOBs in Go.
+- Reciprocal-rank fusion for hybrid retrieval.
+- OpenAI `/v1/embeddings` integration with batched ingestion.
+- OpenAI Responses API integration with evidence-only prompting and citations.
+- API-key loading from `OPENAI_API_KEY` without storing credentials in config.
+- Deterministic line-aware chunking with source line references.
+- Content-hash-based incremental ingestion.
+- Supported documentation, configuration, infrastructure, and source-code files.
+- Default exclusion of dependency, build, generated, and OpsLens directories.
+- Sample checkout/payment project.
+- Unit, SQLite integration, fake-OpenAI, and sample smoke tests.
+- In-process CLI integration and built-binary end-to-end OpenAI workflow tests.
+- Backend-neutral `store.Store` interface for the future MongoDB adapter.
+
+Current commands:
+
+```text
+opslens init [directory]
+opslens doctor
+opslens ingest [path]
+opslens search <query>
+opslens ask <question>
+opslens stats
+```
+
+## Verification baseline
+
+Run these before and after material changes:
+
+```bash
+cd /Users/feng/work/tinker/opslens
+gofmt -w $(find . -name '*.go')
+go vet ./...
+go test ./...
+make test-integration
+make test-e2e
+make verify-demo
+CGO_ENABLED=0 go build -trimpath -o /tmp/opslens ./cmd/opslens
+```
+
+At handoff, all commands passed. The smoke test performs:
+
+```text
+build binary
+  → initialize clean sample project
+  → ingest three files without embeddings
+  → verify document/chunk counts
+  → run FTS5 search
+  → assert the payment-unreachable runbook is returned
+```
+
+Live OpenAI API access has not been exercised from the sandbox. HTTP integration
+is covered by a deterministic fake transport, while the real smoke test
+deliberately uses `--no-embeddings`. A session with an API key should run a live
+acceptance test:
+
+```bash
+export OPENAI_API_KEY="your-api-key"
+make build
+
+tmp_project=$(mktemp -d)
+cp -R examples/demo/. "$tmp_project/"
+./dist/opslens init "$tmp_project"
+cd "$tmp_project"
+/Users/feng/work/tinker/opslens/dist/opslens ingest
+/Users/feng/work/tinker/opslens/dist/opslens search "checkout cannot reach payment"
+/Users/feng/work/tinker/opslens/dist/opslens ask "What should the operator inspect first?"
+```
+
+Expected answer: identify payment-service reachability or
+`PAYMENT_SERVICE_ADDR`, cite the runbook/README, and avoid unsupported causes.
+
+## Important architectural decisions
+
+1. SQLite remains the standalone default.
+2. Raw logs and continuous telemetry must not be copied into the durable vector
+   index. Query an observability backend for a bounded window, then persist only a
+   summary, representative errors, metric statistics, and source links.
+3. Source files remain authoritative in Git. SQLite stores selected searchable
+   chunks with path, hash, and line ranges.
+4. Lexical search is important for exact errors, identifiers, symbols, routes,
+   configuration keys, and environment variables.
+5. Vector search is important for intent and conceptual questions.
+6. Rank fusion belongs in `internal/retrieval`, not the CLI.
+7. Model APIs belong in `internal/model`; storage must not call models directly.
+8. Keep provider and storage interfaces small so SQLite, MongoDB, OpenAI, and
+   future providers can be replaced independently.
+9. Exact vector scanning is acceptable for the MVP. Benchmark before introducing
+   `sqlite-vec` or SQLite Vec1.
+10. Any future scenario command execution must use explicit argument arrays,
+    never shell interpolation, and require deliberate user authorization.
+
+## Code map
+
+```text
+cmd/opslens/main.go                 process entry point and version
+internal/cli/root.go                Cobra commands and output
+internal/config/config.go           config discovery and defaults
+internal/domain/types.go            backend-neutral records
+internal/domain/telemetry.go        service catalog and observation records
+internal/chunk/chunk.go              deterministic chunking
+internal/ingest/ingest.go            file discovery and incremental ingestion
+internal/model/openai.go             embeddings and Responses HTTP client
+internal/retrieval/retrieval.go      retrieval modes and rank fusion
+internal/store/store.go              backend contract
+internal/store/sqlite/sqlite.go      SQLite, FTS5, and exact vector implementation
+internal/store/sqlite/operational.go catalog reconciliation and observations
+examples/demo/                       checkout/payment sample project
+scripts/verify-demo.sh               deterministic end-to-end smoke test
+docs/architecture.md                 architecture and MongoDB boundary
+```
+
+## Known MVP gaps
+
+- Deleted or renamed source files are not pruned from the index.
+- `.gitignore` and `.opslensignore` are not parsed; only configured directory
+  exclusions and supported extensions are applied.
+- Code is chunked by line size rather than language-aware symbols.
+- Exact vector search is O(number of embedded chunks × dimensions).
+- Changing the configured embedding model does not automatically invalidate and
+  rebuild existing embeddings.
+- `doctor` checks the API key, OpenAI connectivity, and whether the exact
+  configured models are accessible.
+- No retrieval evaluation corpus exists beyond focused unit tests and the sample
+  smoke test.
+- No telemetry adapters, incidents CLI, lab controller, or scenario runner yet.
+- No migrations table/versioning mechanism beyond idempotent schema creation.
+- No release automation or signed cross-platform artifacts.
+- The module path is currently `github.com/feng/opslens`; confirm it before public
+  release.
+
+## Recommended next release: v0.2 retrieval hardening
+
+Keep the next release narrow. Complete these in order:
+
+### 1. Index reconciliation
+
+- Add an ingestion run ID or a `seen` set.
+- Add `opslens ingest --prune`.
+- Delete indexed documents inside the selected source scope that no longer exist.
+- Treat renames as delete plus insert unless content-hash identity is intentionally
+  introduced.
+- Add integration tests proving FTS and vectors disappear after pruning.
+
+### 2. Ignore rules and selection visibility
+
+- Parse `.opslensignore` with gitignore-style patterns.
+- Prefer `git ls-files` when inside a Git repository so ignored/untracked policy
+  can be explicit.
+- Add `opslens ingest --dry-run` showing include, exclude, unchanged, and oversized
+  decisions.
+- Never ingest `.env`, private keys, credentials, database files, binaries, or
+  files with detected secrets by default.
+
+### 3. Embedding lifecycle
+
+- Store embedding provider, model, dimension, and version in database metadata.
+- Refuse vector search across incompatible dimensions/models.
+- Add `opslens ingest --reembed`.
+- Batch embeddings without losing the entire ingestion run on one bad file.
+- Add progress reporting and cancellation handling.
+
+### 4. Retrieval evaluation
+
+- Add `eval/questions.json` for the demo project.
+- Include exact-error, vague-symptom, action, historical, negative, and
+  insufficient-evidence questions.
+- Implement `opslens eval run` producing JSON.
+- Measure Recall@5, reciprocal rank, citation coverage, latency, and unsupported
+  claims.
+- Compare lexical, vector, and hybrid strategies with the same corpus.
+
+### 5. Vector performance decision
+
+- Add a benchmark that generates 1k, 10k, and 50k vectors at realistic dimensions.
+- Record p50/p95 search latency and database size.
+- Keep exact Go search if it meets the local CLI target.
+- Otherwise add a `VectorIndex` adapter backed by pinned `sqlite-vec`; do not leak
+  extension-specific types into domain or CLI packages.
+
+v0.2 acceptance criteria:
+
+```text
+fresh sample ingest passes
+second ingest does no embedding work
+modified file replaces old FTS/vector entries
+deleted file is removed with --prune
+live OpenAI hybrid search passes
+ask produces citations that map to existing path/line ranges
+evaluation JSON is stable enough for CI thresholds
+```
+
+## Next vertical slice: service and telemetry context
+
+Build a static telemetry catalog before connecting live observability systems.
+The catalog explains which operational signals the codebase intends to emit;
+bounded live queries later attach incident-time observations to those definitions.
+This keeps the implementation language-independent and makes offline fixtures,
+SQLite, and a future shared MongoDB backend use the same domain records.
+
+### Identity and domain records
+
+- Scope every record with `workspace_id` and `project_id`.
+- Identify a service by a stable `service_key`, initially
+  `<service.namespace>/<service.name>`.
+- Retain source path and line ranges for every definition extracted from code or
+  configuration.
+- Treat source files as authoritative. Reprocessing one source atomically replaces
+  its previous catalog records, so renamed or removed signals disappear.
+- Preserve unresolved signals instead of guessing a service; surface them for
+  review and allow later reconciliation.
+
+Initial backend-neutral records:
+
+```go
+type Service struct {
+    ID, WorkspaceID, ProjectID, Key, Namespace, Name string
+    DisplayName, SourcePath, ContentHash              string
+}
+
+type SignalDefinition struct {
+    ID, WorkspaceID, ProjectID, ServiceKey string
+    Kind, Name, Description, Unit          string
+    Template, Instrument, Severity         string
+    AttributeKeys                          []string
+    Source                                 SourceRef
+}
+
+type ObservationWindow struct {
+    ID, WorkspaceID, ProjectID, IncidentID string
+    ServiceKey, Provider, Summary           string
+    StartTime, EndTime, CapturedAt          time.Time
+    SourceQuery, SourceURL                  string
+    RepresentativeLogs                     []LogObservation
+    MetricSummaries                        []MetricSummary
+    TraceReferences                        []TraceReference
+}
+```
+
+Signal kinds begin with `log`, `metric`, `span`, and `alert`. Definitions describe
+instrumentation; observations contain bounded evidence captured during an
+investigation.
+
+### Static catalog inputs
+
+Start with explicit and deterministic inputs, then add language-aware extractors:
+
+1. An OpsLens project/service manifest.
+2. Prometheus rules and alert definitions.
+3. OpenTelemetry Collector and service configuration.
+4. Dashboard and checked-in PromQL/LogQL query definitions.
+5. Conservative source-code extraction for known logging, metric, and tracing
+   APIs, always retaining confidence and source references.
+
+Never infer a production fact solely from a source-code match. The catalog should
+distinguish explicit configuration from heuristic extraction.
+
+### Live telemetry boundary
+
+```go
+type TelemetrySource interface {
+    CaptureWindow(
+        context.Context,
+        TimeWindow,
+        TelemetryFilter,
+    ) (ObservationWindow, error)
+}
+
+type FaultController interface {
+    Enable(context.Context, Scenario) error
+    Disable(context.Context, Scenario) error
+}
+```
+
+Initial telemetry sources:
+
+- JSONL files/stdin for deterministic replay and tests.
+- Docker logs for the sample environment.
+- Prometheus range queries for selected metrics.
+- Loki queries for bounded log windows.
+- OTLP-compatible traces or an existing Jaeger/Tempo API.
+
+Adapters query external systems and return normalized domain objects. They must
+not call SQLite or MongoDB directly.
+
+### Persistence and retrieval policy
+
+- Keep continuous raw events in the existing observability backend.
+- Persist the provider, exact source query, time window, filters, source URL, and
+  capture time so evidence is reproducible.
+- Group errors by fingerprint and keep only representative log records.
+- Persist metric statistics rather than every sample.
+- Persist trace identifiers and source links rather than full trace payloads.
+- Vector-index durable summaries, catalog descriptions, postmortems, and
+  representative evidence; do not vector-index continuous raw telemetry.
+- If raw fallback storage is required for a demo or replay, isolate it in an
+  ephemeral table or collection with short retention and no durable search index.
+- Retrieve exact log templates, metric names, label keys, and identifiers
+  lexically; use vector search for symptoms, intent, and related concepts.
+
+### Incremental delivery plan
+
+1. Add backend-neutral catalog and observation records plus small store
+   capabilities.
+2. Implement atomic catalog-source reconciliation and observation-window
+   persistence in SQLite.
+3. Add a service manifest and catalog command with JSON output.
+4. Extract checked-in Prometheus rules and explicit query definitions.
+5. Add static signal retrieval with source citations.
+6. Add JSONL replay and an incident-capture integration/E2E fixture.
+7. Add bounded Prometheus and Loki adapters.
+8. Join live observations to catalog definitions by project, service key, signal
+   identity, labels, and source references.
+9. Add incident workflows and evaluate answers against hidden scenario truth.
+
+Initial commands:
+
+```text
+opslens catalog build
+opslens catalog list
+opslens incident create
+opslens incident capture --since 10m
+opslens incident close
+opslens incident list
+opslens telemetry query
+```
+
+Acceptance criteria:
+
+```text
+reprocessing one source prunes its removed service and signal definitions
+catalog records retain valid source path and line ranges
+observation windows preserve provider, query, filters, and bounded timestamps
+representative logs and metric summaries round-trip through SQLite
+raw production telemetry is not copied into the durable vector index
+the same domain fixtures can exercise SQLite and MongoDB store conformance tests
+incident answers cite both signal definitions and captured observations
+```
+
+Implementation started on 2026-07-26:
+
+- Added backend-neutral service, signal-definition, source-reference, and bounded
+  observation-window records.
+- Split catalog and observation persistence into small store capabilities while
+  preserving the existing document/search `Store` contract.
+- Added SQLite tables and atomic source-scoped catalog reconciliation.
+- Added SQLite compact observation-window persistence for representative logs,
+  metric summaries, trace references, query provenance, and expiration metadata.
+- Added integration coverage for pruning, scope isolation, atomic rejection of
+  invalid replacements, bounded windows, and full observation round trips.
+
+Next executable step: add an explicit project/service manifest format and a
+`catalog build` command that reconciles it into these store capabilities.
+
+## Controlled incident lab
+
+Use the OpenTelemetry Astronomy Shop only after the telemetry interfaces work on
+the small sample project.
+
+Planned command:
+
+```bash
+opslens lab run payment-unreachable --duration 5m --evaluate
+```
+
+Required state machine:
+
+```text
+check prerequisites
+  → start/wait for healthy demo
+  → collect baseline
+  → enable reversible fault
+  → run load
+  → capture bounded telemetry
+  → create incident evidence
+  → retrieve and answer blind symptom questions
+  → evaluate against hidden ground truth
+  → disable fault in guaranteed cleanup
+  → verify system is healthy
+```
+
+Start with three scenarios:
+
+1. Payment service unreachable.
+2. Recommendation-service cache/memory failure.
+3. Kafka lag/queue problems.
+
+## MongoDB phase two
+
+Do not begin until SQLite retrieval and evaluation are stable enough to provide a
+meaningful comparison. MongoDB is the shared catalog, operational-knowledge, and
+incident-evidence store; it is not the primary log, metric, or trace backend.
+
+### Collection model
+
+Use typed source-of-truth collections:
+
+```text
+projects                 workspace and repository configuration
+services                 canonical service identities and ownership
+signal_definitions       log, metric, span, and alert definitions
+documents / chunks       existing documentation and code evidence
+query_templates          checked-in PromQL, LogQL, trace, and dashboard queries
+incidents                incident lifecycle and conclusions
+observation_windows      bounded, compact evidence captured from live sources
+evaluations              retrieval and answer-quality results
+conversations            optional shared investigation history
+search_documents         rebuildable projection for unified lexical/vector search
+telemetry_events_ephemeral  optional short-TTL replay or fallback data
+```
+
+Keep authoritative records typed instead of creating one polymorphic evidence
+collection. Build `search_documents` as a derived projection containing common
+scope, kind, service, source reference, searchable text, and embedding fields.
+This permits one retrieval pipeline without losing validation or lifecycle rules
+for the underlying records.
+
+Every shared record and every search index entry must include `workspace_id` and
+`project_id`. Apply tenant, visibility, project, service, evidence-kind, incident,
+and time-window filters inside lexical and vector queries before ranking. Begin
+with shared collections; isolate unusually large or high-write tenants only when
+measurements justify it.
+
+### MongoDB implementation outline
+
+1. Split the current broad store contract into small knowledge, catalog, incident,
+   and search capabilities without making telemetry adapters storage-aware.
+2. Build backend-neutral store conformance fixtures and run them against SQLite.
+3. Extend storage config with a tagged SQLite/MongoDB union.
+4. Add `internal/store/mongodb` implementing document, catalog reconciliation,
+   observation-window, incident, and statistics capabilities.
+5. Create unique indexes for stable record identities and compound scope indexes
+   beginning with `workspace_id` and `project_id`.
+6. Maintain the derived `search_documents` projection transactionally or with an
+   explicit, retryable indexing job.
+7. Implement lexical retrieval with MongoDB Search and semantic retrieval with
+   MongoDB Vector Search, including mandatory tenant prefilters.
+8. Initially keep reciprocal-rank fusion in Go to preserve identical behaviour
+   across backends.
+9. Add native `$rankFusion` and reranking only as capability-gated strategies
+   where the selected deployment supports them.
+10. Run the same evaluation corpus against SQLite and MongoDB and compare recall,
+    citation accuracy, ingestion time, freshness, p95 latency, storage, tenant
+    isolation, and operational complexity.
+
+An optional `telemetry_events_ephemeral` collection may use MongoDB time-series
+storage and TTL retention for bounded replay/demo data. Do not depend on change
+streams for that collection; incident completion and summarization remain
+explicit workflows. Durable `observation_windows` store summaries and references,
+not an unbounded copy of raw events.
+
+MongoDB must remain optional. The standalone SQLite binary should continue to
+work without Docker or a server.
+
+## Packaging roadmap
+
+- Add build-time version, commit, and date through `-ldflags`.
+- Add GoReleaser for macOS/Linux/Windows and amd64/arm64.
+- Produce checksums and SBOMs.
+- Keep the default build CGo-free until a measured vector-index requirement
+  justifies native extensions.
+- Do not bundle model files in the executable. Use the configured OpenAI API
+  models.
+- Do not store credentials in config; reference environment-variable names.
+
+## Resume checklist
+
+When opening a new task:
+
+1. Confirm `/Users/feng/work/tinker/opslens` is the active writable workspace.
+2. Read `README.md`, `PLAN.md`, and `docs/architecture.md`.
+3. Run the verification baseline.
+4. Check `git status` before editing; preserve unrelated user changes.
+5. Continue the service/telemetry catalog vertical slice selected above; keep v0.2
+   retrieval hardening as a parallel prerequisite before live production adapters.
+6. Re-run the demo smoke test as soon as the first change is executable.
+7. Keep the final answer explicit about what was verified with the real OpenAI
+   API versus fakes.
+
+Suggested continuation prompt:
+
+> Continue OpsLens from PLAN.md. Continue the service and telemetry context
+> vertical slice: add the next catalog input or JSONL observation fixture, keep
+> raw telemetry external, run integration/E2E tests early, and preserve identical
+> SQLite/MongoDB domain and store boundaries.

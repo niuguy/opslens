@@ -1,0 +1,134 @@
+# Architecture
+
+## MVP flow
+
+```text
+Files and source code
+        ↓
+Deterministic line-aware chunking
+        ↓
+Optional OpenAI batch embeddings
+        ↓
+SQLite documents + chunks
+        ├── FTS5 lexical index
+        └── float32 vector BLOBs
+                    ↓
+       Lexical and cosine retrieval
+                    ↓
+        Reciprocal-rank fusion
+                    ↓
+   OpenAI Responses answer + citations
+```
+
+Exact vector search currently scans embedded chunks in Go. This keeps the first
+binary CGo-free and is appropriate for a local MVP. Measure before replacing it;
+`sqlite-vec` or SQLite Vec1 can be added behind the `VectorIndex` boundary when
+corpora make the exact scan too slow.
+
+## Boundaries
+
+- `internal/ingest` owns file discovery, hashing, and chunk creation.
+- `internal/model` owns embedding and generation APIs.
+- `internal/store` defines small document, catalog, observation, and search
+  capabilities.
+- `internal/store/sqlite` implements the MVP backend.
+- `internal/retrieval` owns retrieval modes and rank fusion.
+- `internal/cli` only translates commands into application calls.
+
+The domain package contains backend-neutral records. No CLI command constructs
+SQL directly.
+
+## Service and telemetry context
+
+OpsLens first builds a static catalog of services and operational signals from
+explicit project manifests, checked-in observability configuration, queries, and
+conservative source extraction:
+
+```text
+Git/source/configuration
+        ↓
+Service + signal definitions with source references
+        ↓
+Source-scoped catalog reconciliation
+        ↓
+SQLite locally / MongoDB when shared
+```
+
+Live providers remain separate:
+
+```text
+Prometheus / Loki / Tempo / JSONL replay
+        ↓ bounded provider query
+ObservationWindow
+  ├── provider, query, filters, and time range
+  ├── representative log fingerprints
+  ├── metric summaries
+  └── trace references
+        ↓
+Incident evidence and retrieval
+```
+
+Telemetry adapters produce backend-neutral `ObservationWindow` values and never
+call a database directly. Continuous raw telemetry remains in the observability
+backend. Durable stores receive compact observations and source links; only a
+short-retention demo/replay fallback may hold raw events.
+
+## Phase two: MongoDB
+
+Add `internal/store/mongodb` implementing the same narrow store capabilities as
+SQLite:
+
+```text
+DocumentHash
+ReplaceDocument
+DeleteDocument
+ReconcileCatalogSource
+Services
+SignalDefinitions
+PutObservationWindow
+ObservationWindow
+LexicalSearch
+VectorSearch
+Stats
+```
+
+Use typed collections for projects, services, signal definitions, documents,
+chunks, incidents, observation windows, evaluations, and conversations. Maintain
+a rebuildable `search_documents` projection for unified lexical and semantic
+retrieval. Every shared record and search query is scoped by workspace and
+project; tenant filters are applied before ranking.
+
+The first MongoDB adapter should use normal collections for durable operational
+records, MongoDB Search for lexical retrieval, and MongoDB Vector Search for
+semantic retrieval. Keep reciprocal-rank fusion in Go initially for SQLite parity.
+A later capability-gated adapter can push fusion and reranking into MongoDB where
+the deployment supports those stages.
+
+An optional time-series collection with TTL may hold bounded replay/demo events.
+It must not become a mirror of production telemetry or a prerequisite for
+incident summarization.
+
+Backend selection will be configured as:
+
+```json
+{
+  "storage": {
+    "driver": "mongodb",
+    "database": "opslens",
+    "uriEnvironmentVariable": "MONGODB_URI"
+  }
+}
+```
+
+SQLite remains the standalone default. MongoDB is intended for shared indexes,
+multi-user deployments, higher write concurrency, and larger vector corpora.
+
+## Next vertical slice
+
+1. Add a project manifest describing services and explicit signal/query sources.
+2. Add `catalog build` and `catalog list` on the existing reconciliation store.
+3. Add JSONL observation replay with deterministic integration/E2E fixtures.
+4. Query Prometheus and Loki for bounded windows.
+5. Join observations to catalog definitions and make both retrievable.
+6. Add a scenario runner with reversible command/HTTP fault controls.
+7. Evaluate retrieval against hidden scenario ground truth.

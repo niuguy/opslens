@@ -319,6 +319,7 @@ func newAskCommand() *cobra.Command {
 			}
 			defer r.close()
 			var results []domain.SearchResult
+			var answer string
 			var warning *retrieval.VectorWarning
 			if incidentID != "" && evidenceKind == "" && serviceKey == "" {
 				documents := retrieval.New(
@@ -328,22 +329,46 @@ func newAskCommand() *cobra.Command {
 					r.cfg.Retrieval.VectorWeight,
 					r.cfg.Retrieval.Candidates,
 				)
-				bundle, assembleErr := investigation.New(
+				assembler := investigation.New(
 					r.store,
 					r.store,
 					documents,
 					r.cfg.Catalog.WorkspaceID,
 					r.cfg.Catalog.ProjectID,
-				).Assemble(cmd.Context(), incidentID, args[0], mode, limit)
-				results = bundle.Evidence
-				if errors.As(assembleErr, &warning) {
+				)
+				service := investigation.NewAnswerService(
+					assembler,
+					r.store,
+					r.generator,
+					investigation.AnswerServiceConfig{
+						WorkspaceID: r.cfg.Catalog.WorkspaceID,
+						ProjectID:   r.cfg.Catalog.ProjectID,
+						Provider:    r.cfg.Models.Answer.Provider,
+						Model:       r.cfg.Models.Answer.Model,
+						Now:         time.Now,
+						NewRecordID: newRecordID,
+					},
+				)
+				outcome, answerErr := service.Answer(
+					cmd.Context(),
+					investigation.AnswerRequest{
+						IncidentID:    incidentID,
+						Question:      args[0],
+						RetrievalMode: mode,
+						EvidenceLimit: limit,
+					},
+				)
+				if answerErr != nil {
+					return answerErr
+				}
+				results = outcome.Evidence
+				answer = outcome.Record.Answer
+				if outcome.Warning != nil && errors.As(outcome.Warning, &warning) {
 					fmt.Fprintf(
 						cmd.ErrOrStderr(),
 						"warning: %v; answering with lexical static context\n",
 						warning,
 					)
-				} else if assembleErr != nil {
-					return assembleErr
 				}
 			} else {
 				service, serviceErr := newRetrievalService(
@@ -361,40 +386,16 @@ func newAskCommand() *cobra.Command {
 				} else if err != nil {
 					return err
 				}
-			}
-			if len(results) == 0 {
-				return fmt.Errorf("no relevant evidence found; ingest documents, build the catalog, or capture telemetry first")
-			}
-			prompt := answerPrompt(args[0], results)
-			answer, err := r.generator.Generate(cmd.Context(), answerSystemPrompt, prompt)
-			if err != nil {
-				return err
-			}
-			if incidentID != "" {
-				references, observationIDs := investigation.References(results)
-				createdAt := time.Now().UTC()
-				answerID, err := newRecordID("answer", createdAt)
+				if len(results) == 0 {
+					return fmt.Errorf("no relevant evidence found; ingest documents, build the catalog, or capture telemetry first")
+				}
+				answer, err = r.generator.Generate(
+					cmd.Context(),
+					investigation.AnswerSystemPrompt,
+					investigation.AnswerPrompt(args[0], results),
+				)
 				if err != nil {
 					return err
-				}
-				if err := r.store.PutIncidentAnswer(
-					cmd.Context(),
-					domain.IncidentAnswer{
-						ID:             answerID,
-						WorkspaceID:    r.cfg.Catalog.WorkspaceID,
-						ProjectID:      r.cfg.Catalog.ProjectID,
-						IncidentID:     incidentID,
-						Question:       args[0],
-						Answer:         answer,
-						Provider:       r.cfg.Models.Answer.Provider,
-						Model:          r.cfg.Models.Answer.Model,
-						RetrievalMode:  mode,
-						Evidence:       references,
-						ObservationIDs: observationIDs,
-						CreatedAt:      createdAt,
-					},
-				); err != nil {
-					return fmt.Errorf("record incident answer provenance: %w", err)
 				}
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), answer)
@@ -1591,22 +1592,6 @@ func printResults(cmd *cobra.Command, results []domain.SearchResult, full bool) 
 		}
 		fmt.Fprintln(cmd.OutOrStdout(), indent(text, "   "))
 	}
-}
-
-const answerSystemPrompt = `You are OpsLens, an evidence-grounded engineering assistant.
-Answer only from the supplied evidence. Cite supporting evidence with [1], [2], etc.
-Do not invent causes, commands, or system behavior. If evidence is insufficient, say so explicitly.
-Prefer a concise diagnosis followed by concrete verification steps.`
-
-func answerPrompt(question string, results []domain.SearchResult) string {
-	var b strings.Builder
-	b.WriteString("Question:\n")
-	b.WriteString(question)
-	b.WriteString("\n\nEvidence:\n")
-	for i, result := range results {
-		fmt.Fprintf(&b, "\n[%d] %s\n%s\n", i+1, sourceLabel(result), result.Content)
-	}
-	return b.String()
 }
 
 func sourceLabel(result domain.SearchResult) string {

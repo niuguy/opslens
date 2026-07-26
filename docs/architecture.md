@@ -326,14 +326,12 @@ multi-user deployments, higher write concurrency, and larger vector corpora.
 
 ## Next vertical slice
 
-1. Move incident assembly and persistence orchestration behind reusable
-   application services.
-2. Add an Anthropic adapter conformance suite for the provider-neutral agent
-   contract.
-3. Add investigation-session, message, tool-execution, and typed outcome-link
+1. Add investigation-session, message, tool-execution, and typed outcome-link
    domain/store records without requiring an incident.
-4. Add intake normalization/redaction and `opslens inv [symptom]` with stdin.
-5. Add a bounded agent runner and read-only catalog/history tools.
-6. Add an explicit user-disposition step with authorized incident and remediation
+2. Add intake normalization/redaction and `opslens inv [symptom]` with stdin.
+3. Add an Anthropic adapter conformance suite for the provider-neutral agent
+   contract.
+4. Add a bounded agent runner and read-only catalog/history tools.
+5. Add an explicit user-disposition step with authorized incident and remediation
    issue creation, then Loki, metric, and alert-query tools.
-7. Add trajectory evaluation before traces, fault scenarios, or MongoDB.
+6. Add trajectory evaluation before traces, fault scenarios, or MongoDB.

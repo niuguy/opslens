@@ -73,6 +73,8 @@ Implemented and verified:
   migration of legacy OpenAI configuration.
 - Provider-neutral embedding, generation, and multi-turn agent/tool contracts.
   OpenAI remains the implemented embedding and answer adapter.
+- Reusable incident-answer application service owning evidence assembly, model
+  generation, and exact provenance persistence; Cobra only handles command I/O.
 - Backend-neutral `store.Store` interface for the future MongoDB adapter.
 
 Current commands:
@@ -518,16 +520,19 @@ Implementation started on 2026-07-26:
 - Added backend-neutral incident-answer and evidence-reference records, scoped
   SQLite persistence, and `incident show` answer history. Integration and
   built-binary E2E tests prove exact observation/document/catalog provenance.
+- Moved incident evidence assembly, answer generation, and provenance persistence
+  behind a reusable application service with deterministic unit coverage,
+  including vector-fallback warning behavior.
 
-Next executable step: move incident assembly and answer persistence behind
-reusable application services, then add investigation-session persistence and
-an intake path for `opslens inv [symptom]`/stdin. The first agent tools should be
-read-only catalog and historical-incident retrieval. An investigation does not
-implicitly become an incident: after reviewing the findings, the user chooses
-session-only, incident, remediation issue, or both, and selects the issue kind
-and target system. All record creation remains an explicit authorized action.
-Add the Anthropic adapter against the same provider-neutral agent conformance
-suite before live Loki/metric tools.
+Next executable step: add neutral investigation-session, message, tool-execution,
+and typed outcome-link domain/store records, followed by intake for
+`opslens inv [symptom]`/stdin. The first agent tools should be read-only catalog
+and historical-incident retrieval. An investigation does not implicitly become
+an incident: after reviewing the findings, the user chooses session-only,
+incident, remediation issue, or both, and selects the issue kind and target
+system. All record creation remains an explicit authorized action. Add the
+Anthropic adapter against the same provider-neutral agent conformance suite
+before live Loki/metric tools.
 
 ## Controlled incident lab
 

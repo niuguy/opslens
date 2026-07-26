@@ -123,6 +123,25 @@ captured metric names to the catalog, persists the `ObservationWindow`, and
 rebuilds its search projection. Exact PromQL and endpoint provenance are retained;
 raw samples are discarded after aggregation.
 
+The Loki adapter follows the same boundary for log evidence:
+
+```text
+QueryDefinition(logql)
+        ↓ exact name/ID + service + start/end + entry limit
+GET Loki /loki/api/v1/query_range
+        ↓ bounded streams response
+fingerprint duplicate lines + retain representative groups/counts
+        ↓
+SQLite observation_windows + searchable compact projection
+```
+
+It accepts bearer or basic authentication and an optional `X-Scope-OrgID`
+tenant, all read from environment variables named in configuration. Stream
+labels and structured metadata are retained only on representative records.
+Raw returned streams disappear after grouping. LogQL metric matrices are rejected
+until they can share an explicit metric-summary path rather than being confused
+with log evidence.
+
 ## Searchable evidence projection
 
 Catalog and observation records remain authoritative typed data. Each successful
@@ -203,9 +222,9 @@ multi-user deployments, higher write concurrency, and larger vector corpora.
 
 ## Next vertical slice
 
-1. Add a bounded Loki range-query adapter that consumes cataloged LogQL and
-   produces representative log fingerprints in an `ObservationWindow`.
-2. Add projection embedding metadata and controlled re-embedding.
-3. Add incident lifecycle commands around captured observations.
-4. Add a scenario runner with reversible command/HTTP fault controls.
-5. Evaluate retrieval against hidden scenario ground truth.
+1. Add incident lifecycle commands around one or more captured observations.
+2. Join incident queries and answers to all observation IDs in that incident.
+3. Add projection embedding metadata and controlled re-embedding.
+4. Add a bounded trace-reference adapter.
+5. Add a scenario runner with reversible command/HTTP fault controls.
+6. Evaluate retrieval against hidden scenario ground truth.

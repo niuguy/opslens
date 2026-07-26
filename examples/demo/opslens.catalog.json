@@ -31,7 +31,7 @@
       ],
       "queries": [
         {
-          "name": "checkout payment failure rate",
+          "name": "checkout_payment_failures_total",
           "language": "promql",
           "provider": "prometheus",
           "purpose": "incident",
@@ -39,7 +39,7 @@
           "description": "Measure the recent checkout payment failure rate."
         },
         {
-          "name": "checkout payment errors",
+          "name": "payment_request_failed",
           "language": "logql",
           "provider": "loki",
           "purpose": "incident",

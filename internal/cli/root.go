@@ -22,6 +22,7 @@ import (
 	storesqlite "github.com/feng/opslens/internal/store/sqlite"
 	"github.com/feng/opslens/internal/telemetry"
 	telemetryjsonl "github.com/feng/opslens/internal/telemetry/jsonl"
+	telemetryloki "github.com/feng/opslens/internal/telemetry/loki"
 	telemetryprometheus "github.com/feng/opslens/internal/telemetry/prometheus"
 	"github.com/spf13/cobra"
 )
@@ -696,6 +697,7 @@ func newTelemetryCommand() *cobra.Command {
 		Short: "Capture and inspect bounded telemetry evidence",
 	}
 	cmd.AddCommand(
+		newTelemetryLokiCommand(),
 		newTelemetryPrometheusCommand(),
 		newTelemetryReplayCommand(),
 		newTelemetryShowCommand(),
@@ -753,28 +755,7 @@ func newTelemetryReplayCommand() *cobra.Command {
 				return err
 			}
 
-			if outputJSON {
-				encoder := json.NewEncoder(cmd.OutOrStdout())
-				encoder.SetIndent("", "  ")
-				return encoder.Encode(observation)
-			}
-			fmt.Fprintf(
-				cmd.OutOrStdout(),
-				"Stored observation %s for %s (%s to %s)\n%s\n",
-				observation.ID,
-				observation.ServiceKey,
-				observation.StartTime.Format(time.RFC3339Nano),
-				observation.EndTime.Format(time.RFC3339Nano),
-				observation.Summary,
-			)
-			if len(observation.UnmatchedSignals) > 0 {
-				fmt.Fprintf(
-					cmd.OutOrStdout(),
-					"Unmatched catalog signals: %s\n",
-					strings.Join(observation.UnmatchedSignals, ", "),
-				)
-			}
-			return nil
+			return writeStoredObservation(cmd, observation, outputJSON)
 		},
 	}
 	cmd.Flags().StringVar(&serviceKey, "service", "", "service key to capture")
@@ -833,7 +814,11 @@ func newTelemetryPrometheusCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			query, err := selectCatalogQuery(queries, queryName)
+			query, err := selectCatalogQuery(
+				queries,
+				queryName,
+				domain.QueryLanguagePromQL,
+			)
 			if err != nil {
 				return err
 			}
@@ -862,28 +847,7 @@ func newTelemetryPrometheusCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if outputJSON {
-				encoder := json.NewEncoder(cmd.OutOrStdout())
-				encoder.SetIndent("", "  ")
-				return encoder.Encode(observation)
-			}
-			fmt.Fprintf(
-				cmd.OutOrStdout(),
-				"Stored observation %s for %s (%s to %s)\n%s\n",
-				observation.ID,
-				observation.ServiceKey,
-				observation.StartTime.Format(time.RFC3339Nano),
-				observation.EndTime.Format(time.RFC3339Nano),
-				observation.Summary,
-			)
-			if len(observation.UnmatchedSignals) > 0 {
-				fmt.Fprintf(
-					cmd.OutOrStdout(),
-					"Unmatched catalog signals: %s\n",
-					strings.Join(observation.UnmatchedSignals, ", "),
-				)
-			}
-			return nil
+			return writeStoredObservation(cmd, observation, outputJSON)
 		},
 	}
 	cmd.Flags().StringVar(&queryName, "query", "", "exact cataloged PromQL query name or ID")
@@ -897,9 +861,104 @@ func newTelemetryPrometheusCommand() *cobra.Command {
 	return cmd
 }
 
+func newTelemetryLokiCommand() *cobra.Command {
+	var queryName string
+	var serviceKey string
+	var startValue string
+	var endValue string
+	var limit int
+	var incidentID string
+	var observationID string
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "query-loki",
+		Short: "Capture a cataloged LogQL query over a bounded time window",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if strings.TrimSpace(queryName) == "" {
+				return errors.New("--query is required")
+			}
+			if strings.TrimSpace(serviceKey) == "" {
+				return errors.New("--service is required")
+			}
+			start, err := parseTelemetryTime("--start", startValue)
+			if err != nil {
+				return err
+			}
+			end, err := parseTelemetryTime("--end", endValue)
+			if err != nil {
+				return err
+			}
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			queries, err := r.store.QueryDefinitions(cmd.Context(), domain.QueryFilter{
+				WorkspaceID: r.cfg.Catalog.WorkspaceID,
+				ProjectID:   r.cfg.Catalog.ProjectID,
+				ServiceKey:  serviceKey,
+				Language:    domain.QueryLanguageLogQL,
+			})
+			if err != nil {
+				return err
+			}
+			query, err := selectCatalogQuery(
+				queries,
+				queryName,
+				domain.QueryLanguageLogQL,
+			)
+			if err != nil {
+				return err
+			}
+			lokiConfig := r.cfg.Observability.Loki
+			source := telemetryloki.New(
+				lokiConfig.URL,
+				telemetryloki.Authentication{
+					BearerToken: os.Getenv(lokiConfig.BearerTokenEnvironmentVariable),
+					TenantID:    os.Getenv(lokiConfig.TenantIDEnvironmentVariable),
+					Username:    os.Getenv(lokiConfig.UsernameEnvironmentVariable),
+					Password:    os.Getenv(lokiConfig.PasswordEnvironmentVariable),
+				},
+				query,
+				limit,
+			)
+			observation, err := source.CaptureWindow(
+				cmd.Context(),
+				telemetry.TimeWindow{Start: start, End: end},
+				telemetry.Filter{ServiceKey: serviceKey},
+			)
+			if err != nil {
+				return err
+			}
+			observation, err = persistObservation(
+				cmd.Context(),
+				r,
+				observation,
+				incidentID,
+				observationID,
+			)
+			if err != nil {
+				return err
+			}
+			return writeStoredObservation(cmd, observation, outputJSON)
+		},
+	}
+	cmd.Flags().StringVar(&queryName, "query", "", "exact cataloged LogQL query name or ID")
+	cmd.Flags().StringVar(&serviceKey, "service", "", "service key to capture")
+	cmd.Flags().StringVar(&startValue, "start", "", "inclusive RFC3339 window start")
+	cmd.Flags().StringVar(&endValue, "end", "", "inclusive RFC3339 window end")
+	cmd.Flags().IntVar(&limit, "limit", 1000, "maximum Loki log entries to return")
+	cmd.Flags().StringVar(&incidentID, "incident", "", "optional incident ID")
+	cmd.Flags().StringVar(&observationID, "id", "", "override the deterministic observation ID")
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write the stored observation as JSON")
+	return cmd
+}
+
 func selectCatalogQuery(
 	queries []domain.QueryDefinition,
 	name string,
+	language domain.QueryLanguage,
 ) (domain.QueryDefinition, error) {
 	var matches []domain.QueryDefinition
 	for _, query := range queries {
@@ -913,7 +972,8 @@ func selectCatalogQuery(
 	switch len(matches) {
 	case 0:
 		return domain.QueryDefinition{}, fmt.Errorf(
-			"PromQL query %q was not found for the selected service",
+			"%s query %q was not found for the selected service",
+			languageDisplayName(language),
 			name,
 		)
 	case 1:
@@ -924,10 +984,22 @@ func selectCatalogQuery(
 			ids = append(ids, match.ID)
 		}
 		return domain.QueryDefinition{}, fmt.Errorf(
-			"PromQL query name %q is ambiguous; pass one matching ID to --query: %s",
+			"%s query name %q is ambiguous; pass one matching ID to --query: %s",
+			languageDisplayName(language),
 			name,
 			strings.Join(ids, ", "),
 		)
+	}
+}
+
+func languageDisplayName(language domain.QueryLanguage) string {
+	switch language {
+	case domain.QueryLanguagePromQL:
+		return "PromQL"
+	case domain.QueryLanguageLogQL:
+		return "LogQL"
+	default:
+		return string(language)
 	}
 }
 
@@ -963,6 +1035,35 @@ func persistObservation(
 		return domain.ObservationWindow{}, err
 	}
 	return observation, nil
+}
+
+func writeStoredObservation(
+	cmd *cobra.Command,
+	observation domain.ObservationWindow,
+	outputJSON bool,
+) error {
+	if outputJSON {
+		encoder := json.NewEncoder(cmd.OutOrStdout())
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(observation)
+	}
+	fmt.Fprintf(
+		cmd.OutOrStdout(),
+		"Stored observation %s for %s (%s to %s)\n%s\n",
+		observation.ID,
+		observation.ServiceKey,
+		observation.StartTime.Format(time.RFC3339Nano),
+		observation.EndTime.Format(time.RFC3339Nano),
+		observation.Summary,
+	)
+	if len(observation.UnmatchedSignals) > 0 {
+		fmt.Fprintf(
+			cmd.OutOrStdout(),
+			"Unmatched catalog signals: %s\n",
+			strings.Join(observation.UnmatchedSignals, ", "),
+		)
+	}
+	return nil
 }
 
 func newTelemetryShowCommand() *cobra.Command {

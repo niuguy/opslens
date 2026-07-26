@@ -48,6 +48,9 @@ Implemented and verified:
 - Bounded Prometheus `/api/v1/query_range` capture using cataloged PromQL,
   explicit service/time/step selection, bearer-token environment variables, and
   compact per-series statistics.
+- Bounded Loki `/loki/api/v1/query_range` log capture using cataloged LogQL,
+  bearer/basic authentication, optional tenant headers, and compact
+  representative fingerprint groups.
 - Streaming, bounded JSONL log/metric/span replay into compact observation
   windows.
 - Catalog alignment that reports captured signals without static definitions.
@@ -72,6 +75,7 @@ opslens catalog build [manifest]
 opslens catalog import-prometheus <rules.yml> --service <key>
 opslens catalog list
 opslens telemetry query-prometheus --query <name-or-id> --service <key> --start <time> --end <time>
+opslens telemetry query-loki --query <name-or-id> --service <key> --start <time> --end <time>
 opslens telemetry replay <jsonl> --service <key> --start <time> --end <time>
 opslens telemetry show <observation-id>
 ```
@@ -106,11 +110,11 @@ build binary
   → assert the payment-unreachable runbook is returned
 ```
 
-Live OpenAI and Prometheus access have not been exercised from the sandbox. HTTP
-integration is covered by deterministic fake transports, while the real smoke
-test deliberately uses `--no-embeddings` and offline JSONL replay. A session
-with API credentials and an observability endpoint should run live acceptance
-tests:
+Live OpenAI, Prometheus, and Loki access have not been exercised from the
+sandbox. HTTP integration is covered by deterministic fake transports, while
+the real smoke test deliberately uses `--no-embeddings` and offline JSONL
+replay. A session with API credentials and observability endpoints should run
+live acceptance tests:
 
 ```bash
 export OPENAI_API_KEY="your-api-key"
@@ -124,11 +128,17 @@ cd "$tmp_project"
 /Users/feng/work/tinker/opslens/dist/opslens search "checkout cannot reach payment"
 /Users/feng/work/tinker/opslens/dist/opslens ask "What should the operator inspect first?"
 /Users/feng/work/tinker/opslens/dist/opslens telemetry query-prometheus \
-  --query "checkout payment failure rate" \
+  --query checkout_payment_failures_total \
   --service shop/checkout \
   --start 2026-07-26T09:00:00Z \
   --end 2026-07-26T09:10:00Z \
   --step 30s
+/Users/feng/work/tinker/opslens/dist/opslens telemetry query-loki \
+  --query payment_request_failed \
+  --service shop/checkout \
+  --start 2026-07-26T09:00:00Z \
+  --end 2026-07-26T09:10:00Z \
+  --limit 1000
 ```
 
 Expected answer: identify payment-service reachability or
@@ -462,10 +472,17 @@ Implementation started on 2026-07-26:
 - Added `telemetry query-prometheus`, environment-variable bearer auth, catalog
   alignment, compact observation persistence/search projection, fake-server
   integration tests, and built-binary E2E coverage.
+- Added a storage-independent Loki range-query adapter for cataloged
+  log-producing LogQL. It enforces window/query/stream/entry/body limits, groups
+  duplicate lines by fingerprint, retains representative labels and structured
+  metadata, and records when the result limit may hide additional matches.
+- Added `telemetry query-loki`, bearer or basic authentication, optional
+  `X-Scope-OrgID`, catalog alignment, compact observation persistence/search,
+  fake-server integration tests, and built-binary E2E coverage.
 
-Next executable step: add the matching bounded Loki range-query adapter for
-cataloged LogQL, grouping returned streams into representative log fingerprints
-without making the adapter storage-aware.
+Next executable step: add incident lifecycle commands that group one or more
+bounded observations and make incident-scoped investigation the primary
+workflow, while keeping provider adapters storage-independent.
 
 ## Controlled incident lab
 
@@ -586,7 +603,7 @@ When opening a new task:
 2. Read `README.md`, `PLAN.md`, and `docs/architecture.md`.
 3. Run the verification baseline.
 4. Check `git status` before editing; preserve unrelated user changes.
-5. Continue with the bounded Loki adapter; keep v0.2 retrieval hardening as a
+5. Continue with incident lifecycle commands; keep v0.2 retrieval hardening as a
    parallel prerequisite before production use.
 6. Re-run the demo smoke test as soon as the first change is executable.
 7. Keep the final answer explicit about what was verified with the real OpenAI
@@ -594,6 +611,6 @@ When opening a new task:
 
 Suggested continuation prompt:
 
-> Continue OpsLens from PLAN.md. Add the bounded Loki range-query adapter using
-> cataloged LogQL, keep raw telemetry external, run integration/E2E tests early,
-> and preserve identical SQLite/MongoDB domain and store boundaries.
+> Continue OpsLens from PLAN.md. Add incident create/list/close workflows around
+> bounded observations, keep raw telemetry external, run integration/E2E tests
+> early, and preserve identical SQLite/MongoDB domain and store boundaries.

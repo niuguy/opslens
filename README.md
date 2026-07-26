@@ -18,8 +18,8 @@ backend can be added in phase two without changing the CLI or ingestion model.
 
 ## Status
 
-This is an MVP. It supports a complete local document RAG path and bounded
-Prometheus range-query capture, but it does not yet query Loki/traces or run
+This is an MVP. It supports a complete local document RAG path plus bounded
+Prometheus and Loki range-query capture, but it does not yet query traces or run
 fault-injection scenarios. Its checked-in service, telemetry-signal, and
 PromQL/LogQL query catalog provides the static context joined to incident-time
 observations.
@@ -97,14 +97,14 @@ Add `opslens.catalog.json` to the project root:
       ],
       "queries": [
         {
-          "name": "payment failure rate",
+          "name": "payment_request_failures_total",
           "language": "promql",
           "provider": "prometheus",
           "purpose": "incident",
           "query": "sum(rate(payment_request_failures_total[5m]))"
         },
         {
-          "name": "payment connection errors",
+          "name": "payment_connection_refused",
           "language": "logql",
           "provider": "loki",
           "purpose": "incident",
@@ -142,8 +142,7 @@ opslens catalog import-prometheus observability/payment.rules.yml \
 
 Re-importing the same rule file reconciles only that source, so rules removed
 from the file also disappear from the typed catalog and lexical projection.
-LogQL queries are currently declared explicitly in `opslens.catalog.json`;
-connecting Loki to execute them is a later adapter step.
+LogQL queries are declared explicitly in `opslens.catalog.json`.
 
 Workspace and project scope are configured in `.opslens/config.json`; the
 checked-in manifest remains portable:
@@ -158,8 +157,8 @@ checked-in manifest remains portable:
 }
 ```
 
-Configure the Prometheus-compatible HTTP endpoint without storing its bearer
-token:
+Configure the Prometheus-compatible and Loki HTTP endpoints without storing
+credentials:
 
 ```json
 {
@@ -167,6 +166,13 @@ token:
     "prometheus": {
       "url": "http://localhost:9090",
       "bearerTokenEnvironmentVariable": "PROMETHEUS_BEARER_TOKEN"
+    },
+    "loki": {
+      "url": "http://localhost:3100",
+      "bearerTokenEnvironmentVariable": "LOKI_BEARER_TOKEN",
+      "tenantIdEnvironmentVariable": "LOKI_TENANT_ID",
+      "usernameEnvironmentVariable": "LOKI_USERNAME",
+      "passwordEnvironmentVariable": "LOKI_PASSWORD"
     }
   }
 }
@@ -179,7 +185,7 @@ Execute one cataloged PromQL definition over an explicit inclusive time window:
 ```bash
 export PROMETHEUS_BEARER_TOKEN="optional-token"
 opslens telemetry query-prometheus \
-  --query "payment failure rate" \
+  --query payment_request_failures_total \
   --service shop/payment \
   --start 2026-07-26T09:00:00Z \
   --end 2026-07-26T09:10:00Z \
@@ -198,6 +204,40 @@ Capture is deliberately bounded to 24 hours, 10,000 requested points per series,
 samples are rejected with an explicit error until their compact representation
 is designed. Query names that are ambiguous can be replaced with the exact
 query-definition ID shown by `catalog list --json`.
+
+## Bounded Loki telemetry
+
+Execute a cataloged log-producing LogQL definition over an inclusive window:
+
+```bash
+export LOKI_BEARER_TOKEN="optional-token"
+export LOKI_TENANT_ID="optional-tenant"
+opslens telemetry query-loki \
+  --query payment_connection_refused \
+  --service shop/payment \
+  --start 2026-07-26T09:00:00Z \
+  --end 2026-07-26T09:10:00Z \
+  --limit 1000 \
+  --incident incident-123
+```
+
+The adapter calls `GET /loki/api/v1/query_range` with forward ordering. It
+supports bearer authentication or username/password basic authentication, plus
+the optional `X-Scope-OrgID` tenant header. All values come from the configured
+environment-variable names.
+
+Returned streams are grouped by a deterministic fingerprint of signal name,
+severity, body, stream labels, and structured metadata. OpsLens retains at most
+50 representative groups and their counts, not the full response. The capture
+is limited to 24 hours, 5,000 returned entries, 200 streams, an 8 KiB LogQL
+expression, and an 8 MiB response. Reaching the entry limit is recorded in the
+summary because additional matches may exist.
+
+The `signal` or `event_name` stream/metadata label links a result to a static log
+signal; otherwise the query-definition name is used. Naming a query after its
+associated signal therefore provides a portable fallback. Metric-producing
+LogQL queries return a matrix and are rejected for now rather than being
+interpreted as log lines.
 
 ## Bounded JSONL telemetry replay
 
@@ -230,8 +270,8 @@ document or vector index.
 ## Searching operational evidence
 
 Catalog commands create rebuildable search records for services, signal
-definitions, and query definitions. `telemetry replay` does the same for the
-compact observation, never for its raw JSONL events.
+definitions, and query definitions. Telemetry capture commands do the same for
+compact observations, never for complete provider responses or raw JSONL events.
 
 ```bash
 opslens search --mode lexical \
@@ -296,6 +336,7 @@ opslens catalog build          Reconcile the checked-in service manifest
 opslens catalog import-prometheus  Import a checked-in Prometheus rule file
 opslens catalog list           List cataloged services, signals, and queries
 opslens telemetry query-prometheus  Capture a bounded cataloged PromQL query
+opslens telemetry query-loki    Capture a bounded cataloged LogQL log query
 opslens telemetry replay       Capture a bounded JSONL observation
 opslens telemetry show         Show one stored observation
 ```
@@ -355,8 +396,8 @@ The integration suite runs the Cobra commands in-process against SQLite and a
 deterministic fake OpenAI HTTP server. The end-to-end suite builds the real
 binary and verifies `init`, `doctor`, incremental ingestion, hybrid search, and
 cited answers through the same fake API. It also verifies catalog build/list,
-Prometheus rule import, query search, bounded Prometheus HTTP capture, and JSONL
-replay without making model requests. Neither suite makes billable OpenAI
+Prometheus rule import, query search, bounded Prometheus/Loki HTTP capture, and
+JSONL replay without making model requests. Neither suite makes billable OpenAI
 requests or contacts a real observability backend.
 
 See [docs/architecture.md](docs/architecture.md) for package boundaries and the

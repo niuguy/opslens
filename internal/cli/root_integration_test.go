@@ -466,6 +466,144 @@ func TestCLIIntegrationPrometheusTelemetryWorkflow(t *testing.T) {
 	}
 }
 
+func TestCLIIntegrationLokiTelemetryWorkflow(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests++
+		username, password, basic := request.BasicAuth()
+		if request.Method != http.MethodGet ||
+			request.URL.Path != "/loki/api/v1/query_range" ||
+			!basic ||
+			username != "integration-user" ||
+			password != "integration-password" ||
+			request.Header.Get("X-Scope-OrgID") != "integration-tenant" {
+			t.Errorf(
+				"unexpected Loki request: %s %s basic=%v user=%q password=%q tenant=%q",
+				request.Method,
+				request.URL.Path,
+				basic,
+				username,
+				password,
+				request.Header.Get("X-Scope-OrgID"),
+			)
+		}
+		query := request.URL.Query()
+		if query.Get("query") != `{service_name="payment"} |= "connection refused"` ||
+			query.Get("direction") != "forward" ||
+			query.Get("limit") != "100" {
+			t.Errorf("unexpected Loki query: %v", query)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(writer, `{
+  "status": "success",
+  "data": {
+    "resultType": "streams",
+    "result": [{
+      "stream": {
+        "service_name": "payment",
+        "signal": "payment_connection_refused",
+        "severity": "error"
+      },
+      "values": [
+        ["1785056400000000000", "payment connection refused", {"cluster": "eu"}],
+        ["1785056430000000000", "payment connection refused", {"cluster": "eu"}],
+        ["1785056460000000000", "payment timeout", {"cluster": "eu"}]
+      ]
+    }]
+  }
+}`)
+	}))
+	defer server.Close()
+	t.Setenv("LOKI_BEARER_TOKEN", "")
+	t.Setenv("LOKI_TENANT_ID", "integration-tenant")
+	t.Setenv("LOKI_USERNAME", "integration-user")
+	t.Setenv("LOKI_PASSWORD", "integration-password")
+
+	project := t.TempDir()
+	runCLICommand(t, "init", project)
+	writeCatalogManifest(t, project, `{
+  "version": 1,
+  "services": [{
+    "namespace": "shop",
+    "name": "payment",
+    "signals": [{
+      "kind": "log",
+      "name": "payment_connection_refused"
+    }],
+    "queries": [{
+      "name": "payment connection errors",
+      "language": "logql",
+      "provider": "loki",
+      "purpose": "incident",
+      "query": "{service_name=\"payment\"} |= \"connection refused\""
+    }]
+  }]
+}`)
+	configureLoki(t, project, server.URL)
+	chdirForTest(t, project)
+	runCLICommand(t, "catalog", "build")
+
+	captureJSON := runCLICommand(
+		t,
+		"telemetry", "query-loki",
+		"--query", "payment connection errors",
+		"--service", "shop/payment",
+		"--start", "2026-07-26T09:00:00Z",
+		"--end", "2026-07-26T09:01:00Z",
+		"--limit", "100",
+		"--incident", "incident-loki",
+		"--id", "loki-capture",
+		"--json",
+	)
+	var captured domain.ObservationWindow
+	if err := json.Unmarshal([]byte(captureJSON), &captured); err != nil {
+		t.Fatalf("decode Loki capture: %v\n%s", err, captureJSON)
+	}
+	if requests != 1 ||
+		captured.ID != "loki-capture" ||
+		captured.Provider != "loki" ||
+		captured.IncidentID != "incident-loki" ||
+		captured.SourceQuery != `{service_name="payment"} |= "connection refused"` ||
+		captured.SourceURL != server.URL+"/loki/api/v1/query_range" ||
+		len(captured.RepresentativeLogs) != 2 ||
+		captured.RepresentativeLogs[0].Name != "payment_connection_refused" ||
+		captured.RepresentativeLogs[0].Severity != "ERROR" ||
+		captured.RepresentativeLogs[0].Count != 2 ||
+		len(captured.UnmatchedSignals) != 0 {
+		t.Fatalf("unexpected Loki observation: %+v", captured)
+	}
+
+	showJSON := runCLICommand(t, "telemetry", "show", "loki-capture", "--json")
+	var stored domain.ObservationWindow
+	if err := json.Unmarshal([]byte(showJSON), &stored); err != nil {
+		t.Fatalf("decode stored Loki observation: %v\n%s", err, showJSON)
+	}
+	if stored.SourceQuery != captured.SourceQuery ||
+		stored.SourceURL != captured.SourceURL ||
+		len(stored.RepresentativeLogs) != 2 {
+		t.Fatalf("stored Loki observation differs: captured=%+v stored=%+v", captured, stored)
+	}
+
+	searchJSON := runCLICommand(
+		t,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "observation",
+		"--incident", "incident-loki",
+		"--json",
+		"connection refused",
+	)
+	var results []domain.SearchResult
+	if err := json.Unmarshal([]byte(searchJSON), &results); err != nil {
+		t.Fatalf("decode Loki observation search: %v\n%s", err, searchJSON)
+	}
+	if len(results) != 1 ||
+		results[0].EvidenceKind != domain.EvidenceKindObservation ||
+		results[0].SourceURL != server.URL+"/loki/api/v1/query_range" {
+		t.Fatalf("unexpected Loki observation search: %+v", results)
+	}
+}
+
 func TestCLIIntegrationTelemetryReplayWorkflow(t *testing.T) {
 	project := t.TempDir()
 	runCLICommand(t, "init", project)
@@ -605,6 +743,23 @@ func configurePrometheus(t *testing.T, project, url string) {
 		t.Fatal(err)
 	}
 	cfg.Observability.Prometheus.URL = url
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, '\n')
+	if err := os.WriteFile(config.ConfigPath(project), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func configureLoki(t *testing.T, project, url string) {
+	t.Helper()
+	cfg, _, err := config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Observability.Loki.URL = url
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		t.Fatal(err)

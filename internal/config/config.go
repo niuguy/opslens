@@ -45,11 +45,20 @@ type CatalogConfig struct {
 
 type ObservabilityConfig struct {
 	Prometheus PrometheusConfig `json:"prometheus"`
+	Loki       LokiConfig       `json:"loki"`
 }
 
 type PrometheusConfig struct {
 	URL                            string `json:"url"`
 	BearerTokenEnvironmentVariable string `json:"bearerTokenEnvironmentVariable"`
+}
+
+type LokiConfig struct {
+	URL                            string `json:"url"`
+	BearerTokenEnvironmentVariable string `json:"bearerTokenEnvironmentVariable"`
+	TenantIDEnvironmentVariable    string `json:"tenantIdEnvironmentVariable"`
+	UsernameEnvironmentVariable    string `json:"usernameEnvironmentVariable"`
+	PasswordEnvironmentVariable    string `json:"passwordEnvironmentVariable"`
 }
 
 type IngestionConfig struct {
@@ -85,6 +94,13 @@ func Default(root string) Config {
 			Prometheus: PrometheusConfig{
 				URL:                            "http://localhost:9090",
 				BearerTokenEnvironmentVariable: "PROMETHEUS_BEARER_TOKEN",
+			},
+			Loki: LokiConfig{
+				URL:                            "http://localhost:3100",
+				BearerTokenEnvironmentVariable: "LOKI_BEARER_TOKEN",
+				TenantIDEnvironmentVariable:    "LOKI_TENANT_ID",
+				UsernameEnvironmentVariable:    "LOKI_USERNAME",
+				PasswordEnvironmentVariable:    "LOKI_PASSWORD",
 			},
 		},
 		Ingestion: IngestionConfig{
@@ -146,6 +162,26 @@ func Load(start string) (Config, string, error) {
 	if cfg.Observability.Prometheus.BearerTokenEnvironmentVariable == "" {
 		cfg.Observability.Prometheus.BearerTokenEnvironmentVariable =
 			prometheusDefaults.BearerTokenEnvironmentVariable
+	}
+	lokiDefaults := Default(root).Observability.Loki
+	if cfg.Observability.Loki.URL == "" {
+		cfg.Observability.Loki.URL = lokiDefaults.URL
+	}
+	if cfg.Observability.Loki.BearerTokenEnvironmentVariable == "" {
+		cfg.Observability.Loki.BearerTokenEnvironmentVariable =
+			lokiDefaults.BearerTokenEnvironmentVariable
+	}
+	if cfg.Observability.Loki.TenantIDEnvironmentVariable == "" {
+		cfg.Observability.Loki.TenantIDEnvironmentVariable =
+			lokiDefaults.TenantIDEnvironmentVariable
+	}
+	if cfg.Observability.Loki.UsernameEnvironmentVariable == "" {
+		cfg.Observability.Loki.UsernameEnvironmentVariable =
+			lokiDefaults.UsernameEnvironmentVariable
+	}
+	if cfg.Observability.Loki.PasswordEnvironmentVariable == "" {
+		cfg.Observability.Loki.PasswordEnvironmentVariable =
+			lokiDefaults.PasswordEnvironmentVariable
 	}
 	if cfg.Storage.Driver != "sqlite" {
 		return Config{}, "", fmt.Errorf("unsupported storage driver %q", cfg.Storage.Driver)

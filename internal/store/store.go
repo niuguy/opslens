@@ -17,7 +17,8 @@ type Store interface {
 	Stats(context.Context) (domain.Stats, error)
 }
 
-// CatalogStore persists source-authoritative service and signal definitions.
+// CatalogStore persists source-authoritative service, signal, and query
+// definitions.
 // ReconcileCatalogSource must atomically replace only records attributed to the
 // snapshot's source path and scope.
 type CatalogStore interface {

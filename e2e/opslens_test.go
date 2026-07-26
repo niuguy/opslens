@@ -59,19 +59,69 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 }`)
 	}))
 	defer fakePrometheus.Close()
+	lokiRequests := 0
+	fakeLoki := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		lokiRequests++
+		if request.Method != http.MethodGet ||
+			request.URL.Path != "/loki/api/v1/query_range" ||
+			request.Header.Get("Authorization") != "Bearer e2e-loki-token" ||
+			request.Header.Get("X-Scope-OrgID") != "e2e-tenant" {
+			t.Errorf("unexpected Loki request: %s %s auth=%q tenant=%q",
+				request.Method,
+				request.URL.Path,
+				request.Header.Get("Authorization"),
+				request.Header.Get("X-Scope-OrgID"),
+			)
+		}
+		query := request.URL.Query()
+		if query.Get("query") != `{service_name="payment"} |= "connection refused"` ||
+			query.Get("direction") != "forward" ||
+			query.Get("limit") != "100" {
+			t.Errorf("unexpected Loki query: %v", query)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(writer, `{
+  "status": "success",
+  "data": {
+    "resultType": "streams",
+    "result": [{
+      "stream": {
+        "service_name": "payment",
+        "signal": "payment_connection_refused",
+        "level": "error"
+      },
+      "values": [
+        ["1785056400000000000", "payment connection refused", {"cluster": "eu"}],
+        ["1785056430000000000", "payment connection refused", {"cluster": "eu"}]
+      ]
+    }]
+  }
+}`)
+	}))
+	defer fakeLoki.Close()
 	environment := environmentWith("OPENAI_API_KEY", testutil.TestAPIKey)
 	environment = setEnvironment(
 		environment,
 		"PROMETHEUS_BEARER_TOKEN",
 		"e2e-prometheus-token",
 	)
+	environment = setEnvironment(environment, "LOKI_BEARER_TOKEN", "e2e-loki-token")
+	environment = setEnvironment(environment, "LOKI_TENANT_ID", "e2e-tenant")
+	environment = setEnvironment(environment, "LOKI_USERNAME", "")
+	environment = setEnvironment(environment, "LOKI_PASSWORD", "")
 
 	project := createE2EProject(t)
 	initOutput := runBinary(t, binary, repoRoot, environment, "init", project)
 	if !strings.Contains(initOutput, "Initialized OpsLens") {
 		t.Fatalf("unexpected init output:\n%s", initOutput)
 	}
-	configureE2EProviders(t, project, fakeOpenAI.URL(), fakePrometheus.URL)
+	configureE2EProviders(
+		t,
+		project,
+		fakeOpenAI.URL(),
+		fakePrometheus.URL,
+		fakeLoki.URL,
+	)
 
 	doctor := runBinary(t, binary, project, environment, "doctor")
 	if !strings.Contains(doctor, "ok  openai") ||
@@ -241,6 +291,35 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		len(prometheusObservation.UnmatchedSignals) != 0 {
 		t.Fatalf("unexpected Prometheus observation: %+v", prometheusObservation)
 	}
+	lokiJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"telemetry", "query-loki",
+		"--query", "payment connection errors",
+		"--service", "shop/payment",
+		"--start", "2026-07-26T09:00:00Z",
+		"--end", "2026-07-26T09:01:00Z",
+		"--limit", "100",
+		"--incident", "incident-loki-e2e",
+		"--id", "loki-e2e",
+		"--json",
+	)
+	var lokiObservation domain.ObservationWindow
+	if err := json.Unmarshal([]byte(lokiJSON), &lokiObservation); err != nil {
+		t.Fatalf("decode Loki observation: %v\n%s", err, lokiJSON)
+	}
+	if lokiRequests != 1 ||
+		lokiObservation.ID != "loki-e2e" ||
+		lokiObservation.Provider != "loki" ||
+		lokiObservation.IncidentID != "incident-loki-e2e" ||
+		len(lokiObservation.RepresentativeLogs) != 1 ||
+		lokiObservation.RepresentativeLogs[0].Name != "payment_connection_refused" ||
+		lokiObservation.RepresentativeLogs[0].Count != 2 ||
+		len(lokiObservation.UnmatchedSignals) != 0 {
+		t.Fatalf("unexpected Loki observation: %+v", lokiObservation)
+	}
 	if afterCatalog := fakeOpenAI.Counts(); afterCatalog != counts {
 		t.Fatalf("catalog/telemetry commands unexpectedly called OpenAI: before=%+v after=%+v", counts, afterCatalog)
 	}
@@ -365,7 +444,13 @@ payment-service reachability before changing retry settings.`,
 	return project
 }
 
-func configureE2EProviders(t *testing.T, project, openAIURL, prometheusURL string) {
+func configureE2EProviders(
+	t *testing.T,
+	project string,
+	openAIURL string,
+	prometheusURL string,
+	lokiURL string,
+) {
 	t.Helper()
 	path := filepath.Join(project, ".opslens", "config.json")
 	data, err := os.ReadFile(path)
@@ -398,6 +483,11 @@ func configureE2EProviders(t *testing.T, project, openAIURL, prometheusURL strin
 		t.Fatalf("generated config has no Prometheus object: %s", data)
 	}
 	prometheus["url"] = prometheusURL
+	loki, ok := observability["loki"].(map[string]any)
+	if !ok {
+		t.Fatalf("generated config has no Loki object: %s", data)
+	}
+	loki["url"] = lokiURL
 	updated, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		t.Fatal(err)

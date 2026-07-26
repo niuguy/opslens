@@ -29,6 +29,13 @@ func TestDefaultUsesOpenAIWithoutStoringAKey(t *testing.T) {
 			"PROMETHEUS_BEARER_TOKEN" {
 		t.Fatalf("unexpected Prometheus defaults: %+v", cfg.Observability.Prometheus)
 	}
+	if cfg.Observability.Loki.URL != "http://localhost:3100" ||
+		cfg.Observability.Loki.BearerTokenEnvironmentVariable != "LOKI_BEARER_TOKEN" ||
+		cfg.Observability.Loki.TenantIDEnvironmentVariable != "LOKI_TENANT_ID" ||
+		cfg.Observability.Loki.UsernameEnvironmentVariable != "LOKI_USERNAME" ||
+		cfg.Observability.Loki.PasswordEnvironmentVariable != "LOKI_PASSWORD" {
+		t.Fatalf("unexpected Loki defaults: %+v", cfg.Observability.Loki)
+	}
 	encoded, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -54,6 +61,15 @@ func TestDefaultUsesOpenAIWithoutStoringAKey(t *testing.T) {
 	}
 	if _, storesToken := prometheusFields["bearerToken"]; storesToken {
 		t.Fatalf("config stores a Prometheus bearer token: %s", encoded)
+	}
+	var lokiFields map[string]json.RawMessage
+	if err := json.Unmarshal(observabilityFields["loki"], &lokiFields); err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"bearerToken", "username", "password", "tenantId"} {
+		if _, storesSecret := lokiFields[secret]; storesSecret {
+			t.Fatalf("config stores Loki secret %q: %s", secret, encoded)
+		}
 	}
 }
 
@@ -86,5 +102,12 @@ func TestLoadFillsMissingOpenAIDefaults(t *testing.T) {
 		cfg.Observability.Prometheus.BearerTokenEnvironmentVariable !=
 			"PROMETHEUS_BEARER_TOKEN" {
 		t.Fatalf("Prometheus defaults not applied: %+v", cfg.Observability.Prometheus)
+	}
+	if cfg.Observability.Loki.URL != "http://localhost:3100" ||
+		cfg.Observability.Loki.BearerTokenEnvironmentVariable != "LOKI_BEARER_TOKEN" ||
+		cfg.Observability.Loki.TenantIDEnvironmentVariable != "LOKI_TENANT_ID" ||
+		cfg.Observability.Loki.UsernameEnvironmentVariable != "LOKI_USERNAME" ||
+		cfg.Observability.Loki.PasswordEnvironmentVariable != "LOKI_PASSWORD" {
+		t.Fatalf("Loki defaults not applied: %+v", cfg.Observability.Loki)
 	}
 }

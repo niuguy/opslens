@@ -31,11 +31,18 @@ the cataloged metric query over a bounded window:
 
 ```bash
 opslens telemetry query-prometheus \
-  --query "checkout payment failure rate" \
+  --query checkout_payment_failures_total \
   --service shop/checkout \
   --start 2026-07-26T09:00:00Z \
   --end 2026-07-26T09:10:00Z \
   --step 30s
+
+opslens telemetry query-loki \
+  --query payment_request_failed \
+  --service shop/checkout \
+  --start 2026-07-26T09:00:00Z \
+  --end 2026-07-26T09:10:00Z \
+  --limit 1000
 ```
 
 `incident.jsonl` is a deterministic bounded telemetry replay fixture. It contains

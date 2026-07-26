@@ -1,0 +1,179 @@
+package e2e_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/feng/opslens/internal/domain"
+	"github.com/feng/opslens/internal/testutil"
+)
+
+func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
+	repoRoot := repositoryRoot(t)
+	binary := filepath.Join(t.TempDir(), "opslens")
+	build := exec.Command("go", "build", "-trimpath", "-o", binary, "./cmd/opslens")
+	build.Dir = repoRoot
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build opslens: %v\n%s", err, output)
+	}
+
+	fakeOpenAI := testutil.NewOpenAIServer()
+	defer fakeOpenAI.Close()
+	environment := environmentWith("OPENAI_API_KEY", testutil.TestAPIKey)
+
+	project := createE2EProject(t)
+	initOutput := runBinary(t, binary, repoRoot, environment, "init", project)
+	if !strings.Contains(initOutput, "Initialized OpsLens") {
+		t.Fatalf("unexpected init output:\n%s", initOutput)
+	}
+	configureE2EOpenAI(t, project, fakeOpenAI.URL())
+
+	doctor := runBinary(t, binary, project, environment, "doctor")
+	if !strings.Contains(doctor, "ok  openai") ||
+		!strings.Contains(doctor, testutil.TestEmbeddingModel) ||
+		!strings.Contains(doctor, testutil.TestResponseModel) {
+		t.Fatalf("unexpected doctor output:\n%s", doctor)
+	}
+
+	firstIngest := runBinary(t, binary, project, environment, "ingest", "--batch-size", "1")
+	if !strings.Contains(firstIngest, "2 indexed, 0 unchanged, 2 chunks") {
+		t.Fatalf("unexpected first ingest output:\n%s", firstIngest)
+	}
+	embeddingRequestsAfterFirstIngest := fakeOpenAI.Counts().Embeddings
+
+	secondIngest := runBinary(t, binary, project, environment, "ingest", "--batch-size", "1")
+	if !strings.Contains(secondIngest, "0 indexed, 2 unchanged, 0 chunks") {
+		t.Fatalf("unexpected second ingest output:\n%s", secondIngest)
+	}
+	if got := fakeOpenAI.Counts().Embeddings; got != embeddingRequestsAfterFirstIngest {
+		t.Fatalf("second ingest re-embedded unchanged files: before=%d after=%d", embeddingRequestsAfterFirstIngest, got)
+	}
+
+	stats := runBinary(t, binary, project, environment, "stats")
+	if !strings.Contains(stats, "Documents: 2\nChunks: 2\nEmbedded chunks: 2") {
+		t.Fatalf("unexpected stats:\n%s", stats)
+	}
+
+	searchOutput := runBinary(t, binary, project, environment,
+		"search", "--mode", "hybrid", "--json", "checkout cannot reach payment")
+	var results []domain.SearchResult
+	if err := json.Unmarshal([]byte(searchOutput), &results); err != nil {
+		t.Fatalf("decode search JSON: %v\n%s", err, searchOutput)
+	}
+	if len(results) == 0 || results[0].Path != "runbooks/payment-unreachable.md" {
+		t.Fatalf("unexpected search results: %+v", results)
+	}
+
+	answer := runBinary(t, binary, project, environment,
+		"ask", "--mode", "hybrid", "What should the operator inspect first?")
+	if !strings.Contains(answer, testutil.TestAnswer) ||
+		!strings.Contains(answer, "[1] runbooks/payment-unreachable.md:") {
+		t.Fatalf("unexpected answer:\n%s", answer)
+	}
+	if input := fakeOpenAI.LastResponseInput(); !strings.Contains(input, "PAYMENT_SERVICE_ADDR") {
+		t.Fatalf("retrieved evidence was not sent to Responses API:\n%s", input)
+	}
+
+	counts := fakeOpenAI.Counts()
+	if counts.Models != 1 || counts.Embeddings != 4 || counts.Responses != 1 {
+		t.Fatalf("unexpected OpenAI request counts: %+v", counts)
+	}
+}
+
+func repositoryRoot(t *testing.T) string {
+	t.Helper()
+	_, filename, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("resolve test source path")
+	}
+	return filepath.Dir(filepath.Dir(filename))
+}
+
+func createE2EProject(t *testing.T) string {
+	t.Helper()
+	project := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(project, "runbooks"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"README.md": "# Checkout\nCheckout calls the payment service.",
+		"runbooks/payment-unreachable.md": `# Payment unreachable
+
+If checkout cannot reach payment, inspect PAYMENT_SERVICE_ADDR and verify
+payment-service reachability before changing retry settings.`,
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(project, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return project
+}
+
+func configureE2EOpenAI(t *testing.T, project, url string) {
+	t.Helper()
+	path := filepath.Join(project, ".opslens", "config.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	openAI, ok := cfg["openai"].(map[string]any)
+	if !ok {
+		t.Fatalf("generated config has no openai object: %s", data)
+	}
+	if _, storesKey := openAI["apiKey"]; storesKey {
+		t.Fatalf("generated config stores an API key: %s", data)
+	}
+	if openAI["apiKeyEnvironmentVariable"] != "OPENAI_API_KEY" {
+		t.Fatalf("unexpected API key configuration: %+v", openAI)
+	}
+	openAI["url"] = url
+	openAI["embeddingModel"] = testutil.TestEmbeddingModel
+	openAI["responseModel"] = testutil.TestResponseModel
+	updated, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated = append(updated, '\n')
+	if err := os.WriteFile(path, updated, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runBinary(t *testing.T, binary, directory string, environment []string, args ...string) string {
+	t.Helper()
+	var stderr bytes.Buffer
+	cmd := exec.Command(binary, args...)
+	cmd.Dir = directory
+	cmd.Env = environment
+	cmd.Stderr = &stderr
+	stdout, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("opslens %s: %v\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), err, stdout, stderr.String())
+	}
+	if stderr.Len() > 0 {
+		t.Fatalf("opslens %s wrote unexpected stderr:\n%s", strings.Join(args, " "), stderr.String())
+	}
+	return string(stdout)
+}
+
+func environmentWith(name, value string) []string {
+	prefix := name + "="
+	environment := make([]string, 0, len(os.Environ())+1)
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, prefix) {
+			environment = append(environment, entry)
+		}
+	}
+	return append(environment, prefix+value)
+}

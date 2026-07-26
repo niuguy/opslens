@@ -1,0 +1,193 @@
+package testutil
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+)
+
+const (
+	TestAPIKey         = "test-openai-key"
+	TestEmbeddingModel = "test-embedding-model"
+	TestResponseModel  = "test-response-model"
+	TestAnswer         = "Inspect payment-service reachability and PAYMENT_SERVICE_ADDR [1]."
+)
+
+type OpenAIServer struct {
+	server *httptest.Server
+
+	mu                sync.Mutex
+	modelRequests     int
+	embeddingRequests int
+	responseRequests  int
+	lastResponseInput string
+}
+
+type OpenAIRequestCounts struct {
+	Models     int
+	Embeddings int
+	Responses  int
+}
+
+func NewOpenAIServer() *OpenAIServer {
+	fake := &OpenAIServer{}
+	fake.server = httptest.NewServer(http.HandlerFunc(fake.serveHTTP))
+	return fake
+}
+
+func (f *OpenAIServer) URL() string {
+	return f.server.URL + "/v1"
+}
+
+func (f *OpenAIServer) Close() {
+	f.server.Close()
+}
+
+func (f *OpenAIServer) Counts() OpenAIRequestCounts {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return OpenAIRequestCounts{
+		Models:     f.modelRequests,
+		Embeddings: f.embeddingRequests,
+		Responses:  f.responseRequests,
+	}
+}
+
+func (f *OpenAIServer) LastResponseInput() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastResponseInput
+}
+
+func (f *OpenAIServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "Bearer "+TestAPIKey {
+		http.Error(w, "invalid authorization", http.StatusUnauthorized)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	switch r.URL.Path {
+	case "/v1/models":
+		f.serveModels(w, r)
+	case "/v1/embeddings":
+		f.serveEmbeddings(w, r)
+	case "/v1/responses":
+		f.serveResponse(w, r)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (f *OpenAIServer) serveModels(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "models requires GET", http.StatusMethodNotAllowed)
+		return
+	}
+	f.mu.Lock()
+	f.modelRequests++
+	f.mu.Unlock()
+	writeJSON(w, map[string]any{
+		"object": "list",
+		"data": []map[string]any{
+			{"id": TestEmbeddingModel, "object": "model"},
+			{"id": TestResponseModel, "object": "model"},
+		},
+	})
+}
+
+func (f *OpenAIServer) serveEmbeddings(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "embeddings requires POST", http.StatusMethodNotAllowed)
+		return
+	}
+	var request struct {
+		Model          string   `json:"model"`
+		Input          []string `json:"input"`
+		EncodingFormat string   `json:"encoding_format"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, "invalid embeddings JSON", http.StatusBadRequest)
+		return
+	}
+	if request.Model != TestEmbeddingModel || request.EncodingFormat != "float" || len(request.Input) == 0 {
+		http.Error(w, "invalid embeddings request", http.StatusBadRequest)
+		return
+	}
+	data := make([]map[string]any, len(request.Input))
+	for i, text := range request.Input {
+		data[i] = map[string]any{
+			"object":    "embedding",
+			"index":     i,
+			"embedding": embeddingFor(text),
+		}
+	}
+	f.mu.Lock()
+	f.embeddingRequests++
+	f.mu.Unlock()
+	writeJSON(w, map[string]any{
+		"object": "list",
+		"model":  TestEmbeddingModel,
+		"data":   data,
+	})
+}
+
+func (f *OpenAIServer) serveResponse(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "responses requires POST", http.StatusMethodNotAllowed)
+		return
+	}
+	var request struct {
+		Model        string `json:"model"`
+		Instructions string `json:"instructions"`
+		Input        string `json:"input"`
+		Store        *bool  `json:"store"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, "invalid response JSON", http.StatusBadRequest)
+		return
+	}
+	if request.Model != TestResponseModel || request.Instructions == "" || request.Input == "" || request.Store == nil || *request.Store {
+		http.Error(w, "invalid response request", http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	f.responseRequests++
+	f.lastResponseInput = request.Input
+	f.mu.Unlock()
+	writeJSON(w, map[string]any{
+		"id":     "resp_test",
+		"object": "response",
+		"status": "completed",
+		"output": []map[string]any{
+			{
+				"type": "message",
+				"role": "assistant",
+				"content": []map[string]any{
+					{"type": "output_text", "text": TestAnswer},
+				},
+			},
+		},
+	})
+}
+
+func embeddingFor(text string) []float32 {
+	lower := strings.ToLower(text)
+	switch {
+	case strings.Contains(lower, "payment_service_addr"),
+		strings.Contains(lower, "cannot reach"),
+		strings.Contains(lower, "operator inspect"),
+		strings.Contains(lower, "what should"):
+		return []float32{1, 0, 0}
+	case strings.Contains(lower, "payment"), strings.Contains(lower, "checkout"):
+		return []float32{0.5, 0, 0.866}
+	case strings.Contains(lower, "catalog"):
+		return []float32{0, 1, 0}
+	default:
+		return []float32{0, 0, 1}
+	}
+}
+
+func writeJSON(w http.ResponseWriter, value any) {
+	_ = json.NewEncoder(w).Encode(value)
+}

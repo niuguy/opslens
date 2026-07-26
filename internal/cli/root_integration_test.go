@@ -1,0 +1,160 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/feng/opslens/internal/config"
+	"github.com/feng/opslens/internal/domain"
+	"github.com/feng/opslens/internal/testutil"
+)
+
+func TestCLIIntegrationOpenAIWorkflow(t *testing.T) {
+	fakeOpenAI := testutil.NewOpenAIServer()
+	defer fakeOpenAI.Close()
+	t.Setenv("OPENAI_API_KEY", testutil.TestAPIKey)
+
+	project := newIntegrationProject(t)
+	runCLICommand(t, "init", project)
+	configureTestOpenAI(t, project, fakeOpenAI.URL())
+	chdirForTest(t, project)
+
+	doctor := runCLICommand(t, "doctor")
+	for _, expected := range []string{
+		"ok  openai",
+		"ok  embedding " + testutil.TestEmbeddingModel,
+		"ok  response  " + testutil.TestResponseModel,
+	} {
+		if !strings.Contains(doctor, expected) {
+			t.Fatalf("doctor output missing %q:\n%s", expected, doctor)
+		}
+	}
+
+	ingestOutput := runCLICommand(t, "ingest", "--batch-size", "1")
+	if !strings.Contains(ingestOutput, "2 indexed, 0 unchanged, 2 chunks") {
+		t.Fatalf("unexpected ingest output:\n%s", ingestOutput)
+	}
+	embeddingRequestsAfterFirstIngest := fakeOpenAI.Counts().Embeddings
+
+	secondIngest := runCLICommand(t, "ingest", "--batch-size", "1")
+	if !strings.Contains(secondIngest, "0 indexed, 2 unchanged, 0 chunks") {
+		t.Fatalf("unexpected second ingest output:\n%s", secondIngest)
+	}
+	if got := fakeOpenAI.Counts().Embeddings; got != embeddingRequestsAfterFirstIngest {
+		t.Fatalf("unchanged ingest made embedding requests: before=%d after=%d", embeddingRequestsAfterFirstIngest, got)
+	}
+
+	stats := runCLICommand(t, "stats")
+	if !strings.Contains(stats, "Documents: 2\nChunks: 2\nEmbedded chunks: 2") {
+		t.Fatalf("unexpected stats:\n%s", stats)
+	}
+
+	searchOutput := runCLICommand(t, "search", "--mode", "hybrid", "--json", "checkout cannot reach payment")
+	var results []domain.SearchResult
+	if err := json.Unmarshal([]byte(searchOutput), &results); err != nil {
+		t.Fatalf("decode search output: %v\n%s", err, searchOutput)
+	}
+	if len(results) == 0 || results[0].Path != "runbooks/payment-unreachable.md" {
+		t.Fatalf("unexpected search results: %+v", results)
+	}
+
+	answer := runCLICommand(t, "ask", "--mode", "hybrid", "What should the operator inspect first?")
+	if !strings.Contains(answer, testutil.TestAnswer) || !strings.Contains(answer, "Sources:") {
+		t.Fatalf("unexpected answer:\n%s", answer)
+	}
+	if input := fakeOpenAI.LastResponseInput(); !strings.Contains(input, "PAYMENT_SERVICE_ADDR") || !strings.Contains(input, "Evidence:") {
+		t.Fatalf("Responses API input did not contain retrieved evidence:\n%s", input)
+	}
+
+	counts := fakeOpenAI.Counts()
+	if counts.Models != 1 || counts.Embeddings != 4 || counts.Responses != 1 {
+		t.Fatalf("unexpected OpenAI request counts: %+v", counts)
+	}
+}
+
+func TestCLIIntegrationDoctorWithoutAPIKey(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	project := t.TempDir()
+	runCLICommand(t, "init", project)
+	chdirForTest(t, project)
+
+	output := runCLICommand(t, "doctor")
+	if !strings.Contains(output, "warn openai    OPENAI_API_KEY is not set") ||
+		!strings.Contains(output, "lexical search is ready") {
+		t.Fatalf("unexpected doctor output:\n%s", output)
+	}
+}
+
+func newIntegrationProject(t *testing.T) string {
+	t.Helper()
+	project := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(project, "runbooks"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"README.md": "# Checkout\nCheckout calls the payment service.",
+		"runbooks/payment-unreachable.md": `# Payment unreachable
+
+If checkout cannot reach payment, inspect PAYMENT_SERVICE_ADDR and verify
+payment-service reachability before changing retry settings.`,
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(project, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return project
+}
+
+func configureTestOpenAI(t *testing.T, project, url string) {
+	t.Helper()
+	cfg, _, err := config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.OpenAI.URL = url
+	cfg.OpenAI.EmbeddingModel = testutil.TestEmbeddingModel
+	cfg.OpenAI.ResponseModel = testutil.TestResponseModel
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, '\n')
+	if err := os.WriteFile(config.ConfigPath(project), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func chdirForTest(t *testing.T, directory string) {
+	t.Helper()
+	previous, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(directory); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(previous); err != nil {
+			t.Errorf("restore working directory: %v", err)
+		}
+	})
+}
+
+func runCLICommand(t *testing.T, args ...string) string {
+	t.Helper()
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	cmd := newRootCommand("test")
+	cmd.SetArgs(args)
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("opslens %s: %v\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), err, stdout.String(), stderr.String())
+	}
+	return stdout.String()
+}

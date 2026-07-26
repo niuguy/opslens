@@ -72,7 +72,7 @@ Implemented and verified:
   answer, and agent roles, OpenAI and Anthropic provider entries, and in-memory
   migration of legacy OpenAI configuration.
 - Provider-neutral embedding, generation, and multi-turn agent/tool contracts.
-  OpenAI remains the implemented embedding and answer adapter.
+  OpenAI remains the implemented embedding, answer, and agent adapter.
 - Reusable incident-answer application service owning evidence assembly, model
   generation, and exact provenance persistence; Cobra only handles command I/O.
 - Neutral investigation-session persistence with provider-independent messages,
@@ -83,6 +83,14 @@ Implemented and verified:
 - OpenAI Responses `AgentModel` adapter with strict function tools, multiple-call
   parsing, token usage, `store: false`, and opaque encrypted-reasoning
   continuation for stateless tool loops.
+- Bounded investigation runner with six-turn/twelve-tool-call defaults, durable
+  provider-neutral assistant/tool messages, token accounting, 64 KiB tool-result
+  limits, and audited execution state.
+- Read-only runbook, catalog, and incident/observation history tools with bounded
+  lexical results.
+- `opslens inv` first-turn execution through the agent runner, plus
+  `--record-only` for redacted offline intake. Fake-OpenAI integration and
+  built-binary E2E tests cover the two-turn tool loop and durable trajectory.
 - Backend-neutral `store.Store` interface for the future MongoDB adapter.
 
 Current commands:
@@ -138,11 +146,14 @@ build binary
   → assert the payment-unreachable runbook is returned
 ```
 
-Live OpenAI, Prometheus, and Loki access have not been exercised from the
-sandbox. HTTP integration is covered by deterministic fake transports, while
-the real smoke test deliberately uses `--no-embeddings` and offline JSONL
-replay. A session with API credentials and observability endpoints should run
-live acceptance tests:
+Live OpenAI answer generation and the multi-turn investigation tool loop were
+exercised on 2026-07-26 with the configured API credential. The agent completed
+three turns, called `search_catalog` and `search_runbooks`, and both audited
+executions succeeded. Live Prometheus and Loki access have not been exercised.
+HTTP integration remains covered by deterministic fake transports, while the
+offline smoke test deliberately uses `--no-embeddings` and JSONL replay. A
+session with observability endpoints should run the remaining live acceptance
+tests:
 
 ```bash
 export OPENAI_API_KEY="your-api-key"
@@ -155,6 +166,8 @@ cd "$tmp_project"
 /Users/feng/work/tinker/opslens/dist/opslens ingest
 /Users/feng/work/tinker/opslens/dist/opslens search "checkout cannot reach payment"
 /Users/feng/work/tinker/opslens/dist/opslens ask "What should the operator inspect first?"
+/Users/feng/work/tinker/opslens/dist/opslens inv \
+  "checkout reports payment connection refused; what should I inspect first?"
 /Users/feng/work/tinker/opslens/dist/opslens telemetry query-prometheus \
   --query checkout_payment_failures_total \
   --service shop/checkout \
@@ -204,8 +217,9 @@ internal/domain/telemetry.go        service catalog and observation records
 internal/domain/investigation.go    answer provenance and evidence references
 internal/chunk/chunk.go              deterministic chunking
 internal/ingest/ingest.go            file discovery and incremental ingestion
-internal/investigation/              incident evidence assembly
+internal/investigation/              evidence assembly, agent runner, and tools
 internal/model/openai.go             embeddings and Responses HTTP client
+internal/model/openai_agent.go       OpenAI provider-neutral agent adapter
 internal/retrieval/retrieval.go      retrieval modes and rank fusion
 internal/store/store.go              backend contract
 internal/store/sqlite/sqlite.go      SQLite, FTS5, and exact vector implementation
@@ -243,9 +257,10 @@ docs/architecture.md                 architecture and MongoDB boundary
   provider, but not yet by arbitrary time range.
 - Manifest citations currently reference the complete manifest line range rather
   than the individual service or signal object.
-- Intake writes sessions and initial user messages, but no agent runner writes
-  assistant messages or tool trajectories yet.
-- The bounded agent runner and Anthropic adapter are not implemented yet.
+- Investigation sessions cannot be resumed for user follow-ups yet.
+- Investigation tools are read-only and lexical-only; live bounded Loki,
+  Prometheus, alert, and observation-inspection tools are not registered yet.
+- The Anthropic agent adapter is not implemented yet.
 - No release automation or signed cross-platform artifacts.
 - The module path is currently `github.com/feng/opslens`; confirm it before public
   release.
@@ -534,14 +549,14 @@ Implementation started on 2026-07-26:
   behind a reusable application service with deterministic unit coverage,
   including vector-fallback warning behavior.
 
-Next executable step: implement the bounded agent runner, initially with
-read-only catalog and historical-incident tools. Extend `opslens inv` to run its
-first turn and resume a session for follow-ups. An
-investigation does not implicitly become an incident: after reviewing the
-findings, the user chooses session-only, incident, remediation issue, or both,
-and selects the issue kind and target system. All record creation remains an
-explicit authorized action. Add the Anthropic adapter against the same
-provider-neutral agent conformance suite before live Loki/metric tools.
+Next executable step: add session resume and follow-up input to `opslens inv`,
+reusing the durable provider-neutral history and existing runner. Then add an
+explicit disposition step. An investigation does not implicitly become an
+incident: after reviewing the findings, the user chooses session-only, incident,
+remediation issue, or both, and selects the issue kind and target system. All
+record creation remains an explicit authorized action. Add the Anthropic adapter
+against the same provider-neutral agent conformance suite before registering
+live Loki/metric tools.
 
 ## Controlled incident lab
 

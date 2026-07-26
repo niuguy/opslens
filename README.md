@@ -92,17 +92,17 @@ Model roles are independent from provider connection settings:
 ```
 
 Existing unversioned `openai` configuration is upgraded in memory when loaded.
-OpenAI remains the implemented embedding and answer adapter. The separate agent
-role and provider-neutral turn/tool contracts are the foundation for an
-Anthropic agent adapter.
+OpenAI remains the implemented embedding, answer, and agent adapter. The
+separate agent role and provider-neutral turn/tool contracts are the foundation
+for an Anthropic agent adapter.
 
-The planned interactive investigation command is session-first, not
-incident-first. After reviewing its findings, the user will choose whether to
-keep only the session, attach or create an incident, create a remediation issue
-of a selected kind, or record both. The agent may draft these records but will
-not choose or create one without confirmation.
+The investigation command is session-first, not incident-first. After reviewing
+its findings, the user will choose whether to keep only the session, attach or
+create an incident, create a remediation issue of a selected kind, or record
+both. The agent may draft these records but will not choose or create one
+without confirmation.
 
-The first intake slice is available now:
+Start from a short symptom, a pasted error, or piped logs:
 
 ```bash
 opslens inv payment connection refused
@@ -111,9 +111,13 @@ kubectl logs deployment/checkout | opslens inv
 
 It accepts up to 256 KiB of UTF-8 input, normalizes line endings, redacts common
 tokens, passwords, and private keys, and atomically stores an active session
-plus its initial user message. The provider-neutral OpenAI Responses adapter is
-implemented with stateless tool-call continuation, but the bounded runner is the
-next milestone, so `inv` currently records intake but does not generate findings.
+plus its initial user message. A bounded OpenAI Responses loop can then call
+three read-only tools: indexed runbook search, catalog search, and historical
+incident/observation search. It stores provider-neutral assistant/tool messages
+and an audited execution record for every tool call before returning cited
+findings. The current command runs only the initial investigation exchange;
+session follow-ups are the next slice. Use `--record-only` to retain a redacted
+intake without calling a model.
 
 ## Service, signal, and query catalog
 
@@ -422,7 +426,7 @@ opslens doctor                 Check SQLite, OpenAI credentials, and model acces
 opslens ingest [path]          Incrementally ingest supported files
 opslens search <query>         Run lexical, vector, or hybrid retrieval
 opslens ask <question>         Generate a cited answer through the OpenAI API
-opslens inv [symptom...]       Record bounded and redacted investigation intake
+opslens inv [symptom...]       Run a bounded, evidence-seeking investigation
 opslens stats                  Display index size and embedding coverage
 opslens catalog build          Reconcile the checked-in service manifest
 opslens catalog import-prometheus  Import a checked-in Prometheus rule file
@@ -448,6 +452,7 @@ opslens search --mode lexical --evidence-kind signal --service shop/payment "fai
 opslens search --mode lexical --evidence-kind query --service shop/payment "failure rate"
 opslens search --mode lexical --evidence-kind observation --incident incident-123 "errors"
 opslens search --mode lexical --evidence-kind incident --incident incident-123 "recovered"
+opslens inv --record-only < error.log
 ```
 
 ## What gets indexed

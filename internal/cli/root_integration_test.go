@@ -27,6 +27,7 @@ func TestCLIIntegrationInvestigationIntakeWorkflow(t *testing.T) {
 		t,
 		"inv",
 		"--json",
+		"--record-only",
 		"payment",
 		"connection",
 		"refused",
@@ -72,6 +73,7 @@ func TestCLIIntegrationInvestigationIntakeWorkflow(t *testing.T) {
 		"checkout returned unavailable\ntoken=stdin-secret\n",
 		"inv",
 		"--json",
+		"--record-only",
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -144,8 +146,30 @@ func TestCLIIntegrationOpenAIWorkflow(t *testing.T) {
 		t.Fatalf("Responses API input did not contain retrieved evidence:\n%s", input)
 	}
 
+	investigationOutput := runCLICommand(
+		t,
+		"inv",
+		"--json",
+		"payment",
+		"connection",
+		"refused",
+	)
+	var investigationResult struct {
+		Session domain.InvestigationSession `json:"session"`
+		Run     investigation.RunResult     `json:"run"`
+	}
+	if err := json.Unmarshal([]byte(investigationOutput), &investigationResult); err != nil {
+		t.Fatalf("decode investigation output: %v\n%s", err, investigationOutput)
+	}
+	if investigationResult.Session.Status != domain.InvestigationSessionActive ||
+		investigationResult.Run.Text != testutil.TestAgentAnswer ||
+		investigationResult.Run.Turns != 2 ||
+		investigationResult.Run.ToolCalls != 1 {
+		t.Fatalf("unexpected investigation output: %+v", investigationResult)
+	}
+
 	counts := fakeOpenAI.Counts()
-	if counts.Models != 1 || counts.Embeddings != 4 || counts.Responses != 1 {
+	if counts.Models != 1 || counts.Embeddings != 4 || counts.Responses != 3 {
 		t.Fatalf("unexpected OpenAI request counts: %+v", counts)
 	}
 }

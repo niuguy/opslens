@@ -13,6 +13,7 @@ const (
 	TestEmbeddingModel = "test-embedding-model"
 	TestResponseModel  = "test-response-model"
 	TestAnswer         = "Inspect payment-service reachability and PAYMENT_SERVICE_ADDR [1]."
+	TestAgentAnswer    = "The runbook points to payment-service reachability and PAYMENT_SERVICE_ADDR [1]. Verify the configured address first, then decide whether to record an incident or remediation issue."
 )
 
 type OpenAIServer struct {
@@ -138,23 +139,37 @@ func (f *OpenAIServer) serveResponse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		Model        string `json:"model"`
-		Instructions string `json:"instructions"`
-		Input        string `json:"input"`
-		Store        *bool  `json:"store"`
+		Model        string            `json:"model"`
+		Instructions string            `json:"instructions"`
+		Input        json.RawMessage   `json:"input"`
+		Tools        []json.RawMessage `json:"tools"`
+		Store        *bool             `json:"store"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		http.Error(w, "invalid response JSON", http.StatusBadRequest)
 		return
 	}
-	if request.Model != TestResponseModel || request.Instructions == "" || request.Input == "" || request.Store == nil || *request.Store {
+	if request.Model != TestResponseModel ||
+		request.Instructions == "" ||
+		len(request.Input) == 0 ||
+		request.Store == nil ||
+		*request.Store {
 		http.Error(w, "invalid response request", http.StatusBadRequest)
 		return
 	}
 	f.mu.Lock()
 	f.responseRequests++
-	f.lastResponseInput = request.Input
+	f.lastResponseInput = string(request.Input)
 	f.mu.Unlock()
+	if len(request.Tools) > 0 {
+		f.serveAgentResponse(w, request.Input)
+		return
+	}
+	var input string
+	if err := json.Unmarshal(request.Input, &input); err != nil || input == "" {
+		http.Error(w, "invalid text response input", http.StatusBadRequest)
+		return
+	}
 	writeJSON(w, map[string]any{
 		"id":     "resp_test",
 		"object": "response",
@@ -167,6 +182,53 @@ func (f *OpenAIServer) serveResponse(w http.ResponseWriter, r *http.Request) {
 					{"type": "output_text", "text": TestAnswer},
 				},
 			},
+		},
+	})
+}
+
+func (f *OpenAIServer) serveAgentResponse(w http.ResponseWriter, input json.RawMessage) {
+	var items []struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(input, &items); err != nil || len(items) == 0 {
+		http.Error(w, "invalid agent response input", http.StatusBadRequest)
+		return
+	}
+	for _, item := range items {
+		if item.Type == "function_call_output" {
+			writeJSON(w, map[string]any{
+				"id":     "resp_agent_complete",
+				"object": "response",
+				"status": "completed",
+				"output": []map[string]any{{
+					"type": "message",
+					"role": "assistant",
+					"content": []map[string]any{{
+						"type": "output_text",
+						"text": TestAgentAnswer,
+					}},
+				}},
+				"usage": map[string]int{
+					"input_tokens":  30,
+					"output_tokens": 15,
+				},
+			})
+			return
+		}
+	}
+	writeJSON(w, map[string]any{
+		"id":     "resp_agent_tool",
+		"object": "response",
+		"status": "completed",
+		"output": []map[string]any{{
+			"type":      "function_call",
+			"call_id":   "call_search_runbooks",
+			"name":      "search_runbooks",
+			"arguments": `{"query":"payment connection refused PAYMENT_SERVICE_ADDR"}`,
+		}},
+		"usage": map[string]int{
+			"input_tokens":  20,
+			"output_tokens": 5,
 		},
 	})
 }

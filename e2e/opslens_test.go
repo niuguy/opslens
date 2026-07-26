@@ -13,8 +13,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/feng/opslens/internal/config"
 	"github.com/feng/opslens/internal/domain"
 	"github.com/feng/opslens/internal/investigation"
+	storesqlite "github.com/feng/opslens/internal/store/sqlite"
 	"github.com/feng/opslens/internal/testutil"
 )
 
@@ -123,6 +125,7 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		environment,
 		"inv",
 		"--json",
+		"--record-only",
 		"payment connection refused token=e2e-secret",
 	)
 	var investigationStart investigation.SessionStartResult
@@ -188,8 +191,71 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		t.Fatalf("retrieved evidence was not sent to Responses API:\n%s", input)
 	}
 
+	agentJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv",
+		"--json",
+		"payment connection refused",
+	)
+	var agentResult struct {
+		Session domain.InvestigationSession `json:"session"`
+		Run     investigation.RunResult     `json:"run"`
+	}
+	if err := json.Unmarshal([]byte(agentJSON), &agentResult); err != nil {
+		t.Fatalf("decode investigation agent result: %v\n%s", err, agentJSON)
+	}
+	if agentResult.Run.Text != testutil.TestAgentAnswer ||
+		agentResult.Run.Turns != 2 ||
+		agentResult.Run.ToolCalls != 1 {
+		t.Fatalf("unexpected investigation agent result: %+v", agentResult)
+	}
+	cfg, root, err := config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := storesqlite.Open(config.DatabasePath(root, cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages, err := db.InvestigationMessages(
+		t.Context(),
+		cfg.Catalog.WorkspaceID,
+		cfg.Catalog.ProjectID,
+		agentResult.Session.ID,
+	)
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	executions, err := db.InvestigationToolExecutions(
+		t.Context(),
+		cfg.Catalog.WorkspaceID,
+		cfg.Catalog.ProjectID,
+		agentResult.Session.ID,
+	)
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 4 ||
+		len(executions) != 1 ||
+		executions[0].ToolName != "search_runbooks" ||
+		executions[0].Status != domain.ToolExecutionSucceeded {
+		t.Fatalf(
+			"unexpected durable agent trajectory: messages=%+v executions=%+v",
+			messages,
+			executions,
+		)
+	}
+
 	counts := fakeOpenAI.Counts()
-	if counts.Models != 1 || counts.Embeddings != 4 || counts.Responses != 1 {
+	if counts.Models != 1 || counts.Embeddings != 4 || counts.Responses != 3 {
 		t.Fatalf("unexpected OpenAI request counts: %+v", counts)
 	}
 

@@ -134,6 +134,7 @@ func (r *runtime) close() { _ = r.store.Close() }
 func newInvestigationCommand() *cobra.Command {
 	var title string
 	var outputJSON bool
+	var recordOnly bool
 	cmd := &cobra.Command{
 		Use:   "inv [symptom...]",
 		Short: "Start an investigation from a symptom, error, or log dump",
@@ -175,10 +176,48 @@ func newInvestigationCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			commandResult := struct {
+				investigation.SessionStartResult
+				Run *investigation.RunResult `json:"run,omitempty"`
+			}{
+				SessionStartResult: result,
+			}
+			if !recordOnly {
+				if r.agent == nil {
+					return fmt.Errorf(
+						"investigation agent provider %q is not supported yet",
+						r.cfg.Models.Agent.Provider,
+					)
+				}
+				tools := investigation.NewReadOnlyTools(
+					r.store,
+					r.store,
+					r.cfg.Catalog.WorkspaceID,
+					r.cfg.Catalog.ProjectID,
+				)
+				runner := investigation.NewRunner(
+					r.agent,
+					r.store,
+					tools,
+					investigation.RunnerConfig{
+						Now:         time.Now,
+						NewRecordID: newRecordID,
+					},
+				)
+				run, err := runner.Run(cmd.Context(), result.Session)
+				if err != nil {
+					return fmt.Errorf(
+						"investigation session %s: %w",
+						result.Session.ID,
+						err,
+					)
+				}
+				commandResult.Run = &run
+			}
 			if outputJSON {
 				encoder := json.NewEncoder(cmd.OutOrStdout())
 				encoder.SetIndent("", "  ")
-				return encoder.Encode(result)
+				return encoder.Encode(commandResult)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Investigation session: %s\n", result.Session.ID)
 			fmt.Fprintf(cmd.OutOrStdout(), "Status: %s\n", result.Session.Status)
@@ -192,15 +231,28 @@ func newInvestigationCommand() *cobra.Command {
 			} else {
 				fmt.Fprintln(cmd.OutOrStdout(), "Input: recorded")
 			}
-			fmt.Fprintln(
+			if commandResult.Run == nil {
+				fmt.Fprintln(cmd.OutOrStdout(), "Agent: skipped (--record-only)")
+				return nil
+			}
+			fmt.Fprintf(
 				cmd.OutOrStdout(),
-				"Agent execution is not available yet; this session is ready for the upcoming runner.",
+				"Agent: %d turn(s), %d tool call(s)\n\n%s\n",
+				commandResult.Run.Turns,
+				commandResult.Run.ToolCalls,
+				commandResult.Run.Text,
 			)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&title, "title", "", "override the session title")
 	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	cmd.Flags().BoolVar(
+		&recordOnly,
+		"record-only",
+		false,
+		"record the investigation intake without running the agent",
+	)
 	return cmd
 }
 

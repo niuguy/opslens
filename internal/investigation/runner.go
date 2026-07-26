@@ -1,0 +1,355 @@
+package investigation
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/feng/opslens/internal/domain"
+	"github.com/feng/opslens/internal/model"
+)
+
+const AgentInstructions = `You are OpsLens, an operational investigation agent.
+Use the available read-only tools to gather evidence before drawing conclusions.
+Prefer exact error strings, service names, identifiers, and configuration keys in searches.
+Ground every material claim in returned evidence and cite its evidence ID in brackets.
+Distinguish observed facts from hypotheses and state when evidence is insufficient.
+Do not claim to execute remediation or create an incident or issue.
+At the end, summarize findings, immediate verification steps, and ask the user whether
+to keep the session only, record an incident, create a remediation issue, or both.`
+
+const maxToolResultBytes = 64 * 1024
+
+type AgentRunStore interface {
+	InvestigationMessages(context.Context, string, string, string) ([]domain.InvestigationMessage, error)
+	PutInvestigationMessage(context.Context, domain.InvestigationMessage) error
+	PutInvestigationToolExecution(context.Context, domain.InvestigationToolExecution) error
+}
+
+type RunnerConfig struct {
+	MaxTurns     int
+	MaxToolCalls int
+	MaxTokens    int
+	Now          func() time.Time
+	NewRecordID  RecordIDGenerator
+}
+
+type Runner struct {
+	agent  model.AgentModel
+	store  AgentRunStore
+	tools  []AgentTool
+	config RunnerConfig
+}
+
+type RunResult struct {
+	Text       string           `json:"text"`
+	StopReason model.StopReason `json:"stopReason"`
+	Turns      int              `json:"turns"`
+	ToolCalls  int              `json:"toolCalls"`
+	Usage      model.TokenUsage `json:"usage"`
+}
+
+func NewRunner(
+	agent model.AgentModel,
+	store AgentRunStore,
+	tools []AgentTool,
+	config RunnerConfig,
+) *Runner {
+	if config.MaxTurns <= 0 {
+		config.MaxTurns = 6
+	}
+	if config.MaxToolCalls <= 0 {
+		config.MaxToolCalls = 12
+	}
+	if config.MaxTokens <= 0 {
+		config.MaxTokens = 2000
+	}
+	return &Runner{agent: agent, store: store, tools: tools, config: config}
+}
+
+func (r *Runner) Run(
+	ctx context.Context,
+	session domain.InvestigationSession,
+) (RunResult, error) {
+	if r.agent == nil || r.store == nil || r.config.Now == nil || r.config.NewRecordID == nil {
+		return RunResult{}, errors.New("agent runner model, store, clock, and ID generator are required")
+	}
+	if session.Status != domain.InvestigationSessionActive {
+		return RunResult{}, fmt.Errorf("investigation session %q is not active", session.ID)
+	}
+	messages, err := r.store.InvestigationMessages(
+		ctx,
+		session.WorkspaceID,
+		session.ProjectID,
+		session.ID,
+	)
+	if err != nil {
+		return RunResult{}, err
+	}
+	if len(messages) == 0 {
+		return RunResult{}, errors.New("investigation session has no messages")
+	}
+	toolMap := make(map[string]AgentTool, len(r.tools))
+	definitions := make([]model.ToolDefinition, 0, len(r.tools))
+	for _, tool := range r.tools {
+		definition := tool.Definition()
+		if _, exists := toolMap[definition.Name]; exists {
+			return RunResult{}, fmt.Errorf("duplicate agent tool %q", definition.Name)
+		}
+		toolMap[definition.Name] = tool
+		definitions = append(definitions, definition)
+	}
+	nextSequence := messages[len(messages)-1].Sequence + 1
+	var continuation json.RawMessage
+	result := RunResult{}
+	for turn := 1; turn <= r.config.MaxTurns; turn++ {
+		response, err := r.agent.Turn(ctx, model.AgentRequest{
+			Instructions: AgentInstructions,
+			Messages:     modelMessages(messages),
+			Tools:        definitions,
+			ToolChoice:   model.ToolChoiceAuto,
+			MaxTokens:    r.config.MaxTokens,
+			Continuation: continuation,
+		})
+		if err != nil {
+			return RunResult{}, err
+		}
+		result.Turns = turn
+		result.StopReason = response.StopReason
+		result.Usage.InputTokens += response.Usage.InputTokens
+		result.Usage.OutputTokens += response.Usage.OutputTokens
+		assistant, err := r.persistModelMessage(
+			ctx,
+			session,
+			nextSequence,
+			response.Message,
+		)
+		if err != nil {
+			return RunResult{}, err
+		}
+		nextSequence++
+		messages = append(messages, assistant)
+		switch response.StopReason {
+		case model.StopComplete, model.StopRefusal:
+			result.Text = messageText(response.Message)
+			if strings.TrimSpace(result.Text) == "" {
+				return RunResult{}, errors.New("agent completed without text")
+			}
+			return result, nil
+		case model.StopToolCall:
+			calls := toolCalls(response.Message)
+			if len(calls) == 0 {
+				return RunResult{}, errors.New("agent requested tools without a tool call")
+			}
+			if result.ToolCalls+len(calls) > r.config.MaxToolCalls {
+				return RunResult{}, fmt.Errorf(
+					"agent exceeded the %d tool-call limit",
+					r.config.MaxToolCalls,
+				)
+			}
+			result.ToolCalls += len(calls)
+			toolMessage, err := r.executeTools(
+				ctx,
+				session,
+				nextSequence,
+				calls,
+				toolMap,
+			)
+			if err != nil {
+				return RunResult{}, err
+			}
+			nextSequence++
+			messages = append(messages, toolMessage)
+			continuation = response.Continuation
+		case model.StopLength:
+			return RunResult{}, errors.New("agent response exceeded its output-token limit")
+		default:
+			return RunResult{}, fmt.Errorf("unsupported agent stop reason %q", response.StopReason)
+		}
+	}
+	return RunResult{}, fmt.Errorf("agent exceeded the %d-turn limit", r.config.MaxTurns)
+}
+
+func (r *Runner) persistModelMessage(
+	ctx context.Context,
+	session domain.InvestigationSession,
+	sequence int,
+	message model.Message,
+) (domain.InvestigationMessage, error) {
+	now := r.config.Now().UTC()
+	id, err := r.config.NewRecordID("message", now)
+	if err != nil {
+		return domain.InvestigationMessage{}, err
+	}
+	stored := domain.InvestigationMessage{
+		ID:          id,
+		WorkspaceID: session.WorkspaceID,
+		ProjectID:   session.ProjectID,
+		SessionID:   session.ID,
+		Sequence:    sequence,
+		Role:        domain.SessionMessageAssistant,
+		Content:     domainContent(message),
+		CreatedAt:   now,
+	}
+	if err := r.store.PutInvestigationMessage(ctx, stored); err != nil {
+		return domain.InvestigationMessage{}, err
+	}
+	return stored, nil
+}
+
+func (r *Runner) executeTools(
+	ctx context.Context,
+	session domain.InvestigationSession,
+	sequence int,
+	calls []model.ToolCall,
+	tools map[string]AgentTool,
+) (domain.InvestigationMessage, error) {
+	now := r.config.Now().UTC()
+	messageID, err := r.config.NewRecordID("message", now)
+	if err != nil {
+		return domain.InvestigationMessage{}, err
+	}
+	message := domain.InvestigationMessage{
+		ID:          messageID,
+		WorkspaceID: session.WorkspaceID,
+		ProjectID:   session.ProjectID,
+		SessionID:   session.ID,
+		Sequence:    sequence,
+		Role:        domain.SessionMessageTool,
+		CreatedAt:   now,
+	}
+	for _, call := range calls {
+		executionID, err := r.config.NewRecordID("tool", now)
+		if err != nil {
+			return domain.InvestigationMessage{}, err
+		}
+		execution := domain.InvestigationToolExecution{
+			ID:            executionID,
+			WorkspaceID:   session.WorkspaceID,
+			ProjectID:     session.ProjectID,
+			SessionID:     session.ID,
+			ToolCallID:    call.ID,
+			ToolName:      call.Name,
+			SideEffect:    domain.ToolSideEffectRead,
+			Authorization: domain.ToolAuthorizationNotRequired,
+			Status:        domain.ToolExecutionRunning,
+			Arguments:     call.Arguments,
+			StartedAt:     now,
+		}
+		tool := tools[call.Name]
+		var output json.RawMessage
+		var toolErr error
+		if tool == nil {
+			toolErr = fmt.Errorf("unknown tool %q", call.Name)
+		} else if tool.SideEffect() != domain.ToolSideEffectRead {
+			toolErr = fmt.Errorf("tool %q is not read-only", call.Name)
+		}
+		if err := r.store.PutInvestigationToolExecution(ctx, execution); err != nil {
+			return domain.InvestigationMessage{}, err
+		}
+		if toolErr == nil {
+			output, toolErr = tool.Execute(ctx, call.Arguments)
+			if toolErr == nil && !json.Valid(output) {
+				toolErr = fmt.Errorf("tool %q returned invalid JSON", call.Name)
+			} else if toolErr == nil && len(output) > maxToolResultBytes {
+				output = nil
+				toolErr = fmt.Errorf(
+					"tool %q result exceeds %d bytes",
+					call.Name,
+					maxToolResultBytes,
+				)
+			}
+		}
+		completedAt := r.config.Now().UTC()
+		execution.CompletedAt = &completedAt
+		if toolErr != nil {
+			execution.Status = domain.ToolExecutionFailed
+			execution.Error = toolErr.Error()
+		} else {
+			execution.Status = domain.ToolExecutionSucceeded
+			execution.Result = output
+		}
+		if err := r.store.PutInvestigationToolExecution(ctx, execution); err != nil {
+			return domain.InvestigationMessage{}, err
+		}
+		message.Content = append(message.Content, domain.SessionContent{
+			Type:       domain.SessionContentToolResult,
+			ToolCallID: call.ID,
+			Payload:    output,
+			Error:      execution.Error,
+		})
+	}
+	if err := r.store.PutInvestigationMessage(ctx, message); err != nil {
+		return domain.InvestigationMessage{}, err
+	}
+	return message, nil
+}
+
+func modelMessages(messages []domain.InvestigationMessage) []model.Message {
+	out := make([]model.Message, 0, len(messages))
+	for _, message := range messages {
+		item := model.Message{Role: model.MessageRole(message.Role)}
+		for _, content := range message.Content {
+			block := model.ContentBlock{Type: model.ContentType(content.Type), Text: content.Text}
+			switch content.Type {
+			case domain.SessionContentToolCall:
+				block.ToolCall = &model.ToolCall{
+					ID:        content.ToolCallID,
+					Name:      content.ToolName,
+					Arguments: content.Payload,
+				}
+			case domain.SessionContentToolResult:
+				block.ToolResult = &model.ToolResult{
+					ToolCallID: content.ToolCallID,
+					Output:     content.Payload,
+					Error:      content.Error,
+				}
+			}
+			item.Content = append(item.Content, block)
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func domainContent(message model.Message) []domain.SessionContent {
+	content := make([]domain.SessionContent, 0, len(message.Content))
+	for _, block := range message.Content {
+		item := domain.SessionContent{Type: domain.SessionContentType(block.Type), Text: block.Text}
+		if block.ToolCall != nil {
+			item.ToolCallID = block.ToolCall.ID
+			item.ToolName = block.ToolCall.Name
+			item.Payload = block.ToolCall.Arguments
+		}
+		if block.ToolResult != nil {
+			item.ToolCallID = block.ToolResult.ToolCallID
+			item.Payload = block.ToolResult.Output
+			item.Error = block.ToolResult.Error
+		}
+		content = append(content, item)
+	}
+	return content
+}
+
+func toolCalls(message model.Message) []model.ToolCall {
+	var calls []model.ToolCall
+	for _, content := range message.Content {
+		if content.Type == model.ContentToolCall && content.ToolCall != nil {
+			calls = append(calls, *content.ToolCall)
+		}
+	}
+	return calls
+}
+
+func messageText(message model.Message) string {
+	var parts []string
+	for _, content := range message.Content {
+		if content.Type == model.ContentText && strings.TrimSpace(content.Text) != "" {
+			parts = append(parts, strings.TrimSpace(content.Text))
+		}
+	}
+	return strings.Join(parts, "\n")
+}

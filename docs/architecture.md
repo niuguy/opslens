@@ -326,11 +326,12 @@ multi-user deployments, higher write concurrency, and larger vector corpora.
 
 ## Next vertical slice
 
-1. Implement a bounded runner with read-only catalog/history tools.
-2. Extend `opslens inv` to execute the first turn and resume sessions for
-   follow-ups.
-3. Add an Anthropic adapter conformance suite for the same provider-neutral agent
+The bounded runner, first-turn `opslens inv` execution, and read-only
+runbook/catalog/history tools are implemented.
+
+1. Resume investigation sessions with durable user follow-ups.
+2. Add an Anthropic adapter conformance suite for the same provider-neutral agent
    contract.
-4. Add an explicit user-disposition step with authorized incident and remediation
+3. Add an explicit user-disposition step with authorized incident and remediation
    issue creation, then Loki, metric, and alert-query tools.
-5. Add trajectory evaluation before traces, fault scenarios, or MongoDB.
+4. Add trajectory evaluation before traces, fault scenarios, or MongoDB.

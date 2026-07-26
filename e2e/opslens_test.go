@@ -212,6 +212,30 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		agentResult.Run.ToolCalls != 1 {
 		t.Fatalf("unexpected investigation agent result: %+v", agentResult)
 	}
+	followUpJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv",
+		"--json",
+		"-s",
+		agentResult.Session.ID,
+		"Could DNS be involved?",
+	)
+	var followUpResult struct {
+		Message domain.InvestigationMessage `json:"message"`
+		Run     investigation.RunResult     `json:"run"`
+	}
+	if err := json.Unmarshal([]byte(followUpJSON), &followUpResult); err != nil {
+		t.Fatalf("decode investigation follow-up result: %v\n%s", err, followUpJSON)
+	}
+	if followUpResult.Message.Sequence != 4 ||
+		followUpResult.Run.Text != testutil.TestFollowUpAnswer ||
+		followUpResult.Run.Turns != 2 ||
+		followUpResult.Run.ToolCalls != 1 {
+		t.Fatalf("unexpected investigation follow-up result: %+v", followUpResult)
+	}
 	cfg, root, err := config.Load(project)
 	if err != nil {
 		t.Fatal(err)
@@ -243,10 +267,12 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if len(messages) != 4 ||
-		len(executions) != 1 ||
+	if len(messages) != 8 ||
+		len(executions) != 2 ||
 		executions[0].ToolName != "search_runbooks" ||
-		executions[0].Status != domain.ToolExecutionSucceeded {
+		executions[0].Status != domain.ToolExecutionSucceeded ||
+		executions[1].ToolName != "search_history" ||
+		executions[1].Status != domain.ToolExecutionSucceeded {
 		t.Fatalf(
 			"unexpected durable agent trajectory: messages=%+v executions=%+v",
 			messages,
@@ -255,7 +281,7 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 	}
 
 	counts := fakeOpenAI.Counts()
-	if counts.Models != 1 || counts.Embeddings != 4 || counts.Responses != 3 {
+	if counts.Models != 1 || counts.Embeddings != 4 || counts.Responses != 5 {
 		t.Fatalf("unexpected OpenAI request counts: %+v", counts)
 	}
 

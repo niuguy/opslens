@@ -85,12 +85,17 @@ Implemented and verified:
   continuation for stateless tool loops.
 - Bounded investigation runner with six-turn/twelve-tool-call defaults, durable
   provider-neutral assistant/tool messages, token accounting, 64 KiB tool-result
-  limits, and audited execution state.
+  limits, a 512 KiB serialized-history ceiling, and audited execution state.
 - Read-only runbook, catalog, and incident/observation history tools with bounded
   lexical results.
 - `opslens inv` first-turn execution through the agent runner, plus
   `--record-only` for redacted offline intake. Fake-OpenAI integration and
   built-binary E2E tests cover the two-turn tool loop and durable trajectory.
+- `opslens inv -s <session-id> [follow-up...]` resumes an active session using
+  its complete provider-neutral history. Follow-ups are redacted and atomically
+  assigned the next message sequence; provider/model mismatches and completed
+  sessions are rejected. Integration and built-binary E2E tests cover a fresh
+  history-search tool turn after resume.
 - Backend-neutral `store.Store` interface for the future MongoDB adapter.
 
 Current commands:
@@ -149,11 +154,13 @@ build binary
 Live OpenAI answer generation and the multi-turn investigation tool loop were
 exercised on 2026-07-26 with the configured API credential. The agent completed
 three turns, called `search_catalog` and `search_runbooks`, and both audited
-executions succeeded. Live Prometheus and Loki access have not been exercised.
-HTTP integration remains covered by deterministic fake transports, while the
-offline smoke test deliberately uses `--no-embeddings` and JSONL replay. A
-session with observability endpoints should run the remaining live acceptance
-tests:
+executions succeeded. A later real-API invocation resumed the same durable
+session, appended its user message at sequence 6, completed three more turns,
+and successfully audited fresh `search_runbooks` and `search_history` calls.
+Live Prometheus and Loki access have not been exercised. HTTP integration
+remains covered by deterministic fake transports, while the offline smoke test
+deliberately uses `--no-embeddings` and JSONL replay. A session with
+observability endpoints should run the remaining live acceptance tests:
 
 ```bash
 export OPENAI_API_KEY="your-api-key"
@@ -257,7 +264,10 @@ docs/architecture.md                 architecture and MongoDB boundary
   provider, but not yet by arbitrary time range.
 - Manifest citations currently reference the complete manifest line range rather
   than the individual service or signal object.
-- Investigation sessions cannot be resumed for user follow-ups yet.
+- Investigation sessions have no list/show/complete commands or convenient
+  latest-session selector yet; resume currently requires the session ID.
+- Long sessions are rejected at the 512 KiB serialized-history ceiling; no
+  evidence-aware conversation summarization or compaction exists yet.
 - Investigation tools are read-only and lexical-only; live bounded Loki,
   Prometheus, alert, and observation-inspection tools are not registered yet.
 - The Anthropic agent adapter is not implemented yet.
@@ -549,12 +559,11 @@ Implementation started on 2026-07-26:
   behind a reusable application service with deterministic unit coverage,
   including vector-fallback warning behavior.
 
-Next executable step: add session resume and follow-up input to `opslens inv`,
-reusing the durable provider-neutral history and existing runner. Then add an
-explicit disposition step. An investigation does not implicitly become an
-incident: after reviewing the findings, the user chooses session-only, incident,
-remediation issue, or both, and selects the issue kind and target system. All
-record creation remains an explicit authorized action. Add the Anthropic adapter
+Next executable step: add an explicit disposition step. An investigation does
+not implicitly become an incident: after reviewing the findings, the user
+chooses session-only, incident, remediation issue, or both, and selects the
+issue kind and target system. All record creation remains an explicit authorized
+action. Add session list/show/complete ergonomics and the Anthropic adapter
 against the same provider-neutral agent conformance suite before registering
 live Loki/metric tools.
 

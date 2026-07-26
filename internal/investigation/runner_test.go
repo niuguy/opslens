@@ -132,6 +132,29 @@ func TestRunnerRejectsToolCallsBeyondBound(t *testing.T) {
 	}
 }
 
+func TestRunnerRejectsOversizedDurableHistory(t *testing.T) {
+	session, initial := runnerFixture()
+	initial.Content[0].Text = strings.Repeat("x", 256)
+	runStore := &recordingRunStore{messages: []domain.InvestigationMessage{initial}}
+	agent := &scriptedAgent{}
+	runner := NewRunner(agent, runStore, []AgentTool{&stubAgentTool{}}, RunnerConfig{
+		MaxTurns:        2,
+		MaxToolCalls:    1,
+		MaxTokens:       500,
+		MaxHistoryBytes: 100,
+		Now:             time.Now,
+		NewRecordID:     sequentialRecordID(),
+	})
+
+	_, err := runner.Run(t.Context(), session)
+	if err == nil || !strings.Contains(err.Error(), "100-byte limit") {
+		t.Fatalf("expected history limit error, got %v", err)
+	}
+	if len(agent.requests) != 0 {
+		t.Fatalf("agent received oversized history: %+v", agent.requests)
+	}
+}
+
 func runnerFixture() (domain.InvestigationSession, domain.InvestigationMessage) {
 	now := time.Date(2026, 7, 26, 11, 0, 0, 0, time.UTC)
 	session := domain.InvestigationSession{

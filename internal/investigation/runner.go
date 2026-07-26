@@ -22,6 +22,7 @@ At the end, summarize findings, immediate verification steps, and ask the user w
 to keep the session only, record an incident, create a remediation issue, or both.`
 
 const maxToolResultBytes = 64 * 1024
+const defaultMaxHistoryBytes = 512 * 1024
 
 type AgentRunStore interface {
 	InvestigationMessages(context.Context, string, string, string) ([]domain.InvestigationMessage, error)
@@ -30,11 +31,12 @@ type AgentRunStore interface {
 }
 
 type RunnerConfig struct {
-	MaxTurns     int
-	MaxToolCalls int
-	MaxTokens    int
-	Now          func() time.Time
-	NewRecordID  RecordIDGenerator
+	MaxTurns        int
+	MaxToolCalls    int
+	MaxTokens       int
+	MaxHistoryBytes int
+	Now             func() time.Time
+	NewRecordID     RecordIDGenerator
 }
 
 type Runner struct {
@@ -66,6 +68,9 @@ func NewRunner(
 	}
 	if config.MaxTokens <= 0 {
 		config.MaxTokens = 2000
+	}
+	if config.MaxHistoryBytes <= 0 {
+		config.MaxHistoryBytes = defaultMaxHistoryBytes
 	}
 	return &Runner{agent: agent, store: store, tools: tools, config: config}
 }
@@ -106,9 +111,20 @@ func (r *Runner) Run(
 	var continuation json.RawMessage
 	result := RunResult{}
 	for turn := 1; turn <= r.config.MaxTurns; turn++ {
+		requestMessages := modelMessages(messages)
+		encodedMessages, err := json.Marshal(requestMessages)
+		if err != nil {
+			return RunResult{}, fmt.Errorf("encode agent history: %w", err)
+		}
+		if len(encodedMessages) > r.config.MaxHistoryBytes {
+			return RunResult{}, fmt.Errorf(
+				"agent history exceeds the %d-byte limit; start a new session or compact the existing history",
+				r.config.MaxHistoryBytes,
+			)
+		}
 		response, err := r.agent.Turn(ctx, model.AgentRequest{
 			Instructions: AgentInstructions,
-			Messages:     modelMessages(messages),
+			Messages:     requestMessages,
 			Tools:        definitions,
 			ToolChoice:   model.ToolChoiceAuto,
 			MaxTokens:    r.config.MaxTokens,

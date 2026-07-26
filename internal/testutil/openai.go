@@ -14,6 +14,7 @@ const (
 	TestResponseModel  = "test-response-model"
 	TestAnswer         = "Inspect payment-service reachability and PAYMENT_SERVICE_ADDR [1]."
 	TestAgentAnswer    = "The runbook points to payment-service reachability and PAYMENT_SERVICE_ADDR [1]. Verify the configured address first, then decide whether to record an incident or remediation issue."
+	TestFollowUpAnswer = "DNS remains a hypothesis; the historical search adds no observed DNS failure. Verify name resolution and compare it with PAYMENT_SERVICE_ADDR before recording a cause."
 )
 
 type OpenAIServer struct {
@@ -188,43 +189,94 @@ func (f *OpenAIServer) serveResponse(w http.ResponseWriter, r *http.Request) {
 
 func (f *OpenAIServer) serveAgentResponse(w http.ResponseWriter, input json.RawMessage) {
 	var items []struct {
-		Type string `json:"type"`
+		Type    string `json:"type"`
+		CallID  string `json:"call_id"`
+		Role    string `json:"role"`
+		Content string `json:"content"`
 	}
 	if err := json.Unmarshal(input, &items); err != nil || len(items) == 0 {
 		http.Error(w, "invalid agent response input", http.StatusBadRequest)
 		return
 	}
+	followUp := false
+	hasInitialToolOutput := false
+	hasFollowUpToolOutput := false
 	for _, item := range items {
+		if item.Role == "user" && strings.Contains(strings.ToLower(item.Content), "could dns") {
+			followUp = true
+		}
 		if item.Type == "function_call_output" {
-			writeJSON(w, map[string]any{
-				"id":     "resp_agent_complete",
-				"object": "response",
-				"status": "completed",
-				"output": []map[string]any{{
-					"type": "message",
-					"role": "assistant",
-					"content": []map[string]any{{
-						"type": "output_text",
-						"text": TestAgentAnswer,
-					}},
-				}},
-				"usage": map[string]int{
-					"input_tokens":  30,
-					"output_tokens": 15,
-				},
-			})
-			return
+			switch item.CallID {
+			case "call_search_runbooks":
+				hasInitialToolOutput = true
+			case "call_search_history":
+				hasFollowUpToolOutput = true
+			}
 		}
 	}
+	if hasFollowUpToolOutput {
+		f.writeAgentText(w, "resp_agent_follow_up_complete", TestFollowUpAnswer)
+		return
+	}
+	if followUp {
+		f.writeAgentToolCall(
+			w,
+			"resp_agent_follow_up_tool",
+			"call_search_history",
+			"search_history",
+			`{"query":"payment connection refused DNS"}`,
+		)
+		return
+	}
+	if hasInitialToolOutput {
+		f.writeAgentText(w, "resp_agent_complete", TestAgentAnswer)
+		return
+	}
+	f.writeAgentToolCall(
+		w,
+		"resp_agent_tool",
+		"call_search_runbooks",
+		"search_runbooks",
+		`{"query":"payment connection refused PAYMENT_SERVICE_ADDR"}`,
+	)
+}
+
+func (f *OpenAIServer) writeAgentText(w http.ResponseWriter, id string, answer string) {
 	writeJSON(w, map[string]any{
-		"id":     "resp_agent_tool",
+		"id":     id,
+		"object": "response",
+		"status": "completed",
+		"output": []map[string]any{{
+			"type": "message",
+			"role": "assistant",
+			"content": []map[string]any{{
+				"type": "output_text",
+				"text": answer,
+			}},
+		}},
+		"usage": map[string]int{
+			"input_tokens":  30,
+			"output_tokens": 15,
+		},
+	})
+}
+
+func (f *OpenAIServer) writeAgentToolCall(
+	w http.ResponseWriter,
+	id string,
+	callID string,
+	name string,
+	arguments string,
+) {
+	writeJSON(w, map[string]any{
+		"id":     id,
 		"object": "response",
 		"status": "completed",
 		"output": []map[string]any{{
 			"type":      "function_call",
-			"call_id":   "call_search_runbooks",
-			"name":      "search_runbooks",
-			"arguments": `{"query":"payment connection refused PAYMENT_SERVICE_ADDR"}`,
+			"call_id":   callID,
+			"name":      name,
+			"arguments": arguments,
 		}},
 		"usage": map[string]int{
 			"input_tokens":  20,

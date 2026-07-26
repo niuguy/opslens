@@ -176,6 +176,104 @@ INSERT INTO investigation_messages(
 	return nil
 }
 
+func (s *Store) AppendInvestigationUserMessage(
+	ctx context.Context,
+	message domain.InvestigationMessage,
+) (domain.InvestigationSession, domain.InvestigationMessage, error) {
+	if err := validateInvestigationMessage(message); err != nil {
+		return domain.InvestigationSession{}, domain.InvestigationMessage{}, err
+	}
+	if message.Role != domain.SessionMessageUser {
+		return domain.InvestigationSession{}, domain.InvestigationMessage{},
+			errors.New("only user messages can be appended through the follow-up path")
+	}
+	content, err := json.Marshal(message.Content)
+	if err != nil {
+		return domain.InvestigationSession{}, domain.InvestigationMessage{},
+			fmt.Errorf("encode investigation user message content: %w", err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.InvestigationSession{}, domain.InvestigationMessage{}, err
+	}
+	defer tx.Rollback()
+	row := tx.QueryRowContext(ctx, `
+SELECT id, workspace_id, project_id, status, title, provider, model,
+       created_at, updated_at, completed_at
+FROM investigation_sessions
+WHERE workspace_id = ? AND project_id = ? AND id = ?`,
+		message.WorkspaceID,
+		message.ProjectID,
+		message.SessionID,
+	)
+	session, err := scanInvestigationSession(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.InvestigationSession{}, domain.InvestigationMessage{},
+			fmt.Errorf("investigation session %q was not found", message.SessionID)
+	}
+	if err != nil {
+		return domain.InvestigationSession{}, domain.InvestigationMessage{}, err
+	}
+	if session.Status != domain.InvestigationSessionActive {
+		return domain.InvestigationSession{}, domain.InvestigationMessage{},
+			fmt.Errorf("investigation session %q is not active", message.SessionID)
+	}
+	if message.CreatedAt.Before(session.UpdatedAt) {
+		return domain.InvestigationSession{}, domain.InvestigationMessage{},
+			errors.New("follow-up message time cannot precede the session update time")
+	}
+	row = tx.QueryRowContext(ctx, `
+INSERT INTO investigation_messages(
+  workspace_id, project_id, id, session_id, sequence, role, content_json, created_at
+)
+SELECT ?, ?, ?, ?, COALESCE(MAX(sequence), -1) + 1, ?, ?, ?
+FROM investigation_messages
+WHERE workspace_id = ? AND project_id = ? AND session_id = ?
+RETURNING sequence`,
+		message.WorkspaceID,
+		message.ProjectID,
+		message.ID,
+		message.SessionID,
+		message.Role,
+		string(content),
+		formatTime(message.CreatedAt),
+		message.WorkspaceID,
+		message.ProjectID,
+		message.SessionID,
+	)
+	if err := row.Scan(&message.Sequence); err != nil {
+		return domain.InvestigationSession{}, domain.InvestigationMessage{},
+			fmt.Errorf("append investigation user message %q: %w", message.ID, err)
+	}
+	result, err := tx.ExecContext(ctx, `
+UPDATE investigation_sessions
+SET updated_at = ?
+WHERE workspace_id = ? AND project_id = ? AND id = ? AND status = ?`,
+		formatTime(message.CreatedAt),
+		session.WorkspaceID,
+		session.ProjectID,
+		session.ID,
+		domain.InvestigationSessionActive,
+	)
+	if err != nil {
+		return domain.InvestigationSession{}, domain.InvestigationMessage{},
+			fmt.Errorf("refresh investigation session %q: %w", session.ID, err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return domain.InvestigationSession{}, domain.InvestigationMessage{}, err
+	}
+	if changed != 1 {
+		return domain.InvestigationSession{}, domain.InvestigationMessage{},
+			fmt.Errorf("investigation session %q is no longer active", session.ID)
+	}
+	if err := tx.Commit(); err != nil {
+		return domain.InvestigationSession{}, domain.InvestigationMessage{}, err
+	}
+	session.UpdatedAt = message.CreatedAt
+	return session, message, nil
+}
+
 func (s *Store) InvestigationMessages(
 	ctx context.Context,
 	workspaceID string,

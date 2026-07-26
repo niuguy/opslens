@@ -115,9 +115,18 @@ plus its initial user message. A bounded OpenAI Responses loop can then call
 three read-only tools: indexed runbook search, catalog search, and historical
 incident/observation search. It stores provider-neutral assistant/tool messages
 and an audited execution record for every tool call before returning cited
-findings. The current command runs only the initial investigation exchange;
-session follow-ups are the next slice. Use `--record-only` to retain a redacted
-intake without calling a model.
+findings. Resume the same durable context with:
+
+```bash
+opslens inv -s <session-id> "Could DNS be involved?"
+```
+
+The follow-up is normalized and redacted, atomically appended at the next
+message sequence, and sent with the complete provider-neutral history. Active
+sessions retain their original provider/model audit identity. The runner rejects
+serialized histories larger than 512 KiB rather than sending an unbounded model
+request. Use `--record-only` to retain a redacted initial intake or follow-up
+without calling a model.
 
 ## Service, signal, and query catalog
 
@@ -453,6 +462,7 @@ opslens search --mode lexical --evidence-kind query --service shop/payment "fail
 opslens search --mode lexical --evidence-kind observation --incident incident-123 "errors"
 opslens search --mode lexical --evidence-kind incident --incident incident-123 "recovered"
 opslens inv --record-only < error.log
+opslens inv -s <session-id> "What evidence rules out DNS?"
 ```
 
 ## What gets indexed

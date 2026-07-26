@@ -237,6 +237,83 @@ func TestInvestigationMessagesToolsAndOutcomes(t *testing.T) {
 	}
 }
 
+func TestAppendInvestigationUserMessageAssignsSequenceAndRefreshesSession(t *testing.T) {
+	ctx := t.Context()
+	s := openMigratedStore(t)
+	now := time.Date(2026, 7, 26, 15, 0, 0, 0, time.UTC)
+	session := domain.InvestigationSession{
+		ID:          "session-follow-up",
+		WorkspaceID: "workspace-a",
+		ProjectID:   "checkout",
+		Status:      domain.InvestigationSessionActive,
+		Provider:    "openai",
+		Model:       "test-agent-model",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	initial := domain.InvestigationMessage{
+		ID:          "message-initial",
+		WorkspaceID: session.WorkspaceID,
+		ProjectID:   session.ProjectID,
+		SessionID:   session.ID,
+		Role:        domain.SessionMessageUser,
+		Content: []domain.SessionContent{{
+			Type: domain.SessionContentText,
+			Text: "payment connection refused",
+		}},
+		CreatedAt: now,
+	}
+	if err := s.StartInvestigationSession(ctx, session, initial); err != nil {
+		t.Fatal(err)
+	}
+	followUpAt := now.Add(time.Minute)
+	followUp := domain.InvestigationMessage{
+		ID:          "message-follow-up",
+		WorkspaceID: session.WorkspaceID,
+		ProjectID:   session.ProjectID,
+		SessionID:   session.ID,
+		Role:        domain.SessionMessageUser,
+		Content: []domain.SessionContent{{
+			Type: domain.SessionContentText,
+			Text: "Could DNS be involved?",
+		}},
+		CreatedAt: followUpAt,
+	}
+	updated, appended, err := s.AppendInvestigationUserMessage(ctx, followUp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if appended.Sequence != 1 || !updated.UpdatedAt.Equal(followUpAt) {
+		t.Fatalf("unexpected append: session=%+v message=%+v", updated, appended)
+	}
+	messages, err := s.InvestigationMessages(
+		ctx,
+		session.WorkspaceID,
+		session.ProjectID,
+		session.ID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 2 ||
+		messages[1].ID != followUp.ID ||
+		messages[1].Sequence != 1 {
+		t.Fatalf("unexpected stored follow-up: %+v", messages)
+	}
+	stored, found, err := s.InvestigationSession(
+		ctx,
+		session.WorkspaceID,
+		session.ProjectID,
+		session.ID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found || !stored.UpdatedAt.Equal(followUpAt) {
+		t.Fatalf("session was not refreshed: %+v", stored)
+	}
+}
+
 func TestInvestigationChildrenRequireSessionAndValidIssueKind(t *testing.T) {
 	ctx := context.Background()
 	s := openMigratedStore(t)

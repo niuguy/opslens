@@ -59,6 +59,10 @@ type InvestigationSessionStore interface {
 	UpdateInvestigationSession(context.Context, domain.InvestigationSession) error
 	InvestigationSession(context.Context, string, string, string) (domain.InvestigationSession, bool, error)
 	PutInvestigationMessage(context.Context, domain.InvestigationMessage) error
+	AppendInvestigationUserMessage(
+		context.Context,
+		domain.InvestigationMessage,
+	) (domain.InvestigationSession, domain.InvestigationMessage, error)
 	InvestigationMessages(context.Context, string, string, string) ([]domain.InvestigationMessage, error)
 	PutInvestigationToolExecution(context.Context, domain.InvestigationToolExecution) error
 	InvestigationToolExecutions(context.Context, string, string, string) ([]domain.InvestigationToolExecution, error)

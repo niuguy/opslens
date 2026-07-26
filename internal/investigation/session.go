@@ -32,11 +32,13 @@ type SessionStartService struct {
 	config SessionStartConfig
 }
 
-type SessionStartResult struct {
+type SessionInputResult struct {
 	Session domain.InvestigationSession `json:"session"`
 	Message domain.InvestigationMessage `json:"message"`
 	Intake  Intake                      `json:"intake"`
 }
+
+type SessionStartResult = SessionInputResult
 
 func NewSessionStartService(
 	store SessionStarterStore,
@@ -105,6 +107,129 @@ func (s *SessionStartService) Start(
 		return SessionStartResult{}, fmt.Errorf("start investigation session: %w", err)
 	}
 	return SessionStartResult{
+		Session: session,
+		Message: message,
+		Intake:  intake,
+	}, nil
+}
+
+type SessionFollowUpStore interface {
+	InvestigationSession(
+		context.Context,
+		string,
+		string,
+		string,
+	) (domain.InvestigationSession, bool, error)
+	AppendInvestigationUserMessage(
+		context.Context,
+		domain.InvestigationMessage,
+	) (domain.InvestigationSession, domain.InvestigationMessage, error)
+}
+
+type SessionFollowUpConfig struct {
+	WorkspaceID string
+	ProjectID   string
+	Provider    string
+	Model       string
+	Now         func() time.Time
+	NewRecordID RecordIDGenerator
+}
+
+type SessionFollowUpService struct {
+	store  SessionFollowUpStore
+	config SessionFollowUpConfig
+}
+
+func NewSessionFollowUpService(
+	store SessionFollowUpStore,
+	config SessionFollowUpConfig,
+) *SessionFollowUpService {
+	return &SessionFollowUpService{store: store, config: config}
+}
+
+func (s *SessionFollowUpService) Append(
+	ctx context.Context,
+	sessionID string,
+	raw string,
+) (SessionInputResult, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if s.store == nil ||
+		s.config.Now == nil ||
+		s.config.NewRecordID == nil ||
+		strings.TrimSpace(s.config.WorkspaceID) == "" ||
+		strings.TrimSpace(s.config.ProjectID) == "" ||
+		strings.TrimSpace(s.config.Provider) == "" ||
+		strings.TrimSpace(s.config.Model) == "" {
+		return SessionInputResult{}, errors.New(
+			"investigation follow-up store, scope, model, clock, and ID generator are required",
+		)
+	}
+	if sessionID == "" {
+		return SessionInputResult{}, errors.New("investigation session ID is required")
+	}
+	intake, err := NormalizeIntake(raw)
+	if err != nil {
+		return SessionInputResult{}, err
+	}
+	session, found, err := s.store.InvestigationSession(
+		ctx,
+		s.config.WorkspaceID,
+		s.config.ProjectID,
+		sessionID,
+	)
+	if err != nil {
+		return SessionInputResult{}, err
+	}
+	if !found {
+		return SessionInputResult{}, fmt.Errorf(
+			"investigation session %q was not found",
+			sessionID,
+		)
+	}
+	if session.Status != domain.InvestigationSessionActive {
+		return SessionInputResult{}, fmt.Errorf(
+			"investigation session %q is not active",
+			sessionID,
+		)
+	}
+	if session.Provider != s.config.Provider || session.Model != s.config.Model {
+		return SessionInputResult{}, fmt.Errorf(
+			"investigation session %q uses %s/%s, but the configured agent is %s/%s",
+			sessionID,
+			session.Provider,
+			session.Model,
+			s.config.Provider,
+			s.config.Model,
+		)
+	}
+	now := s.config.Now().UTC()
+	messageID, err := s.config.NewRecordID("message", now)
+	if err != nil {
+		return SessionInputResult{}, fmt.Errorf(
+			"create investigation follow-up message ID: %w",
+			err,
+		)
+	}
+	message := domain.InvestigationMessage{
+		ID:          messageID,
+		WorkspaceID: session.WorkspaceID,
+		ProjectID:   session.ProjectID,
+		SessionID:   session.ID,
+		Role:        domain.SessionMessageUser,
+		Content: []domain.SessionContent{{
+			Type: domain.SessionContentText,
+			Text: intake.Text,
+		}},
+		CreatedAt: now,
+	}
+	session, message, err = s.store.AppendInvestigationUserMessage(ctx, message)
+	if err != nil {
+		return SessionInputResult{}, fmt.Errorf(
+			"append investigation follow-up: %w",
+			err,
+		)
+	}
+	return SessionInputResult{
 		Session: session,
 		Message: message,
 		Intake:  intake,

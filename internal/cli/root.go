@@ -133,6 +133,7 @@ func (r *runtime) close() { _ = r.store.Close() }
 
 func newInvestigationCommand() *cobra.Command {
 	var title string
+	var sessionID string
 	var outputJSON bool
 	var recordOnly bool
 	cmd := &cobra.Command{
@@ -161,26 +162,48 @@ func newInvestigationCommand() *cobra.Command {
 				return err
 			}
 			defer r.close()
-			service := investigation.NewSessionStartService(
-				r.store,
-				investigation.SessionStartConfig{
-					WorkspaceID: r.cfg.Catalog.WorkspaceID,
-					ProjectID:   r.cfg.Catalog.ProjectID,
-					Provider:    r.cfg.Models.Agent.Provider,
-					Model:       r.cfg.Models.Agent.Model,
-					Now:         time.Now,
-					NewRecordID: newRecordID,
-				},
-			)
-			result, err := service.Start(cmd.Context(), raw, title)
-			if err != nil {
-				return err
+			var result investigation.SessionInputResult
+			if strings.TrimSpace(sessionID) == "" {
+				service := investigation.NewSessionStartService(
+					r.store,
+					investigation.SessionStartConfig{
+						WorkspaceID: r.cfg.Catalog.WorkspaceID,
+						ProjectID:   r.cfg.Catalog.ProjectID,
+						Provider:    r.cfg.Models.Agent.Provider,
+						Model:       r.cfg.Models.Agent.Model,
+						Now:         time.Now,
+						NewRecordID: newRecordID,
+					},
+				)
+				result, err = service.Start(cmd.Context(), raw, title)
+				if err != nil {
+					return err
+				}
+			} else {
+				if cmd.Flags().Changed("title") {
+					return errors.New("--title cannot be used when resuming a session")
+				}
+				service := investigation.NewSessionFollowUpService(
+					r.store,
+					investigation.SessionFollowUpConfig{
+						WorkspaceID: r.cfg.Catalog.WorkspaceID,
+						ProjectID:   r.cfg.Catalog.ProjectID,
+						Provider:    r.cfg.Models.Agent.Provider,
+						Model:       r.cfg.Models.Agent.Model,
+						Now:         time.Now,
+						NewRecordID: newRecordID,
+					},
+				)
+				result, err = service.Append(cmd.Context(), sessionID, raw)
+				if err != nil {
+					return err
+				}
 			}
 			commandResult := struct {
-				investigation.SessionStartResult
+				investigation.SessionInputResult
 				Run *investigation.RunResult `json:"run,omitempty"`
 			}{
-				SessionStartResult: result,
+				SessionInputResult: result,
 			}
 			if !recordOnly {
 				if r.agent == nil {
@@ -246,6 +269,13 @@ func newInvestigationCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&title, "title", "", "override the session title")
+	cmd.Flags().StringVarP(
+		&sessionID,
+		"session",
+		"s",
+		"",
+		"resume an active investigation session",
+	)
 	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
 	cmd.Flags().BoolVar(
 		&recordOnly,

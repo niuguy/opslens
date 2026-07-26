@@ -167,9 +167,30 @@ func TestCLIIntegrationOpenAIWorkflow(t *testing.T) {
 		investigationResult.Run.ToolCalls != 1 {
 		t.Fatalf("unexpected investigation output: %+v", investigationResult)
 	}
+	followUpOutput := runCLICommand(
+		t,
+		"inv",
+		"--json",
+		"--session",
+		investigationResult.Session.ID,
+		"Could DNS be involved?",
+	)
+	var followUpResult struct {
+		Message domain.InvestigationMessage `json:"message"`
+		Run     investigation.RunResult     `json:"run"`
+	}
+	if err := json.Unmarshal([]byte(followUpOutput), &followUpResult); err != nil {
+		t.Fatalf("decode investigation follow-up: %v\n%s", err, followUpOutput)
+	}
+	if followUpResult.Message.Sequence != 4 ||
+		followUpResult.Run.Text != testutil.TestFollowUpAnswer ||
+		followUpResult.Run.Turns != 2 ||
+		followUpResult.Run.ToolCalls != 1 {
+		t.Fatalf("unexpected investigation follow-up: %+v", followUpResult)
+	}
 
 	counts := fakeOpenAI.Counts()
-	if counts.Models != 1 || counts.Embeddings != 4 || counts.Responses != 3 {
+	if counts.Models != 1 || counts.Embeddings != 4 || counts.Responses != 5 {
 		t.Fatalf("unexpected OpenAI request counts: %+v", counts)
 	}
 }

@@ -77,6 +77,78 @@ func TestSessionStartServicePersistsRedactedInitialMessage(t *testing.T) {
 	}
 }
 
+func TestSessionFollowUpServiceAppendsRedactedMessage(t *testing.T) {
+	now := time.Date(2026, 7, 26, 18, 0, 0, 0, time.UTC)
+	store := &recordingSessionFollowUp{
+		session: domain.InvestigationSession{
+			ID:          "session-1",
+			WorkspaceID: "workspace",
+			ProjectID:   "project",
+			Status:      domain.InvestigationSessionActive,
+			Provider:    "openai",
+			Model:       "agent-model",
+			CreatedAt:   now.Add(-time.Hour),
+			UpdatedAt:   now.Add(-time.Hour),
+		},
+	}
+	service := NewSessionFollowUpService(store, SessionFollowUpConfig{
+		WorkspaceID: "workspace",
+		ProjectID:   "project",
+		Provider:    "openai",
+		Model:       "agent-model",
+		Now:         func() time.Time { return now },
+		NewRecordID: func(prefix string, _ time.Time) (string, error) {
+			return prefix + "-follow-up", nil
+		},
+	})
+	result, err := service.Append(
+		t.Context(),
+		"session-1",
+		"Could this be DNS? token=follow-up-secret",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.calls != 1 ||
+		result.Message.Sequence != 4 ||
+		result.Message.Role != domain.SessionMessageUser ||
+		result.Session.UpdatedAt != now ||
+		result.Intake.Redactions != 1 ||
+		strings.Contains(result.Message.Content[0].Text, "follow-up-secret") {
+		t.Fatalf("unexpected follow-up result: %+v", result)
+	}
+}
+
+func TestSessionFollowUpServiceRejectsModelMismatch(t *testing.T) {
+	now := time.Date(2026, 7, 26, 18, 0, 0, 0, time.UTC)
+	store := &recordingSessionFollowUp{
+		session: domain.InvestigationSession{
+			ID:          "session-1",
+			WorkspaceID: "workspace",
+			ProjectID:   "project",
+			Status:      domain.InvestigationSessionActive,
+			Provider:    "openai",
+			Model:       "original-model",
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		},
+	}
+	service := NewSessionFollowUpService(store, SessionFollowUpConfig{
+		WorkspaceID: "workspace",
+		ProjectID:   "project",
+		Provider:    "openai",
+		Model:       "new-model",
+		Now:         func() time.Time { return now },
+		NewRecordID: func(prefix string, _ time.Time) (string, error) {
+			return prefix + "-follow-up", nil
+		},
+	})
+	_, err := service.Append(t.Context(), "session-1", "What changed?")
+	if err == nil || !strings.Contains(err.Error(), "original-model") || store.calls != 0 {
+		t.Fatalf("expected model mismatch before append, got %v", err)
+	}
+}
+
 type recordingSessionStarter struct {
 	session domain.InvestigationSession
 	message domain.InvestigationMessage
@@ -92,4 +164,30 @@ func (s *recordingSessionStarter) StartInvestigationSession(
 	s.session = session
 	s.message = message
 	return nil
+}
+
+type recordingSessionFollowUp struct {
+	session domain.InvestigationSession
+	message domain.InvestigationMessage
+	calls   int
+}
+
+func (s *recordingSessionFollowUp) InvestigationSession(
+	context.Context,
+	string,
+	string,
+	string,
+) (domain.InvestigationSession, bool, error) {
+	return s.session, true, nil
+}
+
+func (s *recordingSessionFollowUp) AppendInvestigationUserMessage(
+	_ context.Context,
+	message domain.InvestigationMessage,
+) (domain.InvestigationSession, domain.InvestigationMessage, error) {
+	s.calls++
+	message.Sequence = 4
+	s.message = message
+	s.session.UpdatedAt = message.CreatedAt
+	return s.session, message, nil
 }

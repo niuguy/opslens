@@ -412,17 +412,26 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		environment,
 		"ask",
 		"--mode", "lexical",
-		"--evidence-kind", "observation",
 		"--incident", "incident-e2e",
 		"What payment failure evidence was captured?",
 	)
 	if !strings.Contains(observationAnswer, testutil.TestAnswer) ||
-		!strings.Contains(observationAnswer, "[1] observation:e2e-capture") {
+		!strings.Contains(observationAnswer, "[1] incident:incident-e2e") ||
+		!strings.Contains(observationAnswer, "[2] observation:e2e-capture") ||
+		!strings.Contains(observationAnswer, "runbooks/payment-unreachable.md:") {
 		t.Fatalf("unexpected observation-grounded answer:\n%s", observationAnswer)
 	}
-	if input := fakeOpenAI.LastResponseInput(); !strings.Contains(input, "Observation: e2e-capture") ||
-		!strings.Contains(input, "payment_request_failures_total") {
-		t.Fatalf("observation evidence was not sent to Responses API:\n%s", input)
+	input := fakeOpenAI.LastResponseInput()
+	for _, expected := range []string{
+		"Incident: incident-e2e",
+		"Observation: e2e-capture",
+		"payment_request_failures_total",
+		"PAYMENT_SERVICE_ADDR",
+		"Query: payment failure rate",
+	} {
+		if !strings.Contains(input, expected) {
+			t.Fatalf("incident investigation input missing %q:\n%s", expected, input)
+		}
 	}
 	afterObservationAnswer := fakeOpenAI.Counts()
 	if afterObservationAnswer.Models != counts.Models ||
@@ -440,14 +449,32 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 	var detail struct {
 		Incident     domain.Incident            `json:"incident"`
 		Observations []domain.ObservationWindow `json:"observations"`
+		Answers      []domain.IncidentAnswer    `json:"answers"`
 	}
 	if err := json.Unmarshal([]byte(detailJSON), &detail); err != nil {
 		t.Fatalf("decode incident detail: %v\n%s", err, detailJSON)
 	}
 	if detail.Incident.Status != domain.IncidentStatusOpen ||
 		len(detail.Observations) != 1 ||
-		detail.Observations[0].ID != "e2e-capture" {
+		detail.Observations[0].ID != "e2e-capture" ||
+		len(detail.Answers) != 1 ||
+		len(detail.Answers[0].ObservationIDs) != 1 ||
+		detail.Answers[0].ObservationIDs[0] != "e2e-capture" {
 		t.Fatalf("unexpected incident detail: %+v", detail)
+	}
+	evidenceKinds := make(map[domain.EvidenceKind]bool)
+	for _, reference := range detail.Answers[0].Evidence {
+		evidenceKinds[reference.Kind] = true
+	}
+	for _, kind := range []domain.EvidenceKind{
+		domain.EvidenceKindIncident,
+		domain.EvidenceKindObservation,
+		domain.EvidenceKindDocument,
+		domain.EvidenceKindSignal,
+	} {
+		if !evidenceKinds[kind] {
+			t.Fatalf("incident answer provenance is missing %s evidence: %+v", kind, detail.Answers[0])
+		}
 	}
 	closeJSON := runBinary(
 		t,

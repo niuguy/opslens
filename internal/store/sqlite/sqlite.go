@@ -90,6 +90,22 @@ CREATE TABLE IF NOT EXISTS incident_records (
 );
 CREATE INDEX IF NOT EXISTS idx_incident_records_scope_status_time
   ON incident_records(workspace_id, project_id, status, started_at);
+CREATE TABLE IF NOT EXISTS incident_answers (
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  incident_id TEXT NOT NULL,
+  question TEXT NOT NULL,
+  answer TEXT NOT NULL,
+  model TEXT NOT NULL,
+  retrieval_mode TEXT NOT NULL,
+  evidence_json TEXT NOT NULL,
+  observation_ids_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(workspace_id, project_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_incident_answers_scope_incident_time
+  ON incident_answers(workspace_id, project_id, incident_id, created_at);
 CREATE TABLE IF NOT EXISTS telemetry_snapshots (
   id TEXT PRIMARY KEY,
   incident_id TEXT,

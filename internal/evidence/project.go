@@ -17,6 +17,25 @@ const (
 	OwnerKindObservation   = "observation"
 )
 
+func Results(projection domain.EvidenceProjection) []domain.SearchResult {
+	results := make([]domain.SearchResult, 0, len(projection.Documents))
+	for _, document := range projection.Documents {
+		results = append(results, domain.SearchResult{
+			ChunkID:      document.ID,
+			DocumentID:   document.OwnerID,
+			EvidenceKind: document.Kind,
+			ServiceKey:   document.ServiceKey,
+			IncidentID:   document.IncidentID,
+			Path:         document.Path,
+			SourceURL:    document.SourceURL,
+			StartLine:    document.StartLine,
+			EndLine:      document.EndLine,
+			Content:      document.Content,
+		})
+	}
+	return results
+}
+
 func Catalog(snapshot domain.CatalogSnapshot) domain.EvidenceProjection {
 	projection := domain.EvidenceProjection{
 		WorkspaceID: snapshot.WorkspaceID,

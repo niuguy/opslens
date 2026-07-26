@@ -204,8 +204,15 @@ opslens incident list --status closed
 Incident IDs are scoped to the configured workspace and project. A capture that
 uses `--incident` must reference an existing open incident; closed incidents
 reject new observations. `incident show` returns the lifecycle record together
-with every bounded observation attached to it. Creating and closing an incident
-also refreshes searchable incident evidence, while the original observation
+with every bounded observation and recorded answer attached to it.
+
+`ask --incident <id>` without an evidence-kind restriction assembles a complete
+investigation context: the lifecycle record, every attached compact observation,
+and question-relevant runbook and service-catalog evidence. After OpenAI returns,
+OpsLens records the answer, model, retrieval mode, exact evidence references,
+and observation IDs. This provenance is local in SQLite now and maps directly to
+the future shared MongoDB backend. Creating and closing an incident also
+refreshes searchable incident evidence, while the original observation
 projections remain independently citable.
 
 ## Bounded Prometheus telemetry
@@ -321,7 +328,6 @@ opslens search --mode lexical \
   "connection refused"
 
 opslens ask --mode lexical \
-  --evidence-kind observation \
   --incident incident-123 \
   "What failure evidence was captured?"
 
@@ -335,7 +341,9 @@ Projected evidence is always filtered by the configured workspace and project.
 Optional `--service`, `--incident`, and `--evidence-kind` filters are applied
 inside storage queries. Catalog results cite the manifest; observation results
 cite the stored observation and retain the provider query and source URL in
-their content.
+their content. An unrestricted `ask --incident` uses the investigation assembler
+described above; explicitly passing `--evidence-kind` retains narrow filtered
+retrieval.
 
 Operational projections are lexical-only in this slice. Unfiltered hybrid search
 combines their lexical matches with document lexical/vector retrieval. Filtered

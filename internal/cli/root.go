@@ -18,6 +18,7 @@ import (
 	"github.com/feng/opslens/internal/domain"
 	evidencepkg "github.com/feng/opslens/internal/evidence"
 	"github.com/feng/opslens/internal/ingest"
+	"github.com/feng/opslens/internal/investigation"
 	"github.com/feng/opslens/internal/model"
 	"github.com/feng/opslens/internal/retrieval"
 	storepkg "github.com/feng/opslens/internal/store"
@@ -287,21 +288,49 @@ func newAskCommand() *cobra.Command {
 				return err
 			}
 			defer r.close()
-			service, err := newRetrievalService(
-				r,
-				serviceKey,
-				incidentID,
-				evidenceKind,
-			)
-			if err != nil {
-				return err
-			}
-			results, err := service.Search(cmd.Context(), args[0], mode, limit)
+			var results []domain.SearchResult
 			var warning *retrieval.VectorWarning
-			if errors.As(err, &warning) {
-				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v; answering from lexical results\n", warning)
-			} else if err != nil {
-				return err
+			if incidentID != "" && evidenceKind == "" && serviceKey == "" {
+				documents := retrieval.New(
+					r.store,
+					r.openai,
+					r.cfg.Retrieval.LexicalWeight,
+					r.cfg.Retrieval.VectorWeight,
+					r.cfg.Retrieval.Candidates,
+				)
+				bundle, assembleErr := investigation.New(
+					r.store,
+					r.store,
+					documents,
+					r.cfg.Catalog.WorkspaceID,
+					r.cfg.Catalog.ProjectID,
+				).Assemble(cmd.Context(), incidentID, args[0], mode, limit)
+				results = bundle.Evidence
+				if errors.As(assembleErr, &warning) {
+					fmt.Fprintf(
+						cmd.ErrOrStderr(),
+						"warning: %v; answering with lexical static context\n",
+						warning,
+					)
+				} else if assembleErr != nil {
+					return assembleErr
+				}
+			} else {
+				service, serviceErr := newRetrievalService(
+					r,
+					serviceKey,
+					incidentID,
+					evidenceKind,
+				)
+				if serviceErr != nil {
+					return serviceErr
+				}
+				results, err = service.Search(cmd.Context(), args[0], mode, limit)
+				if errors.As(err, &warning) {
+					fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v; answering from lexical results\n", warning)
+				} else if err != nil {
+					return err
+				}
 			}
 			if len(results) == 0 {
 				return fmt.Errorf("no relevant evidence found; ingest documents, build the catalog, or capture telemetry first")
@@ -310,6 +339,32 @@ func newAskCommand() *cobra.Command {
 			answer, err := r.openai.Generate(cmd.Context(), answerSystemPrompt, prompt)
 			if err != nil {
 				return err
+			}
+			if incidentID != "" {
+				references, observationIDs := investigation.References(results)
+				createdAt := time.Now().UTC()
+				answerID, err := newRecordID("answer", createdAt)
+				if err != nil {
+					return err
+				}
+				if err := r.store.PutIncidentAnswer(
+					cmd.Context(),
+					domain.IncidentAnswer{
+						ID:             answerID,
+						WorkspaceID:    r.cfg.Catalog.WorkspaceID,
+						ProjectID:      r.cfg.Catalog.ProjectID,
+						IncidentID:     incidentID,
+						Question:       args[0],
+						Answer:         answer,
+						Model:          r.cfg.OpenAI.ResponseModel,
+						RetrievalMode:  mode,
+						Evidence:       references,
+						ObservationIDs: observationIDs,
+						CreatedAt:      createdAt,
+					},
+				); err != nil {
+					return fmt.Errorf("record incident answer provenance: %w", err)
+				}
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), answer)
 			fmt.Fprintln(cmd.OutOrStdout(), "\nSources:")
@@ -821,6 +876,7 @@ func newIncidentListCommand() *cobra.Command {
 type incidentDetail struct {
 	Incident     domain.Incident            `json:"incident"`
 	Observations []domain.ObservationWindow `json:"observations"`
+	Answers      []domain.IncidentAnswer    `json:"answers"`
 }
 
 func newIncidentShowCommand() *cobra.Command {
@@ -861,12 +917,27 @@ func newIncidentShowCommand() *cobra.Command {
 			if observations == nil {
 				observations = []domain.ObservationWindow{}
 			}
+			answers, err := r.store.IncidentAnswers(
+				cmd.Context(),
+				domain.IncidentAnswerFilter{
+					WorkspaceID: incident.WorkspaceID,
+					ProjectID:   incident.ProjectID,
+					IncidentID:  incident.ID,
+				},
+			)
+			if err != nil {
+				return err
+			}
+			if answers == nil {
+				answers = []domain.IncidentAnswer{}
+			}
 			if outputJSON {
 				encoder := json.NewEncoder(cmd.OutOrStdout())
 				encoder.SetIndent("", "  ")
 				return encoder.Encode(incidentDetail{
 					Incident:     incident,
 					Observations: observations,
+					Answers:      answers,
 				})
 			}
 			if err := writeIncident(cmd, incident, false); err != nil {
@@ -882,6 +953,17 @@ func newIncidentShowCommand() *cobra.Command {
 					observation.ServiceKey,
 					observation.StartTime.Format(time.RFC3339Nano),
 					observation.EndTime.Format(time.RFC3339Nano),
+				)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Answers (%d):\n", len(answers))
+			for _, answer := range answers {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"- %s  created=%s  evidence=%d  observations=%d\n",
+					answer.ID,
+					answer.CreatedAt.Format(time.RFC3339Nano),
+					len(answer.Evidence),
+					len(answer.ObservationIDs),
 				)
 			}
 			return nil
@@ -963,12 +1045,16 @@ func writeIncident(cmd *cobra.Command, incident domain.Incident, outputJSON bool
 }
 
 func newIncidentID(startedAt time.Time) (string, error) {
+	return newRecordID("incident", startedAt)
+}
+
+func newRecordID(prefix string, createdAt time.Time) (string, error) {
 	random := make([]byte, 4)
 	if _, err := rand.Read(random); err != nil {
-		return "", fmt.Errorf("generate incident ID: %w", err)
+		return "", fmt.Errorf("generate %s ID: %w", prefix, err)
 	}
-	return "incident-" +
-		startedAt.UTC().Format("20060102T150405Z") +
+	return prefix + "-" +
+		createdAt.UTC().Format("20060102T150405Z") +
 		"-" + hex.EncodeToString(random), nil
 }
 

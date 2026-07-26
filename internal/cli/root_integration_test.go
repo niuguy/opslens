@@ -617,8 +617,12 @@ func TestCLIIntegrationLokiTelemetryWorkflow(t *testing.T) {
 }
 
 func TestCLIIntegrationTelemetryReplayWorkflow(t *testing.T) {
+	fakeOpenAI := testutil.NewOpenAIServer()
+	defer fakeOpenAI.Close()
+	t.Setenv("OPENAI_API_KEY", testutil.TestAPIKey)
 	project := t.TempDir()
 	runCLICommand(t, "init", project)
+	configureTestOpenAI(t, project, fakeOpenAI.URL())
 	writeCatalogManifest(t, project, `{
   "version": 1,
   "services": [{
@@ -708,15 +712,62 @@ func TestCLIIntegrationTelemetryReplayWorkflow(t *testing.T) {
 		results[0].Path != "observation:capture-1" {
 		t.Fatalf("unexpected observation search: %+v", results)
 	}
+	runCLICommand(
+		t,
+		"telemetry", "replay", "incident.jsonl",
+		"--service", "shop/payment",
+		"--start", "2026-07-26T09:00:00Z",
+		"--end", "2026-07-26T09:01:00Z",
+		"--incident", "incident-1",
+		"--id", "capture-2",
+	)
 	detailOutput := runCLICommand(t, "incident", "show", "incident-1", "--json")
 	var detail incidentDetail
 	if err := json.Unmarshal([]byte(detailOutput), &detail); err != nil {
 		t.Fatalf("decode incident detail: %v\n%s", err, detailOutput)
 	}
 	if detail.Incident.Status != domain.IncidentStatusOpen ||
-		len(detail.Observations) != 1 ||
-		detail.Observations[0].ID != "capture-1" {
+		len(detail.Observations) != 2 ||
+		detail.Observations[0].ID != "capture-1" ||
+		detail.Observations[1].ID != "capture-2" ||
+		len(detail.Answers) != 0 {
 		t.Fatalf("unexpected incident detail: %+v", detail)
+	}
+	answerOutput := runCLICommand(
+		t,
+		"ask",
+		"--mode", "lexical",
+		"--incident", "incident-1",
+		"What payment failure evidence was captured?",
+	)
+	if !strings.Contains(answerOutput, testutil.TestAnswer) ||
+		!strings.Contains(answerOutput, "[1] incident:incident-1") ||
+		!strings.Contains(answerOutput, "[2] observation:capture-1") ||
+		!strings.Contains(answerOutput, "[3] observation:capture-2") {
+		t.Fatalf("unexpected incident answer:\n%s", answerOutput)
+	}
+	modelInput := fakeOpenAI.LastResponseInput()
+	for _, expected := range []string{
+		"Incident: incident-1",
+		"Observation: capture-1",
+		"Observation: capture-2",
+		"payment_request_failures_total",
+		"Signal: payment_request_failures_total",
+	} {
+		if !strings.Contains(modelInput, expected) {
+			t.Fatalf("incident model input missing %q:\n%s", expected, modelInput)
+		}
+	}
+	detailOutput = runCLICommand(t, "incident", "show", "incident-1", "--json")
+	if err := json.Unmarshal([]byte(detailOutput), &detail); err != nil {
+		t.Fatalf("decode incident detail after answer: %v\n%s", err, detailOutput)
+	}
+	if len(detail.Answers) != 1 ||
+		len(detail.Answers[0].ObservationIDs) != 2 ||
+		detail.Answers[0].ObservationIDs[0] != "capture-1" ||
+		detail.Answers[0].ObservationIDs[1] != "capture-2" ||
+		len(detail.Answers[0].Evidence) < 3 {
+		t.Fatalf("unexpected incident answer provenance: %+v", detail.Answers)
 	}
 	closeOutput := runCLICommand(
 		t,

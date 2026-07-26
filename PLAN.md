@@ -63,6 +63,10 @@ Implemented and verified:
 - Workspace/project-scoped incident create, list, show, and close workflows.
 - Open-incident validation for telemetry attachment, incident-to-observation
   listing, and rebuildable searchable incident lifecycle evidence.
+- Incident-scoped answer assembly that guarantees lifecycle and every attached
+  observation, then adds relevant catalog and runbook evidence.
+- Durable incident-answer provenance recording the model, retrieval mode, exact
+  evidence references, and observation IDs supplied to OpenAI.
 - Backend-neutral `store.Store` interface for the future MongoDB adapter.
 
 Current commands:
@@ -180,15 +184,18 @@ internal/config/config.go           config discovery and defaults
 internal/catalog/manifest.go        strict service/signal manifest conversion
 internal/domain/types.go            backend-neutral records
 internal/domain/telemetry.go        service catalog and observation records
+internal/domain/investigation.go    answer provenance and evidence references
 internal/chunk/chunk.go              deterministic chunking
 internal/ingest/ingest.go            file discovery and incremental ingestion
+internal/investigation/              incident evidence assembly
 internal/model/openai.go             embeddings and Responses HTTP client
 internal/retrieval/retrieval.go      retrieval modes and rank fusion
 internal/store/store.go              backend contract
 internal/store/sqlite/sqlite.go      SQLite, FTS5, and exact vector implementation
 internal/store/sqlite/operational.go catalog reconciliation and observations
+internal/store/sqlite/investigation.go incident answer persistence
 internal/store/sqlite/evidence.go    scoped operational evidence FTS projection
-internal/evidence/project.go         catalog/observation search rendering
+internal/evidence/project.go         operational search rendering
 internal/telemetry/source.go         provider contract and catalog alignment
 internal/telemetry/jsonl/source.go   bounded JSONL replay and aggregation
 examples/demo/                       checkout/payment sample project
@@ -213,6 +220,8 @@ docs/architecture.md                 architecture and MongoDB boundary
   runner yet.
 - Operational evidence projections are lexical-only; embedding provider/model/
   dimension metadata and re-embedding are not implemented yet.
+- Incident assembly has no explicit prompt-size/token budget yet; a large number
+  of compact observations can produce an oversized model request.
 - Stored observations can be fetched by ID and listed by incident, service, or
   provider, but not yet by arbitrary time range.
 - Manifest citations currently reference the complete manifest line range rather
@@ -495,12 +504,18 @@ Implementation started on 2026-07-26:
 - Added rebuildable searchable incident evidence and integration/E2E coverage
   for create, replay/capture, show, close, status filtering, retrieval, scope
   isolation, and rejection of post-close telemetry.
+- Added incident investigation assembly for unrestricted `ask --incident`.
+  Lifecycle and all compact observations are guaranteed context, while relevant
+  runbooks and service-scoped catalog definitions fill the requested evidence
+  limit.
+- Added backend-neutral incident-answer and evidence-reference records, scoped
+  SQLite persistence, and `incident show` answer history. Integration and
+  built-binary E2E tests prove exact observation/document/catalog provenance.
 
-Next executable step: add incident-scoped investigation assembly that retrieves
-the incident lifecycle, every bounded observation, and relevant static catalog
-and runbook evidence as one explicit evidence set for `ask`. Record the
-observation IDs used by each answer so the later MongoDB backend and evaluation
-runner preserve identical provenance.
+Next executable step: add a bounded trace-reference adapter for an existing
+Tempo or Jaeger API. Preserve only representative trace/span summaries and
+source links in `ObservationWindow`, then attach them through the same incident
+assembly and answer-provenance path.
 
 ## Controlled incident lab
 
@@ -552,6 +567,7 @@ signal_definitions       log, metric, span, and alert definitions
 documents / chunks       existing documentation and code evidence
 query_definitions        checked-in PromQL, LogQL, trace, and dashboard queries
 incidents                incident lifecycle and conclusions
+incident_answers         generated answers and exact evidence provenance
 observation_windows      bounded, compact evidence captured from live sources
 evaluations              retrieval and answer-quality results
 conversations            optional shared investigation history
@@ -621,16 +637,15 @@ When opening a new task:
 2. Read `README.md`, `PLAN.md`, and `docs/architecture.md`.
 3. Run the verification baseline.
 4. Check `git status` before editing; preserve unrelated user changes.
-5. Continue with incident-scoped investigation assembly and answer provenance;
-   keep v0.2 retrieval hardening as a parallel prerequisite before production
-   use.
+5. Continue with a bounded Tempo/Jaeger trace-reference adapter; keep v0.2
+   retrieval hardening as a parallel prerequisite before production use.
 6. Re-run the demo smoke test as soon as the first change is executable.
 7. Keep the final answer explicit about what was verified with the real OpenAI
    API versus fakes.
 
 Suggested continuation prompt:
 
-> Continue OpsLens from PLAN.md. Assemble incident-scoped investigation evidence
-> from lifecycle, bounded observations, catalog context, and runbooks; record the
-> observation IDs used by answers, keep raw telemetry external, and preserve
-> identical SQLite/MongoDB domain and store boundaries.
+> Continue OpsLens from PLAN.md. Add a bounded Tempo/Jaeger trace-reference
+> adapter that stores only compact summaries and source links, attaches through
+> incidents, runs integration/E2E tests early, and preserves identical
+> SQLite/MongoDB domain and store boundaries.

@@ -44,6 +44,13 @@ type IncidentStore interface {
 	CloseIncident(context.Context, string, string, string, string, time.Time) (domain.Incident, error)
 }
 
+// InvestigationStore persists generated incident answers and the exact evidence
+// references supplied to the model. It never owns raw telemetry.
+type InvestigationStore interface {
+	PutIncidentAnswer(context.Context, domain.IncidentAnswer) error
+	IncidentAnswers(context.Context, domain.IncidentAnswerFilter) ([]domain.IncidentAnswer, error)
+}
+
 // EvidenceStore owns rebuildable lexical projections of catalog and observation
 // records. Authoritative catalog/observation writes remain separate.
 type EvidenceStore interface {
@@ -58,6 +65,7 @@ type OperationalStore interface {
 	Store
 	CatalogStore
 	IncidentStore
+	InvestigationStore
 	ObservationStore
 	EvidenceStore
 }

@@ -149,7 +149,8 @@ write also replaces a rebuildable lexical projection:
 
 ```text
 services + signal_definitions ─┐
-query_definitions ──────────────┼─→ search_evidence + FTS5
+query_definitions ──────────────┤
+incident_records ───────────────┼─→ search_evidence + FTS5
 observation_windows ────────────┘          │
                                            ↓
                        workspace/project/service/incident/kind filters
@@ -169,6 +170,33 @@ merges it with document lexical results before fusing document vectors. Embeddin
 operational projections is deferred until provider/model/dimension metadata and
 re-embedding controls exist.
 
+## Incident investigation assembly
+
+An unrestricted `ask --incident <id>` does not perform a single
+incident-filtered search. Static runbooks and catalog definitions intentionally
+have no incident ID, so that approach would exclude them. Instead OpsLens builds
+two layers:
+
+```text
+incident lifecycle + every compact observation
+                    │
+                    ├── guaranteed investigation evidence
+                    │
+question ───────────┴── relevant project documents + catalog evidence
+                                            │
+                                            ↓
+                                      OpenAI Responses
+                                            │
+                                            ↓
+                         incident answer + exact evidence references
+```
+
+The stored answer records model, retrieval mode, evidence kind/ID/source, and
+the observation IDs supplied to the model. This makes answer provenance
+inspectable through `incident show --json` and gives SQLite and MongoDB the same
+conformance boundary. Raw provider responses remain outside both the prompt
+provenance record and durable storage.
+
 ## Phase two: MongoDB
 
 Add `internal/store/mongodb` implementing the same narrow store capabilities as
@@ -182,18 +210,27 @@ ReconcileCatalogSource
 Services
 SignalDefinitions
 QueryDefinitions
+CreateIncident
+Incident
+Incidents
+CloseIncident
 PutObservationWindow
 ObservationWindow
+ObservationWindows
+PutIncidentAnswer
+IncidentAnswers
+ReplaceEvidenceProjection
+LexicalEvidenceSearch
 LexicalSearch
 VectorSearch
 Stats
 ```
 
 Use typed collections for projects, services, signal definitions, query
-definitions, documents, chunks, incidents, observation windows, evaluations, and
-conversations. Maintain a rebuildable `search_documents` projection for unified
-lexical and semantic retrieval. Every shared record and search query is scoped
-by workspace and project; tenant filters are applied before ranking.
+definitions, documents, chunks, incidents, incident answers, observation
+windows, and evaluations. Maintain a rebuildable `search_documents` projection
+for unified lexical and semantic retrieval. Every shared record and search query
+is scoped by workspace and project; tenant filters are applied before ranking.
 
 The first MongoDB adapter should use normal collections for durable operational
 records, MongoDB Search for lexical retrieval, and MongoDB Vector Search for
@@ -222,11 +259,9 @@ multi-user deployments, higher write concurrency, and larger vector corpora.
 
 ## Next vertical slice
 
-1. Assemble incident queries and answers from the lifecycle record, all bounded
-   observations, relevant catalog definitions, and runbooks.
-2. Persist the observation IDs and evidence references used by each incident
-   answer so provenance is backend-independent.
+1. Add a bounded trace-reference adapter for an existing Tempo or Jaeger API.
+2. Add incident capture orchestration over selected cataloged queries.
 3. Add projection embedding metadata and controlled re-embedding.
-4. Add a bounded trace-reference adapter.
+4. Add prompt-size budgeting while preserving explicit evidence provenance.
 5. Add a scenario runner with reversible command/HTTP fault controls.
 6. Evaluate retrieval against hidden scenario ground truth.

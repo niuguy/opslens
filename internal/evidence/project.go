@@ -1,0 +1,212 @@
+package evidence
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/feng/opslens/internal/domain"
+)
+
+const (
+	OwnerKindCatalogSource = "catalog_source"
+	OwnerKindObservation   = "observation"
+)
+
+func Catalog(snapshot domain.CatalogSnapshot) domain.EvidenceProjection {
+	projection := domain.EvidenceProjection{
+		WorkspaceID: snapshot.WorkspaceID,
+		ProjectID:   snapshot.ProjectID,
+		OwnerKind:   OwnerKindCatalogSource,
+		OwnerID:     snapshot.SourcePath,
+		Documents:   make([]domain.SearchEvidence, 0, len(snapshot.Services)+len(snapshot.Signals)),
+	}
+	for _, service := range snapshot.Services {
+		title := "Service " + service.Key
+		var content strings.Builder
+		fmt.Fprintf(&content, "Service: %s\n", service.Key)
+		fmt.Fprintf(&content, "Namespace: %s\n", service.Namespace)
+		fmt.Fprintf(&content, "Name: %s\n", service.Name)
+		if service.DisplayName != "" {
+			fmt.Fprintf(&content, "Display name: %s\n", service.DisplayName)
+		}
+		projection.Documents = append(projection.Documents, domain.SearchEvidence{
+			ID:          "evidence:" + service.ID,
+			WorkspaceID: service.WorkspaceID,
+			ProjectID:   service.ProjectID,
+			OwnerKind:   OwnerKindCatalogSource,
+			OwnerID:     snapshot.SourcePath,
+			Kind:        domain.EvidenceKindService,
+			ServiceKey:  service.Key,
+			Title:       title,
+			Content:     content.String(),
+			Path:        service.Source.Path,
+			StartLine:   service.Source.StartLine,
+			EndLine:     service.Source.EndLine,
+			ContentHash: hash(title + "\x00" + content.String()),
+			UpdatedAt:   service.UpdatedAt,
+		})
+	}
+	for _, signal := range snapshot.Signals {
+		title := fmt.Sprintf("%s signal %s", signal.Kind, signal.Name)
+		var content strings.Builder
+		fmt.Fprintf(&content, "Signal: %s\n", signal.Name)
+		fmt.Fprintf(&content, "Kind: %s\n", signal.Kind)
+		fmt.Fprintf(&content, "Service: %s\n", signal.ServiceKey)
+		if signal.Description != "" {
+			fmt.Fprintf(&content, "Description: %s\n", signal.Description)
+		}
+		if signal.Template != "" {
+			fmt.Fprintf(&content, "Template: %s\n", signal.Template)
+		}
+		if signal.Instrument != "" {
+			fmt.Fprintf(&content, "Instrument: %s\n", signal.Instrument)
+		}
+		if signal.Unit != "" {
+			fmt.Fprintf(&content, "Unit: %s\n", signal.Unit)
+		}
+		if signal.Severity != "" {
+			fmt.Fprintf(&content, "Severity: %s\n", signal.Severity)
+		}
+		if len(signal.AttributeKeys) > 0 {
+			fmt.Fprintf(&content, "Attributes: %s\n", strings.Join(signal.AttributeKeys, ", "))
+		}
+		if signal.SchemaURL != "" {
+			fmt.Fprintf(&content, "Schema: %s\n", signal.SchemaURL)
+		}
+		fmt.Fprintf(&content, "Confidence: %s\n", signal.Confidence)
+		projection.Documents = append(projection.Documents, domain.SearchEvidence{
+			ID:          "evidence:" + signal.ID,
+			WorkspaceID: signal.WorkspaceID,
+			ProjectID:   signal.ProjectID,
+			OwnerKind:   OwnerKindCatalogSource,
+			OwnerID:     snapshot.SourcePath,
+			Kind:        domain.EvidenceKindSignal,
+			ServiceKey:  signal.ServiceKey,
+			Title:       title,
+			Content:     content.String(),
+			Path:        signal.Source.Path,
+			StartLine:   signal.Source.StartLine,
+			EndLine:     signal.Source.EndLine,
+			ContentHash: hash(title + "\x00" + content.String()),
+			UpdatedAt:   signal.UpdatedAt,
+		})
+	}
+	return projection
+}
+
+func Observation(window domain.ObservationWindow) domain.EvidenceProjection {
+	title := "Telemetry observation " + window.ID
+	var content strings.Builder
+	fmt.Fprintf(&content, "Observation: %s\n", window.ID)
+	fmt.Fprintf(&content, "Provider: %s\n", window.Provider)
+	fmt.Fprintf(&content, "Service: %s\n", window.ServiceKey)
+	if window.IncidentID != "" {
+		fmt.Fprintf(&content, "Incident: %s\n", window.IncidentID)
+	}
+	fmt.Fprintf(
+		&content,
+		"Window: %s to %s\n",
+		window.StartTime.UTC().Format(time.RFC3339Nano),
+		window.EndTime.UTC().Format(time.RFC3339Nano),
+	)
+	fmt.Fprintf(&content, "Summary: %s\n", window.Summary)
+	if window.SourceQuery != "" {
+		fmt.Fprintf(&content, "Source query: %s\n", window.SourceQuery)
+	}
+	for _, log := range window.RepresentativeLogs {
+		fmt.Fprintf(
+			&content,
+			"Log %s severity=%s count=%d fingerprint=%s: %s",
+			log.Name,
+			log.Severity,
+			log.Count,
+			log.Fingerprint,
+			log.Body,
+		)
+		if attributes := formatMap(log.Attributes); attributes != "" {
+			fmt.Fprintf(&content, " attributes=%s", attributes)
+		}
+		content.WriteByte('\n')
+	}
+	for _, metric := range window.MetricSummaries {
+		fmt.Fprintf(
+			&content,
+			"Metric %s unit=%s min=%g max=%g average=%g p50=%g p95=%g last=%g samples=%d",
+			metric.Name,
+			metric.Unit,
+			metric.Minimum,
+			metric.Maximum,
+			metric.Average,
+			metric.P50,
+			metric.P95,
+			metric.Last,
+			metric.SampleCount,
+		)
+		if labels := formatMap(metric.Labels); labels != "" {
+			fmt.Fprintf(&content, " labels=%s", labels)
+		}
+		content.WriteByte('\n')
+	}
+	for _, trace := range window.TraceReferences {
+		fmt.Fprintf(
+			&content,
+			"Trace %s trace_id=%s span_id=%s summary=%s url=%s\n",
+			trace.Name,
+			trace.TraceID,
+			trace.SpanID,
+			trace.Summary,
+			trace.URL,
+		)
+	}
+	if len(window.UnmatchedSignals) > 0 {
+		fmt.Fprintf(&content, "Unmatched signals: %s\n", strings.Join(window.UnmatchedSignals, ", "))
+	}
+	document := domain.SearchEvidence{
+		ID:          "evidence:observation:" + window.ID,
+		WorkspaceID: window.WorkspaceID,
+		ProjectID:   window.ProjectID,
+		OwnerKind:   OwnerKindObservation,
+		OwnerID:     window.ID,
+		Kind:        domain.EvidenceKindObservation,
+		ServiceKey:  window.ServiceKey,
+		IncidentID:  window.IncidentID,
+		Title:       title,
+		Content:     content.String(),
+		Path:        "observation:" + window.ID,
+		SourceURL:   window.SourceURL,
+		ContentHash: hash(title + "\x00" + content.String()),
+		UpdatedAt:   window.CapturedAt,
+	}
+	return domain.EvidenceProjection{
+		WorkspaceID: window.WorkspaceID,
+		ProjectID:   window.ProjectID,
+		OwnerKind:   OwnerKindObservation,
+		OwnerID:     window.ID,
+		Documents:   []domain.SearchEvidence{document},
+	}
+}
+
+func formatMap(values map[string]string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, key := range keys {
+		parts = append(parts, key+"="+values[key])
+	}
+	return strings.Join(parts, ",")
+}
+
+func hash(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}

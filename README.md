@@ -154,6 +154,41 @@ trace references, and reports signals missing from the static catalog. Only the
 compact `ObservationWindow` is stored. The JSONL source is not copied into the
 document or vector index.
 
+## Searching operational evidence
+
+`catalog build` creates rebuildable search records for services and signal
+definitions. `telemetry replay` does the same for the compact observation, never
+for its raw JSONL events.
+
+```bash
+opslens search --mode lexical \
+  --evidence-kind signal \
+  --service shop/payment \
+  "payment_request_failures_total"
+
+opslens search --mode lexical \
+  --evidence-kind observation \
+  --incident incident-123 \
+  "connection refused"
+
+opslens ask --mode lexical \
+  --evidence-kind observation \
+  --incident incident-123 \
+  "What failure evidence was captured?"
+```
+
+Projected evidence is always filtered by the configured workspace and project.
+Optional `--service`, `--incident`, and `--evidence-kind` filters are applied
+inside storage queries. Catalog results cite the manifest; observation results
+cite the stored observation and retain the provider query and source URL in
+their content.
+
+Operational projections are lexical-only in this slice. Unfiltered hybrid search
+combines their lexical matches with document lexical/vector retrieval. Filtered
+operational hybrid search uses lexical results without calling the embedding
+API; filtered operational vector search is rejected until projection embeddings
+have an explicit lifecycle.
+
 ## Verify with the demo project
 
 The repository contains a small checkout/payment sample and a smoke test that
@@ -191,6 +226,8 @@ opslens ingest --no-embeddings
 opslens search --mode lexical --json "exact error text"
 opslens search --mode vector --limit 10 "semantic description"
 opslens search --mode hybrid --full "checkout payment failure"
+opslens search --mode lexical --evidence-kind signal --service shop/payment "failures"
+opslens search --mode lexical --evidence-kind observation --incident incident-123 "errors"
 ```
 
 ## What gets indexed

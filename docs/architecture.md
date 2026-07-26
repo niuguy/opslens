@@ -97,6 +97,33 @@ Raw JSONL lines are never inserted into documents, chunks, FTS, or vectors.
 Replaying the same file, service, and window produces the same default
 observation ID, making fixture-driven evaluation idempotent.
 
+## Searchable evidence projection
+
+Catalog and observation records remain authoritative typed data. Each successful
+write also replaces a rebuildable lexical projection:
+
+```text
+services + signal_definitions ─┐
+                               ├─→ search_evidence + FTS5
+observation_windows ───────────┘          │
+                                         ↓
+                       workspace/project/service/incident/kind filters
+                                         ↓
+                       document + operational retrieval fusion
+```
+
+Projection ownership is explicit: one catalog source owns its service/signal
+search records, and one observation owns its compact evidence record. Replacing
+an owner atomically removes its prior FTS entries, so catalog pruning also removes
+stale search results. The projection carries the same tenant, service, incident,
+kind, source path/URL, and content hash fields intended for MongoDB
+`search_documents`.
+
+Operational evidence is lexical-only initially. Unfiltered hybrid retrieval
+merges it with document lexical results before fusing document vectors. Embedding
+operational projections is deferred until provider/model/dimension metadata and
+re-embedding controls exist.
+
 ## Phase two: MongoDB
 
 Add `internal/store/mongodb` implementing the same narrow store capabilities as
@@ -149,9 +176,9 @@ multi-user deployments, higher write concurrency, and larger vector corpora.
 
 ## Next vertical slice
 
-1. Make catalog definitions and compact observations retrievable with source
-   citations.
-2. Extract checked-in Prometheus rules and explicit query definitions.
+1. Extract checked-in Prometheus rules and explicit PromQL/LogQL query
+   definitions.
+2. Add projection embedding metadata and controlled re-embedding.
 3. Query Prometheus and Loki for bounded windows through the same
    `TelemetrySource` contract.
 4. Add incident lifecycle commands around captured observations.

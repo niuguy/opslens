@@ -21,6 +21,13 @@ grep -q 'checkout_payment_failures_total' "$tmp_dir/catalog.json"
   --id demo-capture
 "$tmp_dir/opslens" telemetry show demo-capture --json > "$tmp_dir/observation.json"
 grep -q '"sampleCount": 2' "$tmp_dir/observation.json"
+"$tmp_dir/opslens" search \
+  --mode lexical \
+  --evidence-kind observation \
+  --service shop/checkout \
+  --json \
+  checkout_payment_failures_total > "$tmp_dir/observation-search.json"
+grep -q '"evidenceKind": "observation"' "$tmp_dir/observation-search.json"
 "$tmp_dir/opslens" ingest --no-embeddings
 "$tmp_dir/opslens" stats
 "$tmp_dir/opslens" search --mode lexical --json "payment service unreachable" > "$tmp_dir/results.json"

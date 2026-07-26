@@ -164,6 +164,37 @@ CREATE INDEX IF NOT EXISTS idx_observation_windows_incident_time
   ON observation_windows(workspace_id, project_id, incident_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_observation_windows_service_time
   ON observation_windows(workspace_id, project_id, service_key, started_at);
+CREATE TABLE IF NOT EXISTS search_evidence (
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  fts_key TEXT NOT NULL UNIQUE,
+  owner_kind TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  service_key TEXT NOT NULL,
+  incident_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  path TEXT NOT NULL,
+  start_line INTEGER NOT NULL,
+  end_line INTEGER NOT NULL,
+  source_url TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(workspace_id, project_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_search_evidence_owner
+  ON search_evidence(workspace_id, project_id, owner_kind, owner_id);
+CREATE INDEX IF NOT EXISTS idx_search_evidence_filters
+  ON search_evidence(workspace_id, project_id, service_key, incident_id, kind);
+CREATE VIRTUAL TABLE IF NOT EXISTS search_evidence_fts USING fts5(
+  evidence_key UNINDEXED,
+  title,
+  content,
+  path,
+  tokenize='unicode61'
+);
 `
 	_, err := s.db.ExecContext(ctx, schema)
 	return err
@@ -253,6 +284,7 @@ LIMIT ?`, ftsQuery, limit)
 			return nil, err
 		}
 		r.Score = -bm25
+		r.EvidenceKind = domain.EvidenceKindDocument
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -292,6 +324,7 @@ FROM chunks WHERE embedding IS NOT NULL AND embedding_dim = ?`, len(query))
 			return nil, err
 		}
 		r.Score = cosine(query, vector)
+		r.EvidenceKind = domain.EvidenceKindDocument
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -313,6 +346,9 @@ func (s *Store) Stats(ctx context.Context) (domain.Stats, error) {
 		return stats, err
 	}
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chunks WHERE embedding IS NOT NULL`).Scan(&stats.EmbeddedChunks); err != nil {
+		return stats, err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM search_evidence`).Scan(&stats.SearchEvidence); err != nil {
 		return stats, err
 	}
 	return stats, nil

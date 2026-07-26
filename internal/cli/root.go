@@ -13,6 +13,7 @@ import (
 	catalogpkg "github.com/feng/opslens/internal/catalog"
 	"github.com/feng/opslens/internal/config"
 	"github.com/feng/opslens/internal/domain"
+	evidencepkg "github.com/feng/opslens/internal/evidence"
 	"github.com/feng/opslens/internal/ingest"
 	"github.com/feng/opslens/internal/model"
 	"github.com/feng/opslens/internal/retrieval"
@@ -211,6 +212,9 @@ func newSearchCommand() *cobra.Command {
 	var limit int
 	var outputJSON bool
 	var full bool
+	var serviceKey string
+	var incidentID string
+	var evidenceKind string
 	cmd := &cobra.Command{
 		Use:   "search <query>",
 		Short: "Search indexed evidence",
@@ -221,7 +225,15 @@ func newSearchCommand() *cobra.Command {
 				return err
 			}
 			defer r.close()
-			service := retrieval.New(r.store, r.openai, r.cfg.Retrieval.LexicalWeight, r.cfg.Retrieval.VectorWeight, r.cfg.Retrieval.Candidates)
+			service, err := newRetrievalService(
+				r,
+				serviceKey,
+				incidentID,
+				evidenceKind,
+			)
+			if err != nil {
+				return err
+			}
 			results, err := service.Search(cmd.Context(), args[0], mode, limit)
 			var warning *retrieval.VectorWarning
 			if errors.As(err, &warning) {
@@ -242,12 +254,23 @@ func newSearchCommand() *cobra.Command {
 	cmd.Flags().IntVarP(&limit, "limit", "n", 8, "maximum number of results")
 	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
 	cmd.Flags().BoolVar(&full, "full", false, "print complete chunk contents")
+	cmd.Flags().StringVar(&serviceKey, "service", "", "filter projected evidence by service key")
+	cmd.Flags().StringVar(&incidentID, "incident", "", "filter projected evidence by incident ID")
+	cmd.Flags().StringVar(
+		&evidenceKind,
+		"evidence-kind",
+		"",
+		"filter evidence: document, service, signal, or observation",
+	)
 	return cmd
 }
 
 func newAskCommand() *cobra.Command {
 	var limit int
 	var mode string
+	var serviceKey string
+	var incidentID string
+	var evidenceKind string
 	cmd := &cobra.Command{
 		Use:   "ask <question>",
 		Short: "Answer from retrieved evidence with citations",
@@ -258,7 +281,15 @@ func newAskCommand() *cobra.Command {
 				return err
 			}
 			defer r.close()
-			service := retrieval.New(r.store, r.openai, r.cfg.Retrieval.LexicalWeight, r.cfg.Retrieval.VectorWeight, r.cfg.Retrieval.Candidates)
+			service, err := newRetrievalService(
+				r,
+				serviceKey,
+				incidentID,
+				evidenceKind,
+			)
+			if err != nil {
+				return err
+			}
 			results, err := service.Search(cmd.Context(), args[0], mode, limit)
 			var warning *retrieval.VectorWarning
 			if errors.As(err, &warning) {
@@ -267,7 +298,7 @@ func newAskCommand() *cobra.Command {
 				return err
 			}
 			if len(results) == 0 {
-				return fmt.Errorf("no relevant evidence found; ingest the project first")
+				return fmt.Errorf("no relevant evidence found; ingest documents, build the catalog, or capture telemetry first")
 			}
 			prompt := answerPrompt(args[0], results)
 			answer, err := r.openai.Generate(cmd.Context(), answerSystemPrompt, prompt)
@@ -277,14 +308,62 @@ func newAskCommand() *cobra.Command {
 			fmt.Fprintln(cmd.OutOrStdout(), answer)
 			fmt.Fprintln(cmd.OutOrStdout(), "\nSources:")
 			for i, result := range results {
-				fmt.Fprintf(cmd.OutOrStdout(), "[%d] %s:%d-%d\n", i+1, result.Path, result.StartLine, result.EndLine)
+				fmt.Fprintf(cmd.OutOrStdout(), "[%d] %s\n", i+1, sourceLabel(result))
 			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&mode, "mode", "hybrid", "retrieval mode: lexical, vector, or hybrid")
 	cmd.Flags().IntVarP(&limit, "limit", "n", 6, "maximum evidence chunks")
+	cmd.Flags().StringVar(&serviceKey, "service", "", "filter projected evidence by service key")
+	cmd.Flags().StringVar(&incidentID, "incident", "", "filter projected evidence by incident ID")
+	cmd.Flags().StringVar(
+		&evidenceKind,
+		"evidence-kind",
+		"",
+		"filter evidence: document, service, signal, or observation",
+	)
 	return cmd
+}
+
+func newRetrievalService(
+	r *runtime,
+	serviceKey string,
+	incidentID string,
+	kindName string,
+) (*retrieval.Service, error) {
+	service := retrieval.New(
+		r.store,
+		r.openai,
+		r.cfg.Retrieval.LexicalWeight,
+		r.cfg.Retrieval.VectorWeight,
+		r.cfg.Retrieval.Candidates,
+	)
+	kind := domain.EvidenceKind(kindName)
+	if kind == domain.EvidenceKindDocument {
+		if serviceKey != "" || incidentID != "" {
+			return nil, errors.New("document evidence cannot be filtered by service or incident")
+		}
+		return service, nil
+	}
+	if kind != "" && !kind.Valid() {
+		return nil, fmt.Errorf(
+			"invalid evidence kind %q; expected document, service, signal, or observation",
+			kindName,
+		)
+	}
+	includeDocuments := kind == "" && serviceKey == "" && incidentID == ""
+	return service.WithEvidence(
+		r.store,
+		domain.EvidenceFilter{
+			WorkspaceID: r.cfg.Catalog.WorkspaceID,
+			ProjectID:   r.cfg.Catalog.ProjectID,
+			ServiceKey:  serviceKey,
+			IncidentID:  incidentID,
+			Kind:        kind,
+		},
+		includeDocuments,
+	), nil
 }
 
 func newStatsCommand() *cobra.Command {
@@ -301,7 +380,14 @@ func newStatsCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Documents: %d\nChunks: %d\nEmbedded chunks: %d\n", stats.Documents, stats.Chunks, stats.EmbeddedChunks)
+			fmt.Fprintf(
+				cmd.OutOrStdout(),
+				"Documents: %d\nChunks: %d\nEmbedded chunks: %d\nSearch evidence: %d\n",
+				stats.Documents,
+				stats.Chunks,
+				stats.EmbeddedChunks,
+				stats.SearchEvidence,
+			)
 			return nil
 		},
 	}
@@ -353,6 +439,12 @@ func newCatalogBuildCommand() *cobra.Command {
 				return err
 			}
 			if err := r.store.ReconcileCatalogSource(cmd.Context(), snapshot); err != nil {
+				return err
+			}
+			if err := r.store.ReplaceEvidenceProjection(
+				cmd.Context(),
+				evidencepkg.Catalog(snapshot),
+			); err != nil {
 				return err
 			}
 			report := catalogBuildReport{
@@ -557,6 +649,12 @@ func newTelemetryReplayCommand() *cobra.Command {
 			if err := r.store.PutObservationWindow(cmd.Context(), observation); err != nil {
 				return err
 			}
+			if err := r.store.ReplaceEvidenceProjection(
+				cmd.Context(),
+				evidencepkg.Observation(observation),
+			); err != nil {
+				return err
+			}
 
 			if outputJSON {
 				encoder := json.NewEncoder(cmd.OutOrStdout())
@@ -679,7 +777,11 @@ func printResults(cmd *cobra.Command, results []domain.SearchResult, full bool) 
 		return
 	}
 	for i, result := range results {
-		fmt.Fprintf(cmd.OutOrStdout(), "%d. %s:%d-%d  score=%.6f", i+1, result.Path, result.StartLine, result.EndLine, result.Score)
+		fmt.Fprintf(cmd.OutOrStdout(), "%d. ", i+1)
+		if result.EvidenceKind != "" {
+			fmt.Fprintf(cmd.OutOrStdout(), "[%s] ", result.EvidenceKind)
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "%s  score=%.6f", sourceLabel(result), result.Score)
 		if result.LexicalRank > 0 || result.VectorRank > 0 {
 			fmt.Fprintf(cmd.OutOrStdout(), "  lexical=%d vector=%d", result.LexicalRank, result.VectorRank)
 		}
@@ -703,9 +805,22 @@ func answerPrompt(question string, results []domain.SearchResult) string {
 	b.WriteString(question)
 	b.WriteString("\n\nEvidence:\n")
 	for i, result := range results {
-		fmt.Fprintf(&b, "\n[%d] %s:%d-%d\n%s\n", i+1, result.Path, result.StartLine, result.EndLine, result.Content)
+		fmt.Fprintf(&b, "\n[%d] %s\n%s\n", i+1, sourceLabel(result), result.Content)
 	}
 	return b.String()
+}
+
+func sourceLabel(result domain.SearchResult) string {
+	if result.Path != "" && result.StartLine > 0 {
+		return fmt.Sprintf("%s:%d-%d", result.Path, result.StartLine, result.EndLine)
+	}
+	if result.SourceURL != "" {
+		return result.SourceURL
+	}
+	if result.Path != "" {
+		return result.Path
+	}
+	return result.ChunkID
 }
 
 func indent(value, prefix string) string {

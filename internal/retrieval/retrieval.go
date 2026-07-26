@@ -14,15 +14,36 @@ type Embedder interface {
 }
 
 type Service struct {
-	store         store.Store
-	embedder      Embedder
-	lexicalWeight float64
-	vectorWeight  float64
-	candidates    int
+	store            store.Store
+	evidenceStore    store.EvidenceStore
+	evidenceFilter   domain.EvidenceFilter
+	includeDocuments bool
+	embedder         Embedder
+	lexicalWeight    float64
+	vectorWeight     float64
+	candidates       int
 }
 
 func New(s store.Store, embedder Embedder, lexicalWeight, vectorWeight float64, candidates int) *Service {
-	return &Service{store: s, embedder: embedder, lexicalWeight: lexicalWeight, vectorWeight: vectorWeight, candidates: candidates}
+	return &Service{
+		store:            s,
+		includeDocuments: true,
+		embedder:         embedder,
+		lexicalWeight:    lexicalWeight,
+		vectorWeight:     vectorWeight,
+		candidates:       candidates,
+	}
+}
+
+func (s *Service) WithEvidence(
+	evidenceStore store.EvidenceStore,
+	filter domain.EvidenceFilter,
+	includeDocuments bool,
+) *Service {
+	s.evidenceStore = evidenceStore
+	s.evidenceFilter = filter
+	s.includeDocuments = includeDocuments
+	return s
 }
 
 func (s *Service) Search(ctx context.Context, query, mode string, limit int) ([]domain.SearchResult, error) {
@@ -31,17 +52,26 @@ func (s *Service) Search(ctx context.Context, query, mode string, limit int) ([]
 	}
 	switch mode {
 	case "lexical":
-		return s.store.LexicalSearch(ctx, query, limit)
+		return s.lexicalSearch(ctx, query, limit)
 	case "vector":
+		if !s.includeDocuments {
+			return nil, fmt.Errorf("vector search is not yet available for projected operational evidence")
+		}
 		vector, err := s.queryVector(ctx, query)
 		if err != nil {
 			return nil, err
 		}
 		return s.store.VectorSearch(ctx, vector, limit)
 	case "hybrid":
-		lexical, err := s.store.LexicalSearch(ctx, query, s.candidates)
+		lexical, err := s.lexicalSearch(ctx, query, s.candidates)
 		if err != nil {
 			return nil, err
+		}
+		if !s.includeDocuments {
+			if len(lexical) > limit {
+				lexical = lexical[:limit]
+			}
+			return lexical, nil
 		}
 		vector, vectorErr := s.queryVector(ctx, query)
 		if vectorErr != nil {
@@ -60,6 +90,34 @@ func (s *Service) Search(ctx context.Context, query, mode string, limit int) ([]
 	default:
 		return nil, fmt.Errorf("unknown search mode %q; use lexical, vector, or hybrid", mode)
 	}
+}
+
+func (s *Service) lexicalSearch(
+	ctx context.Context,
+	query string,
+	limit int,
+) ([]domain.SearchResult, error) {
+	var documentResults []domain.SearchResult
+	var err error
+	if s.includeDocuments {
+		documentResults, err = s.store.LexicalSearch(ctx, query, limit)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if s.evidenceStore == nil {
+		return documentResults, nil
+	}
+	evidenceResults, err := s.evidenceStore.LexicalEvidenceSearch(
+		ctx,
+		query,
+		s.evidenceFilter,
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return MergeLexical(documentResults, evidenceResults, limit), nil
 }
 
 func (s *Service) queryVector(ctx context.Context, query string) ([]float32, error) {
@@ -91,19 +149,21 @@ func Fuse(lexical, vector []domain.SearchResult, lexicalWeight, vectorWeight flo
 	}
 	items := make(map[string]*accumulated, len(lexical)+len(vector))
 	for i, result := range lexical {
-		item := items[result.ChunkID]
+		key := resultKey(result)
+		item := items[key]
 		if item == nil {
 			item = &accumulated{result: result}
-			items[result.ChunkID] = item
+			items[key] = item
 		}
 		item.result.LexicalRank = i + 1
 		item.score += lexicalWeight / float64(60+i+1)
 	}
 	for i, result := range vector {
-		item := items[result.ChunkID]
+		key := resultKey(result)
+		item := items[key]
 		if item == nil {
 			item = &accumulated{result: result}
-			items[result.ChunkID] = item
+			items[key] = item
 		}
 		item.result.VectorRank = i + 1
 		item.score += vectorWeight / float64(60+i+1)
@@ -123,4 +183,64 @@ func Fuse(lexical, vector []domain.SearchResult, lexicalWeight, vectorWeight flo
 		out = out[:limit]
 	}
 	return out
+}
+
+func MergeLexical(
+	documents []domain.SearchResult,
+	evidence []domain.SearchResult,
+	limit int,
+) []domain.SearchResult {
+	if len(evidence) == 0 {
+		if len(documents) > limit {
+			documents = documents[:limit]
+		}
+		return documents
+	}
+	if len(documents) == 0 {
+		if len(evidence) > limit {
+			evidence = evidence[:limit]
+		}
+		for index := range evidence {
+			evidence[index].LexicalRank = index + 1
+		}
+		return evidence
+	}
+	type accumulated struct {
+		result domain.SearchResult
+		score  float64
+	}
+	items := make(map[string]*accumulated, len(documents)+len(evidence))
+	for _, list := range [][]domain.SearchResult{documents, evidence} {
+		for index, result := range list {
+			key := resultKey(result)
+			item := items[key]
+			if item == nil {
+				item = &accumulated{result: result}
+				items[key] = item
+			}
+			item.score += 1 / float64(60+index+1)
+		}
+	}
+	results := make([]domain.SearchResult, 0, len(items))
+	for _, item := range items {
+		item.result.Score = item.score
+		results = append(results, item.result)
+	}
+	sort.Slice(results, func(i, j int) bool {
+		if results[i].Score == results[j].Score {
+			return resultKey(results[i]) < resultKey(results[j])
+		}
+		return results[i].Score > results[j].Score
+	})
+	if len(results) > limit {
+		results = results[:limit]
+	}
+	for index := range results {
+		results[index].LexicalRank = index + 1
+	}
+	return results
+}
+
+func resultKey(result domain.SearchResult) string {
+	return string(result.EvidenceKind) + "\x00" + result.ChunkID
 }

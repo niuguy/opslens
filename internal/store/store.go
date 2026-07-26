@@ -33,6 +33,13 @@ type ObservationStore interface {
 	ObservationWindow(context.Context, string, string, string) (domain.ObservationWindow, bool, error)
 }
 
+// EvidenceStore owns rebuildable lexical projections of catalog and observation
+// records. Authoritative catalog/observation writes remain separate.
+type EvidenceStore interface {
+	ReplaceEvidenceProjection(context.Context, domain.EvidenceProjection) error
+	LexicalEvidenceSearch(context.Context, string, domain.EvidenceFilter, int) ([]domain.SearchResult, error)
+}
+
 // OperationalStore describes the complete local/shared backend boundary. The
 // narrower interfaces should be accepted by application services whenever
 // possible so future SQLite and MongoDB adapters can evolve independently.
@@ -40,4 +47,5 @@ type OperationalStore interface {
 	Store
 	CatalogStore
 	ObservationStore
+	EvidenceStore
 }

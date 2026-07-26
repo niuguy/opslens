@@ -122,6 +122,7 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		"--service", "shop/payment",
 		"--start", "2026-07-26T09:00:00Z",
 		"--end", "2026-07-26T09:01:00Z",
+		"--incident", "incident-e2e",
 		"--id", "e2e-capture",
 		"--json",
 	)
@@ -150,6 +151,54 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 	}
 	if afterTelemetry := fakeOpenAI.Counts(); afterTelemetry != counts {
 		t.Fatalf("telemetry commands unexpectedly called OpenAI: before=%+v after=%+v", counts, afterTelemetry)
+	}
+
+	observationSearchJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "observation",
+		"--incident", "incident-e2e",
+		"--json",
+		"payment_request_failures_total",
+	)
+	var observationResults []domain.SearchResult
+	if err := json.Unmarshal([]byte(observationSearchJSON), &observationResults); err != nil {
+		t.Fatalf("decode observation search JSON: %v\n%s", err, observationSearchJSON)
+	}
+	if len(observationResults) != 1 ||
+		observationResults[0].EvidenceKind != domain.EvidenceKindObservation ||
+		observationResults[0].IncidentID != "incident-e2e" {
+		t.Fatalf("unexpected observation search: %+v", observationResults)
+	}
+
+	observationAnswer := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"ask",
+		"--mode", "lexical",
+		"--evidence-kind", "observation",
+		"--incident", "incident-e2e",
+		"What payment failure evidence was captured?",
+	)
+	if !strings.Contains(observationAnswer, testutil.TestAnswer) ||
+		!strings.Contains(observationAnswer, "[1] observation:e2e-capture") {
+		t.Fatalf("unexpected observation-grounded answer:\n%s", observationAnswer)
+	}
+	if input := fakeOpenAI.LastResponseInput(); !strings.Contains(input, "Observation: e2e-capture") ||
+		!strings.Contains(input, "payment_request_failures_total") {
+		t.Fatalf("observation evidence was not sent to Responses API:\n%s", input)
+	}
+	afterObservationAnswer := fakeOpenAI.Counts()
+	if afterObservationAnswer.Models != counts.Models ||
+		afterObservationAnswer.Embeddings != counts.Embeddings ||
+		afterObservationAnswer.Responses != counts.Responses+1 {
+		t.Fatalf("unexpected OpenAI calls for observation answer: before=%+v after=%+v", counts, afterObservationAnswer)
 	}
 }
 

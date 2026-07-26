@@ -139,6 +139,25 @@ func TestCLIIntegrationCatalogWorkflow(t *testing.T) {
 		catalog.Signals[0].Source.StartLine != 1 {
 		t.Fatalf("unexpected catalog list: %+v", catalog)
 	}
+	searchOutput := runCLICommand(
+		t,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "signal",
+		"--service", "shop/payment",
+		"--json",
+		"payment_request_failures_total",
+	)
+	var projected []domain.SearchResult
+	if err := json.Unmarshal([]byte(searchOutput), &projected); err != nil {
+		t.Fatalf("decode projected signal search: %v\n%s", err, searchOutput)
+	}
+	if len(projected) != 1 ||
+		projected[0].EvidenceKind != domain.EvidenceKindSignal ||
+		projected[0].ServiceKey != "shop/payment" ||
+		projected[0].Path != "opslens.catalog.json" {
+		t.Fatalf("unexpected projected signal search: %+v", projected)
+	}
 
 	writeCatalogManifest(t, project, `{
   "version": 1,
@@ -165,6 +184,20 @@ func TestCLIIntegrationCatalogWorkflow(t *testing.T) {
 		len(catalog.Signals) != 1 ||
 		catalog.Signals[0].Name != "payment_connection_refused" {
 		t.Fatalf("catalog reconciliation retained stale records: %+v", catalog)
+	}
+	searchOutput = runCLICommand(
+		t,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "signal",
+		"--json",
+		"payment_request_failures_total",
+	)
+	if err := json.Unmarshal([]byte(searchOutput), &projected); err != nil {
+		t.Fatalf("decode pruned signal search: %v\n%s", err, searchOutput)
+	}
+	if len(projected) != 0 {
+		t.Fatalf("removed signal remained searchable: %+v", projected)
 	}
 }
 
@@ -232,6 +265,26 @@ func TestCLIIntegrationTelemetryReplayWorkflow(t *testing.T) {
 		len(stored.MetricSummaries) != len(captured.MetricSummaries) ||
 		len(stored.TraceReferences) != len(captured.TraceReferences) {
 		t.Fatalf("stored observation differs from replay output: captured=%+v stored=%+v", captured, stored)
+	}
+	searchOutput := runCLICommand(
+		t,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "observation",
+		"--service", "shop/payment",
+		"--incident", "incident-1",
+		"--json",
+		"legacy failure",
+	)
+	var results []domain.SearchResult
+	if err := json.Unmarshal([]byte(searchOutput), &results); err != nil {
+		t.Fatalf("decode observation search: %v\n%s", err, searchOutput)
+	}
+	if len(results) != 1 ||
+		results[0].EvidenceKind != domain.EvidenceKindObservation ||
+		results[0].IncidentID != "incident-1" ||
+		results[0].Path != "observation:capture-1" {
+		t.Fatalf("unexpected observation search: %+v", results)
 	}
 
 	stats := runCLICommand(t, "stats")

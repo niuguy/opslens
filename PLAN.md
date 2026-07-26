@@ -46,6 +46,10 @@ Implemented and verified:
 - Catalog alignment that reports captured signals without static definitions.
 - `telemetry replay` and `telemetry show` commands with deterministic fake-data
   integration and built-binary E2E coverage.
+- Rebuildable, tenant-scoped FTS5 projections for services, signal definitions,
+  and compact observations.
+- `search` and `ask` filters for service, incident, and evidence kind, with
+  observation-grounded built-binary answer coverage.
 - Backend-neutral `store.Store` interface for the future MongoDB adapter.
 
 Current commands:
@@ -148,6 +152,8 @@ internal/retrieval/retrieval.go      retrieval modes and rank fusion
 internal/store/store.go              backend contract
 internal/store/sqlite/sqlite.go      SQLite, FTS5, and exact vector implementation
 internal/store/sqlite/operational.go catalog reconciliation and observations
+internal/store/sqlite/evidence.go    scoped operational evidence FTS projection
+internal/evidence/project.go         catalog/observation search rendering
 internal/telemetry/source.go         provider contract and catalog alignment
 internal/telemetry/jsonl/source.go   bounded JSONL replay and aggregation
 examples/demo/                       checkout/payment sample project
@@ -169,9 +175,8 @@ docs/architecture.md                 architecture and MongoDB boundary
 - No retrieval evaluation corpus exists beyond focused unit tests and the sample
   smoke test.
 - No telemetry adapters, incidents CLI, lab controller, or scenario runner yet.
-- Catalog definitions are not yet included in lexical/vector retrieval.
-- Compact observation summaries are not yet included in lexical/vector
-  retrieval.
+- Operational evidence projections are lexical-only; embedding provider/model/
+  dimension metadata and re-embedding are not implemented yet.
 - Stored observations can be fetched by ID but not listed by incident, service,
   or time range.
 - Manifest citations currently reference the complete manifest line range rather
@@ -410,10 +415,19 @@ Implementation started on 2026-07-26:
   trace-reference deduplication, and catalog alignment by signal kind/name.
 - Added `telemetry replay` and `telemetry show`; only compact observations are
   persisted, and tests prove raw replay does not enter documents or vectors.
+- Added rebuildable search projections for services, signal definitions, and
+  compact observations, with atomic owner-based FTS pruning.
+- Integrated projected lexical evidence into unfiltered hybrid retrieval and
+  added scoped `--service`, `--incident`, and `--evidence-kind` search/ask
+  filters.
+- Added catalog-manifest citations, observation citations/query provenance,
+  tenant isolation tests, projection pruning tests, and observation-grounded
+  built-binary answer coverage.
 
-Next executable step: create a unified searchable evidence projection for static
-catalog definitions and compact observation summaries, retaining tenant/service/
-incident filters and source provenance for both SQLite and future MongoDB.
+Next executable step: extract checked-in Prometheus alert/recording rules and
+explicit PromQL/LogQL query definitions into the existing catalog and evidence
+projection, preserving source references and avoiding provider-specific storage
+types.
 
 ## Controlled incident lab
 

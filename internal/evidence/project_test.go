@@ -1,0 +1,107 @@
+package evidence
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/feng/opslens/internal/domain"
+)
+
+func TestCatalogProjectionPreservesScopeFiltersAndSource(t *testing.T) {
+	now := time.Date(2026, 7, 26, 9, 0, 0, 0, time.UTC)
+	projection := Catalog(domain.CatalogSnapshot{
+		WorkspaceID: "workspace-a",
+		ProjectID:   "checkout",
+		SourcePath:  "opslens.catalog.json",
+		Services: []domain.Service{{
+			ID:          "service-1",
+			WorkspaceID: "workspace-a",
+			ProjectID:   "checkout",
+			Key:         "shop/payment",
+			Namespace:   "shop",
+			Name:        "payment",
+			DisplayName: "Payment",
+			Source:      domain.SourceRef{Path: "opslens.catalog.json", StartLine: 1, EndLine: 20},
+			UpdatedAt:   now,
+		}},
+		Signals: []domain.SignalDefinition{{
+			ID:            "signal-1",
+			WorkspaceID:   "workspace-a",
+			ProjectID:     "checkout",
+			ServiceKey:    "shop/payment",
+			Kind:          domain.SignalKindMetric,
+			Name:          "payment_request_failures_total",
+			Description:   "Failed payment requests.",
+			Instrument:    "counter",
+			Unit:          "requests",
+			AttributeKeys: []string{"method", "status"},
+			Confidence:    "explicit",
+			Source:        domain.SourceRef{Path: "opslens.catalog.json", StartLine: 1, EndLine: 20},
+			UpdatedAt:     now,
+		}},
+	})
+
+	if projection.OwnerKind != OwnerKindCatalogSource ||
+		projection.OwnerID != "opslens.catalog.json" ||
+		len(projection.Documents) != 2 {
+		t.Fatalf("unexpected catalog projection: %+v", projection)
+	}
+	signal := projection.Documents[1]
+	if signal.Kind != domain.EvidenceKindSignal ||
+		signal.ServiceKey != "shop/payment" ||
+		signal.Path != "opslens.catalog.json" ||
+		signal.StartLine != 1 ||
+		!strings.Contains(signal.Content, "payment_request_failures_total") ||
+		!strings.Contains(signal.Content, "Attributes: method, status") ||
+		signal.ContentHash == "" {
+		t.Fatalf("unexpected signal evidence: %+v", signal)
+	}
+}
+
+func TestObservationProjectionContainsOnlyCompactEvidence(t *testing.T) {
+	now := time.Date(2026, 7, 26, 9, 1, 0, 0, time.UTC)
+	projection := Observation(domain.ObservationWindow{
+		ID:          "capture-1",
+		WorkspaceID: "workspace-a",
+		ProjectID:   "checkout",
+		IncidentID:  "incident-1",
+		ServiceKey:  "shop/payment",
+		Provider:    "jsonl",
+		StartTime:   now.Add(-time.Minute),
+		EndTime:     now,
+		CapturedAt:  now,
+		Summary:     "Payment failures increased.",
+		SourceQuery: "file=incident.jsonl service=shop/payment",
+		RepresentativeLogs: []domain.LogObservation{{
+			Name:        "payment_connection_refused",
+			Severity:    "ERROR",
+			Body:        "payment connection refused",
+			Fingerprint: "fingerprint-1",
+			Count:       20,
+		}},
+		MetricSummaries: []domain.MetricSummary{{
+			Name:        "payment_request_failures_total",
+			Maximum:     22,
+			Average:     11,
+			SampleCount: 60,
+		}},
+		TraceReferences: []domain.TraceReference{{
+			Name:    "payment.process",
+			TraceID: "trace-1",
+		}},
+	})
+
+	if len(projection.Documents) != 1 {
+		t.Fatalf("unexpected observation projection: %+v", projection)
+	}
+	document := projection.Documents[0]
+	if document.Kind != domain.EvidenceKindObservation ||
+		document.IncidentID != "incident-1" ||
+		document.Path != "observation:capture-1" ||
+		!strings.Contains(document.Content, "count=20") ||
+		!strings.Contains(document.Content, "samples=60") ||
+		!strings.Contains(document.Content, "trace_id=trace-1") {
+		t.Fatalf("unexpected observation evidence: %+v", document)
+	}
+}

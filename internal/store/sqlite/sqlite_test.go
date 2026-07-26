@@ -40,7 +40,8 @@ ORDER BY version DESC
 LIMIT 1`).Scan(&version, &name, &appliedAt); err != nil {
 		t.Fatal(err)
 	}
-	if version != 2 || name != "incident_answer_provider" || appliedAt == "" {
+	latest := schemaMigrations[len(schemaMigrations)-1]
+	if version != latest.Version || name != latest.Name || appliedAt == "" {
 		t.Fatalf("unexpected latest migration: version=%d name=%q appliedAt=%q", version, name, appliedAt)
 	}
 }

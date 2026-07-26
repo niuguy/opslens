@@ -326,10 +326,11 @@ multi-user deployments, higher write concurrency, and larger vector corpora.
 
 ## Next vertical slice
 
-1. Add investigation-session, message, tool-execution, and typed outcome-link
-   domain/store records without requiring an incident.
-2. Add intake normalization/redaction and `opslens inv [symptom]` with stdin.
-3. Add an Anthropic adapter conformance suite for the provider-neutral agent
+1. Add intake normalization/redaction and `opslens inv [symptom]` with stdin,
+   writing neutral sessions and user messages.
+2. Implement the OpenAI agent adapter and a bounded runner with read-only
+   catalog/history tools.
+3. Add an Anthropic adapter conformance suite for the same provider-neutral agent
    contract.
 4. Add a bounded agent runner and read-only catalog/history tools.
 5. Add an explicit user-disposition step with authorized incident and remediation

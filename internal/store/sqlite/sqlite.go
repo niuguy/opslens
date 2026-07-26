@@ -261,6 +261,82 @@ var schemaMigrations = []schemaMigration{
 		Name:    "incident_answer_provider",
 		Schema:  `ALTER TABLE incident_answers ADD COLUMN provider TEXT NOT NULL DEFAULT 'openai';`,
 	},
+	{
+		Version: 3,
+		Name:    "investigation_sessions",
+		Schema: `
+CREATE TABLE investigation_sessions (
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  title TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  completed_at TEXT,
+  PRIMARY KEY(workspace_id, project_id, id)
+);
+CREATE INDEX idx_investigation_sessions_scope_status_time
+  ON investigation_sessions(workspace_id, project_id, status, updated_at);
+CREATE TABLE investigation_messages (
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  sequence INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  content_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(workspace_id, project_id, id),
+  UNIQUE(workspace_id, project_id, session_id, sequence),
+  FOREIGN KEY(workspace_id, project_id, session_id)
+    REFERENCES investigation_sessions(workspace_id, project_id, id) ON DELETE CASCADE
+);
+CREATE INDEX idx_investigation_messages_session_sequence
+  ON investigation_messages(workspace_id, project_id, session_id, sequence);
+CREATE TABLE investigation_tool_executions (
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  tool_call_id TEXT NOT NULL,
+  tool_name TEXT NOT NULL,
+  side_effect TEXT NOT NULL,
+  authorization TEXT NOT NULL,
+  status TEXT NOT NULL,
+  arguments_json TEXT NOT NULL,
+  result_json TEXT,
+  error TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  completed_at TEXT,
+  PRIMARY KEY(workspace_id, project_id, id),
+  UNIQUE(workspace_id, project_id, session_id, tool_call_id),
+  FOREIGN KEY(workspace_id, project_id, session_id)
+    REFERENCES investigation_sessions(workspace_id, project_id, id) ON DELETE CASCADE
+);
+CREATE INDEX idx_investigation_tool_executions_session_time
+  ON investigation_tool_executions(workspace_id, project_id, session_id, started_at);
+CREATE TABLE investigation_outcomes (
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  outcome_id TEXT NOT NULL,
+  issue_kind TEXT NOT NULL,
+  target_provider TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(workspace_id, project_id, session_id, kind, outcome_id),
+  FOREIGN KEY(workspace_id, project_id, session_id)
+    REFERENCES investigation_sessions(workspace_id, project_id, id) ON DELETE CASCADE
+);
+CREATE INDEX idx_investigation_outcomes_target
+  ON investigation_outcomes(workspace_id, project_id, kind, outcome_id);
+`,
+	},
 }
 
 func (s *Store) Migrate(ctx context.Context) error {

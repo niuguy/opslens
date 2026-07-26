@@ -51,6 +51,20 @@ type InvestigationStore interface {
 	IncidentAnswers(context.Context, domain.IncidentAnswerFilter) ([]domain.IncidentAnswer, error)
 }
 
+// InvestigationSessionStore persists neutral agent conversations and their
+// audited tool activity. Sessions may have no incident or issue outcome.
+type InvestigationSessionStore interface {
+	CreateInvestigationSession(context.Context, domain.InvestigationSession) error
+	UpdateInvestigationSession(context.Context, domain.InvestigationSession) error
+	InvestigationSession(context.Context, string, string, string) (domain.InvestigationSession, bool, error)
+	PutInvestigationMessage(context.Context, domain.InvestigationMessage) error
+	InvestigationMessages(context.Context, string, string, string) ([]domain.InvestigationMessage, error)
+	PutInvestigationToolExecution(context.Context, domain.InvestigationToolExecution) error
+	InvestigationToolExecutions(context.Context, string, string, string) ([]domain.InvestigationToolExecution, error)
+	PutInvestigationOutcome(context.Context, domain.InvestigationOutcome) error
+	InvestigationOutcomes(context.Context, string, string, string) ([]domain.InvestigationOutcome, error)
+}
+
 // EvidenceStore owns rebuildable lexical projections of catalog and observation
 // records. Authoritative catalog/observation writes remain separate.
 type EvidenceStore interface {
@@ -66,6 +80,7 @@ type OperationalStore interface {
 	CatalogStore
 	IncidentStore
 	InvestigationStore
+	InvestigationSessionStore
 	ObservationStore
 	EvidenceStore
 }

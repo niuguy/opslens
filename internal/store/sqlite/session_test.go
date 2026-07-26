@@ -1,0 +1,281 @@
+package sqlite
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/feng/opslens/internal/domain"
+)
+
+func TestInvestigationSessionRoundTripWithoutIncident(t *testing.T) {
+	ctx := context.Background()
+	s := openMigratedStore(t)
+	now := time.Date(2026, 7, 26, 14, 0, 0, 0, time.UTC)
+	session := domain.InvestigationSession{
+		ID:          "session-1",
+		WorkspaceID: "workspace-a",
+		ProjectID:   "checkout",
+		Status:      domain.InvestigationSessionActive,
+		Title:       "Payment connection refused",
+		Provider:    "openai",
+		Model:       "test-agent-model",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if err := s.CreateInvestigationSession(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	stored, found, err := s.InvestigationSession(
+		ctx,
+		session.WorkspaceID,
+		session.ProjectID,
+		session.ID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found || stored != session {
+		t.Fatalf("unexpected session: found=%v session=%+v", found, stored)
+	}
+	if _, found, err := s.InvestigationSession(
+		ctx,
+		"workspace-b",
+		session.ProjectID,
+		session.ID,
+	); err != nil || found {
+		t.Fatalf("session crossed workspace boundary: found=%v err=%v", found, err)
+	}
+
+	completedAt := now.Add(10 * time.Minute)
+	session.Status = domain.InvestigationSessionCompleted
+	session.UpdatedAt = completedAt
+	session.CompletedAt = &completedAt
+	if err := s.UpdateInvestigationSession(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	stored, found, err = s.InvestigationSession(
+		ctx,
+		session.WorkspaceID,
+		session.ProjectID,
+		session.ID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found ||
+		stored.Status != domain.InvestigationSessionCompleted ||
+		stored.CompletedAt == nil ||
+		!stored.CompletedAt.Equal(completedAt) {
+		t.Fatalf("unexpected completed session: %+v", stored)
+	}
+}
+
+func TestInvestigationMessagesToolsAndOutcomes(t *testing.T) {
+	ctx := context.Background()
+	s := openMigratedStore(t)
+	now := time.Date(2026, 7, 26, 15, 0, 0, 0, time.UTC)
+	session := domain.InvestigationSession{
+		ID:          "session-1",
+		WorkspaceID: "workspace-a",
+		ProjectID:   "checkout",
+		Status:      domain.InvestigationSessionActive,
+		Provider:    "openai",
+		Model:       "test-agent-model",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if err := s.CreateInvestigationSession(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	messages := []domain.InvestigationMessage{
+		{
+			ID:          "message-2",
+			WorkspaceID: session.WorkspaceID,
+			ProjectID:   session.ProjectID,
+			SessionID:   session.ID,
+			Sequence:    2,
+			Role:        domain.SessionMessageTool,
+			Content: []domain.SessionContent{{
+				Type:       domain.SessionContentToolResult,
+				ToolCallID: "call-1",
+				Payload:    json.RawMessage(`{"matches":2}`),
+			}},
+			CreatedAt: now.Add(2 * time.Second),
+		},
+		{
+			ID:          "message-1",
+			WorkspaceID: session.WorkspaceID,
+			ProjectID:   session.ProjectID,
+			SessionID:   session.ID,
+			Sequence:    1,
+			Role:        domain.SessionMessageAssistant,
+			Content: []domain.SessionContent{{
+				Type:       domain.SessionContentToolCall,
+				ToolCallID: "call-1",
+				ToolName:   "search_history",
+				Payload:    json.RawMessage(`{"query":"connection refused"}`),
+			}},
+			CreatedAt: now.Add(time.Second),
+		},
+		{
+			ID:          "message-0",
+			WorkspaceID: session.WorkspaceID,
+			ProjectID:   session.ProjectID,
+			SessionID:   session.ID,
+			Sequence:    0,
+			Role:        domain.SessionMessageUser,
+			Content: []domain.SessionContent{{
+				Type: domain.SessionContentText,
+				Text: "payment connection refused",
+			}},
+			CreatedAt: now,
+		},
+	}
+	for _, message := range messages {
+		if err := s.PutInvestigationMessage(ctx, message); err != nil {
+			t.Fatal(err)
+		}
+	}
+	storedMessages, err := s.InvestigationMessages(
+		ctx,
+		session.WorkspaceID,
+		session.ProjectID,
+		session.ID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(storedMessages) != 3 ||
+		storedMessages[0].Sequence != 0 ||
+		storedMessages[1].Content[0].ToolName != "search_history" ||
+		string(storedMessages[2].Content[0].Payload) != `{"matches":2}` {
+		t.Fatalf("unexpected messages: %+v", storedMessages)
+	}
+
+	execution := domain.InvestigationToolExecution{
+		ID:            "execution-1",
+		WorkspaceID:   session.WorkspaceID,
+		ProjectID:     session.ProjectID,
+		SessionID:     session.ID,
+		ToolCallID:    "call-1",
+		ToolName:      "search_history",
+		SideEffect:    domain.ToolSideEffectRead,
+		Authorization: domain.ToolAuthorizationNotRequired,
+		Status:        domain.ToolExecutionRunning,
+		Arguments:     json.RawMessage(`{"query":"connection refused"}`),
+		StartedAt:     now.Add(time.Second),
+	}
+	if err := s.PutInvestigationToolExecution(ctx, execution); err != nil {
+		t.Fatal(err)
+	}
+	completedAt := now.Add(1500 * time.Millisecond)
+	execution.Status = domain.ToolExecutionSucceeded
+	execution.Result = json.RawMessage(`{"matches":2}`)
+	execution.CompletedAt = &completedAt
+	if err := s.PutInvestigationToolExecution(ctx, execution); err != nil {
+		t.Fatal(err)
+	}
+	executions, err := s.InvestigationToolExecutions(
+		ctx,
+		session.WorkspaceID,
+		session.ProjectID,
+		session.ID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(executions) != 1 ||
+		executions[0].Status != domain.ToolExecutionSucceeded ||
+		executions[0].CompletedAt == nil ||
+		string(executions[0].Result) != `{"matches":2}` {
+		t.Fatalf("unexpected tool executions: %+v", executions)
+	}
+
+	outcomes := []domain.InvestigationOutcome{
+		{
+			WorkspaceID: session.WorkspaceID,
+			ProjectID:   session.ProjectID,
+			SessionID:   session.ID,
+			Kind:        domain.InvestigationOutcomeIncident,
+			OutcomeID:   "incident-1",
+			CreatedAt:   now.Add(3 * time.Minute),
+		},
+		{
+			WorkspaceID:    session.WorkspaceID,
+			ProjectID:      session.ProjectID,
+			SessionID:      session.ID,
+			Kind:           domain.InvestigationOutcomeRemediationIssue,
+			OutcomeID:      "issue-1",
+			IssueKind:      "bug",
+			TargetProvider: "github",
+			ExternalID:     "123",
+			URL:            "https://example.test/issues/123",
+			CreatedAt:      now.Add(4 * time.Minute),
+		},
+	}
+	for _, outcome := range outcomes {
+		if err := s.PutInvestigationOutcome(ctx, outcome); err != nil {
+			t.Fatal(err)
+		}
+	}
+	storedOutcomes, err := s.InvestigationOutcomes(
+		ctx,
+		session.WorkspaceID,
+		session.ProjectID,
+		session.ID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(storedOutcomes) != 2 ||
+		storedOutcomes[0].Kind != domain.InvestigationOutcomeIncident ||
+		storedOutcomes[1].IssueKind != "bug" ||
+		storedOutcomes[1].TargetProvider != "github" {
+		t.Fatalf("unexpected outcomes: %+v", storedOutcomes)
+	}
+}
+
+func TestInvestigationChildrenRequireSessionAndValidIssueKind(t *testing.T) {
+	ctx := context.Background()
+	s := openMigratedStore(t)
+	now := time.Date(2026, 7, 26, 16, 0, 0, 0, time.UTC)
+	message := domain.InvestigationMessage{
+		ID:          "message-1",
+		WorkspaceID: "workspace",
+		ProjectID:   "project",
+		SessionID:   "missing",
+		Role:        domain.SessionMessageUser,
+		Content:     []domain.SessionContent{{Type: domain.SessionContentText, Text: "error"}},
+		CreatedAt:   now,
+	}
+	if err := s.PutInvestigationMessage(ctx, message); err == nil {
+		t.Fatal("expected missing session message rejection")
+	}
+
+	session := domain.InvestigationSession{
+		ID:          "session-1",
+		WorkspaceID: "workspace",
+		ProjectID:   "project",
+		Status:      domain.InvestigationSessionActive,
+		Provider:    "openai",
+		Model:       "agent-model",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if err := s.CreateInvestigationSession(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	outcome := domain.InvestigationOutcome{
+		WorkspaceID: session.WorkspaceID,
+		ProjectID:   session.ProjectID,
+		SessionID:   session.ID,
+		Kind:        domain.InvestigationOutcomeRemediationIssue,
+		OutcomeID:   "issue-1",
+		CreatedAt:   now,
+	}
+	if err := s.PutInvestigationOutcome(ctx, outcome); err == nil {
+		t.Fatal("expected remediation issue kind rejection")
+	}
+}

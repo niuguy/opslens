@@ -65,6 +65,7 @@ type runtime struct {
 	embedder  model.Embedder
 	generator model.Generator
 	models    model.Catalog
+	agent     model.AgentModel
 }
 
 func openRuntime(ctx context.Context) (*runtime, error) {
@@ -109,6 +110,14 @@ func openRuntime(ctx context.Context) (*runtime, error) {
 		cfg.Models.Embedding.Model,
 		cfg.Models.Answer.Model,
 	)
+	var agent model.AgentModel
+	if cfg.Models.Agent.Provider == "openai" {
+		agent = model.NewOpenAIAgent(
+			openAIProvider.URL,
+			os.Getenv(openAIProvider.APIKeyEnvironmentVariable),
+			cfg.Models.Agent.Model,
+		)
+	}
 	return &runtime{
 		cfg:       cfg,
 		root:      root,
@@ -116,6 +125,7 @@ func openRuntime(ctx context.Context) (*runtime, error) {
 		embedder:  openAI,
 		generator: openAI,
 		models:    openAI,
+		agent:     agent,
 	}, nil
 }
 

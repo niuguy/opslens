@@ -80,6 +80,9 @@ Implemented and verified:
   links to zero or more incident or remediation-issue outcomes.
 - `opslens inv [symptom...]` and stdin intake with UTF-8/256 KiB bounds, common
   secret redaction, derived titles, and atomic session/initial-message creation.
+- OpenAI Responses `AgentModel` adapter with strict function tools, multiple-call
+  parsing, token usage, `store: false`, and opaque encrypted-reasoning
+  continuation for stateless tool loops.
 - Backend-neutral `store.Store` interface for the future MongoDB adapter.
 
 Current commands:
@@ -242,7 +245,7 @@ docs/architecture.md                 architecture and MongoDB boundary
   than the individual service or signal object.
 - Intake writes sessions and initial user messages, but no agent runner writes
   assistant messages or tool trajectories yet.
-- The Anthropic agent adapter and agent runner are not implemented yet.
+- The bounded agent runner and Anthropic adapter are not implemented yet.
 - No release automation or signed cross-platform artifacts.
 - The module path is currently `github.com/feng/opslens`; confirm it before public
   release.
@@ -531,9 +534,9 @@ Implementation started on 2026-07-26:
   behind a reusable application service with deterministic unit coverage,
   including vector-fallback warning behavior.
 
-Next executable step: implement the OpenAI `AgentModel` adapter and bounded
-runner, initially with read-only catalog and historical-incident tools. Extend
-`opslens inv` to run its first turn and resume a session for follow-ups. An
+Next executable step: implement the bounded agent runner, initially with
+read-only catalog and historical-incident tools. Extend `opslens inv` to run its
+first turn and resume a session for follow-ups. An
 investigation does not implicitly become an incident: after reviewing the
 findings, the user chooses session-only, incident, remediation issue, or both,
 and selects the issue kind and target system. All record creation remains an

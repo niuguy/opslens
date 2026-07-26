@@ -111,8 +111,9 @@ kubectl logs deployment/checkout | opslens inv
 
 It accepts up to 256 KiB of UTF-8 input, normalizes line endings, redacts common
 tokens, passwords, and private keys, and atomically stores an active session
-plus its initial user message. The tool-calling model runner is the next
-milestone, so `inv` currently records intake but does not generate findings.
+plus its initial user message. The provider-neutral OpenAI Responses adapter is
+implemented with stateless tool-call continuation, but the bounded runner is the
+next milestone, so `inv` currently records intake but does not generate findings.
 
 ## Service, signal, and query catalog
 

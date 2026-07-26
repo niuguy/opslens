@@ -45,6 +45,7 @@ type AgentRequest struct {
 	Messages     []Message        `json:"messages"`
 	Tools        []ToolDefinition `json:"tools,omitempty"`
 	ToolChoice   ToolChoice       `json:"toolChoice,omitempty"`
+	MaxTokens    int              `json:"maxTokens,omitempty"`
 	// Continuation is opaque, optional provider state. Durable investigation
 	// history remains in Messages so sessions are portable across providers.
 	Continuation json.RawMessage `json:"continuation,omitempty"`

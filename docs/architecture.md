@@ -326,8 +326,7 @@ multi-user deployments, higher write concurrency, and larger vector corpora.
 
 ## Next vertical slice
 
-1. Implement the OpenAI agent adapter and a bounded runner with read-only
-   catalog/history tools.
+1. Implement a bounded runner with read-only catalog/history tools.
 2. Extend `opslens inv` to execute the first turn and resume sessions for
    follow-ups.
 3. Add an Anthropic adapter conformance suite for the same provider-neutral agent

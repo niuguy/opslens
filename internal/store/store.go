@@ -55,6 +55,7 @@ type InvestigationStore interface {
 // audited tool activity. Sessions may have no incident or issue outcome.
 type InvestigationSessionStore interface {
 	CreateInvestigationSession(context.Context, domain.InvestigationSession) error
+	StartInvestigationSession(context.Context, domain.InvestigationSession, domain.InvestigationMessage) error
 	UpdateInvestigationSession(context.Context, domain.InvestigationSession) error
 	InvestigationSession(context.Context, string, string, string) (domain.InvestigationSession, bool, error)
 	PutInvestigationMessage(context.Context, domain.InvestigationMessage) error

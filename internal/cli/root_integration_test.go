@@ -13,8 +13,79 @@ import (
 
 	"github.com/feng/opslens/internal/config"
 	"github.com/feng/opslens/internal/domain"
+	"github.com/feng/opslens/internal/investigation"
+	storesqlite "github.com/feng/opslens/internal/store/sqlite"
 	"github.com/feng/opslens/internal/testutil"
 )
+
+func TestCLIIntegrationInvestigationIntakeWorkflow(t *testing.T) {
+	project := newIntegrationProject(t)
+	runCLICommand(t, "init", project)
+	chdirForTest(t, project)
+
+	output := runCLICommand(
+		t,
+		"inv",
+		"--json",
+		"payment",
+		"connection",
+		"refused",
+		"password=supersecret",
+	)
+	var started investigation.SessionStartResult
+	if err := json.Unmarshal([]byte(output), &started); err != nil {
+		t.Fatalf("decode investigation start: %v\n%s", err, output)
+	}
+	if started.Session.Status != domain.InvestigationSessionActive ||
+		started.Message.SessionID != started.Session.ID ||
+		started.Intake.Redactions != 1 ||
+		strings.Contains(started.Message.Content[0].Text, "supersecret") {
+		t.Fatalf("unexpected investigation start: %+v", started)
+	}
+
+	cfg, root, err := config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := storesqlite.Open(config.DatabasePath(root, cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := db.InvestigationMessages(
+		t.Context(),
+		cfg.Catalog.WorkspaceID,
+		cfg.Catalog.ProjectID,
+		started.Session.ID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 1 || messages[0].Role != domain.SessionMessageUser {
+		t.Fatalf("unexpected stored messages: %+v", messages)
+	}
+
+	stdinOutput, err := executeCLICommandWithInput(
+		"checkout returned unavailable\ntoken=stdin-secret\n",
+		"inv",
+		"--json",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdinStarted investigation.SessionStartResult
+	if err := json.Unmarshal([]byte(stdinOutput), &stdinStarted); err != nil {
+		t.Fatalf("decode stdin investigation start: %v\n%s", err, stdinOutput)
+	}
+	if stdinStarted.Session.ID == started.Session.ID ||
+		stdinStarted.Intake.Redactions != 1 ||
+		strings.Contains(stdinStarted.Intake.Text, "stdin-secret") {
+		t.Fatalf("unexpected stdin investigation: %+v", stdinStarted)
+	}
+}
 
 func TestCLIIntegrationOpenAIWorkflow(t *testing.T) {
 	fakeOpenAI := testutil.NewOpenAIServer()
@@ -983,12 +1054,17 @@ func runCLICommand(t *testing.T, args ...string) string {
 }
 
 func executeCLICommand(args ...string) (string, error) {
+	return executeCLICommandWithInput("", args...)
+}
+
+func executeCLICommandWithInput(input string, args ...string) (string, error) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	cmd := newRootCommand("test")
 	cmd.SetArgs(args)
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stderr)
+	cmd.SetIn(strings.NewReader(input))
 	if err := cmd.Execute(); err != nil {
 		return stdout.String(), fmt.Errorf(
 			"opslens %s: %w\nstdout:\n%s\nstderr:\n%s",

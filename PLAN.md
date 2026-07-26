@@ -78,6 +78,8 @@ Implemented and verified:
 - Neutral investigation-session persistence with provider-independent messages,
   audited tool executions, explicit authorization/side-effect state, and typed
   links to zero or more incident or remediation-issue outcomes.
+- `opslens inv [symptom...]` and stdin intake with UTF-8/256 KiB bounds, common
+  secret redaction, derived titles, and atomic session/initial-message creation.
 - Backend-neutral `store.Store` interface for the future MongoDB adapter.
 
 Current commands:
@@ -88,6 +90,7 @@ opslens doctor
 opslens ingest [path]
 opslens search <query>
 opslens ask <question>
+opslens inv [symptom...]
 opslens stats
 opslens catalog build [manifest]
 opslens catalog import-prometheus <rules.yml> --service <key>
@@ -237,7 +240,8 @@ docs/architecture.md                 architecture and MongoDB boundary
   provider, but not yet by arbitrary time range.
 - Manifest citations currently reference the complete manifest line range rather
   than the individual service or signal object.
-- No intake/agent runner writes the new session and tool-trajectory records yet.
+- Intake writes sessions and initial user messages, but no agent runner writes
+  assistant messages or tool trajectories yet.
 - The Anthropic agent adapter and agent runner are not implemented yet.
 - No release automation or signed cross-platform artifacts.
 - The module path is currently `github.com/feng/opslens`; confirm it before public
@@ -527,15 +531,14 @@ Implementation started on 2026-07-26:
   behind a reusable application service with deterministic unit coverage,
   including vector-fallback warning behavior.
 
-Next executable step: add intake normalization/redaction and
-`opslens inv [symptom]`/stdin session creation, then implement the OpenAI
-`AgentModel` adapter and bounded runner with read-only catalog and
-historical-incident tools. An investigation does not implicitly become an
-incident: after reviewing the findings, the user chooses session-only, incident,
-remediation issue, or both, and selects the issue kind and target system. All
-record creation remains an explicit authorized action. Add the Anthropic adapter
-against the same provider-neutral agent conformance suite before live
-Loki/metric tools.
+Next executable step: implement the OpenAI `AgentModel` adapter and bounded
+runner, initially with read-only catalog and historical-incident tools. Extend
+`opslens inv` to run its first turn and resume a session for follow-ups. An
+investigation does not implicitly become an incident: after reviewing the
+findings, the user chooses session-only, incident, remediation issue, or both,
+and selects the issue kind and target system. All record creation remains an
+explicit authorized action. Add the Anthropic adapter against the same
+provider-neutral agent conformance suite before live Loki/metric tools.
 
 ## Controlled incident lab
 

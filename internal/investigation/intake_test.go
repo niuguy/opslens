@@ -1,0 +1,95 @@
+package investigation
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/feng/opslens/internal/domain"
+)
+
+func TestNormalizeIntakeRedactsSecretsAndBuildsTitle(t *testing.T) {
+	raw := "payment request failed\r\nAuthorization: Bearer abc.def.ghi\r\n" +
+		"PASSWORD=hunter2\r\napi_key=sk-example123456789"
+	intake, err := NormalizeIntake(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"abc.def.ghi", "hunter2", "sk-example123456789"} {
+		if strings.Contains(intake.Text, secret) {
+			t.Fatalf("intake retained secret %q: %s", secret, intake.Text)
+		}
+	}
+	if intake.Redactions < 3 {
+		t.Fatalf("redactions = %d, want at least 3: %s", intake.Redactions, intake.Text)
+	}
+	if intake.Title != "payment request failed" {
+		t.Fatalf("title = %q", intake.Title)
+	}
+}
+
+func TestNormalizeIntakeRejectsEmptyAndOversizedInput(t *testing.T) {
+	if _, err := NormalizeIntake(" \r\n "); err == nil {
+		t.Fatal("expected empty input rejection")
+	}
+	if _, err := NormalizeIntake(strings.Repeat("x", MaxIntakeBytes+1)); err == nil {
+		t.Fatal("expected oversized input rejection")
+	}
+}
+
+func TestSessionStartServicePersistsRedactedInitialMessage(t *testing.T) {
+	now := time.Date(2026, 7, 26, 17, 0, 0, 0, time.UTC)
+	store := &recordingSessionStarter{}
+	nextID := 0
+	service := NewSessionStartService(store, SessionStartConfig{
+		WorkspaceID: "workspace",
+		ProjectID:   "project",
+		Provider:    "openai",
+		Model:       "agent-model",
+		Now:         func() time.Time { return now },
+		NewRecordID: func(prefix string, _ time.Time) (string, error) {
+			nextID++
+			return prefix + "-" + string(rune('0'+nextID)), nil
+		},
+	})
+	result, err := service.Start(
+		context.Background(),
+		"connection refused password=supersecret",
+		"",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.calls != 1 ||
+		store.session.ID != "session-1" ||
+		store.message.ID != "message-2" ||
+		store.message.SessionID != store.session.ID ||
+		store.message.Sequence != 0 {
+		t.Fatalf("unexpected persisted start: %+v %+v", store.session, store.message)
+	}
+	if strings.Contains(store.message.Content[0].Text, "supersecret") ||
+		result.Intake.Redactions != 1 {
+		t.Fatalf("initial message was not redacted: %+v", result)
+	}
+	if result.Session.Title != "connection refused password= \u003credacted\u003e" {
+		t.Fatalf("title = %q", result.Session.Title)
+	}
+}
+
+type recordingSessionStarter struct {
+	session domain.InvestigationSession
+	message domain.InvestigationMessage
+	calls   int
+}
+
+func (s *recordingSessionStarter) StartInvestigationSession(
+	_ context.Context,
+	session domain.InvestigationSession,
+	message domain.InvestigationMessage,
+) error {
+	s.calls++
+	s.session = session
+	s.message = message
+	return nil
+}

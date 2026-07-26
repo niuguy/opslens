@@ -37,6 +37,58 @@ INSERT INTO investigation_sessions(
 	return nil
 }
 
+func (s *Store) StartInvestigationSession(
+	ctx context.Context,
+	session domain.InvestigationSession,
+	message domain.InvestigationMessage,
+) error {
+	if err := validateInvestigationSession(session); err != nil {
+		return err
+	}
+	if err := validateInvestigationMessage(message); err != nil {
+		return err
+	}
+	if message.WorkspaceID != session.WorkspaceID ||
+		message.ProjectID != session.ProjectID ||
+		message.SessionID != session.ID ||
+		message.Sequence != 0 ||
+		message.Role != domain.SessionMessageUser {
+		return errors.New(
+			"initial message must be user sequence zero in the investigation session scope",
+		)
+	}
+	content, err := json.Marshal(message.Content)
+	if err != nil {
+		return fmt.Errorf("encode initial investigation message: %w", err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO investigation_sessions(
+  workspace_id, project_id, id, status, title, provider, model,
+  created_at, updated_at, completed_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+		session.WorkspaceID, session.ProjectID, session.ID, session.Status,
+		session.Title, session.Provider, session.Model, formatTime(session.CreatedAt),
+		formatTime(session.UpdatedAt),
+	); err != nil {
+		return fmt.Errorf("create investigation session %q: %w", session.ID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO investigation_messages(
+  workspace_id, project_id, id, session_id, sequence, role, content_json, created_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+		message.WorkspaceID, message.ProjectID, message.ID, message.SessionID,
+		message.Sequence, message.Role, string(content), formatTime(message.CreatedAt),
+	); err != nil {
+		return fmt.Errorf("put initial investigation message %q: %w", message.ID, err)
+	}
+	return tx.Commit()
+}
+
 func (s *Store) UpdateInvestigationSession(
 	ctx context.Context,
 	session domain.InvestigationSession,

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/feng/opslens/internal/domain"
+	"github.com/feng/opslens/internal/investigation"
 	"github.com/feng/opslens/internal/testutil"
 )
 
@@ -114,6 +115,24 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 	initOutput := runBinary(t, binary, repoRoot, environment, "init", project)
 	if !strings.Contains(initOutput, "Initialized OpsLens") {
 		t.Fatalf("unexpected init output:\n%s", initOutput)
+	}
+	investigationJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv",
+		"--json",
+		"payment connection refused token=e2e-secret",
+	)
+	var investigationStart investigation.SessionStartResult
+	if err := json.Unmarshal([]byte(investigationJSON), &investigationStart); err != nil {
+		t.Fatalf("decode investigation intake: %v\n%s", err, investigationJSON)
+	}
+	if investigationStart.Session.Status != domain.InvestigationSessionActive ||
+		investigationStart.Intake.Redactions != 1 ||
+		strings.Contains(investigationStart.Intake.Text, "e2e-secret") {
+		t.Fatalf("unexpected investigation intake: %+v", investigationStart)
 	}
 	configureE2EProviders(
 		t,

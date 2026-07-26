@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,6 +49,7 @@ func newRootCommand(version string) *cobra.Command {
 		newIngestCommand(),
 		newSearchCommand(),
 		newAskCommand(),
+		newInvestigationCommand(),
 		newStatsCommand(),
 		newCatalogCommand(),
 		newIncidentCommand(),
@@ -118,6 +120,79 @@ func openRuntime(ctx context.Context) (*runtime, error) {
 }
 
 func (r *runtime) close() { _ = r.store.Close() }
+
+func newInvestigationCommand() *cobra.Command {
+	var title string
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "inv [symptom...]",
+		Short: "Start an investigation from a symptom, error, or log dump",
+		Args:  cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var raw string
+			if len(args) > 0 {
+				raw = strings.Join(args, " ")
+			} else {
+				input, err := io.ReadAll(io.LimitReader(
+					cmd.InOrStdin(),
+					investigation.MaxIntakeBytes+1,
+				))
+				if err != nil {
+					return fmt.Errorf("read investigation input: %w", err)
+				}
+				if len(input) > investigation.MaxIntakeBytes {
+					return fmt.Errorf("investigation input exceeds 256 KiB")
+				}
+				raw = string(input)
+			}
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			service := investigation.NewSessionStartService(
+				r.store,
+				investigation.SessionStartConfig{
+					WorkspaceID: r.cfg.Catalog.WorkspaceID,
+					ProjectID:   r.cfg.Catalog.ProjectID,
+					Provider:    r.cfg.Models.Agent.Provider,
+					Model:       r.cfg.Models.Agent.Model,
+					Now:         time.Now,
+					NewRecordID: newRecordID,
+				},
+			)
+			result, err := service.Start(cmd.Context(), raw, title)
+			if err != nil {
+				return err
+			}
+			if outputJSON {
+				encoder := json.NewEncoder(cmd.OutOrStdout())
+				encoder.SetIndent("", "  ")
+				return encoder.Encode(result)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Investigation session: %s\n", result.Session.ID)
+			fmt.Fprintf(cmd.OutOrStdout(), "Status: %s\n", result.Session.Status)
+			fmt.Fprintf(cmd.OutOrStdout(), "Title: %s\n", result.Session.Title)
+			if result.Intake.Redactions > 0 {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"Input: recorded with %d secret redaction(s)\n",
+					result.Intake.Redactions,
+				)
+			} else {
+				fmt.Fprintln(cmd.OutOrStdout(), "Input: recorded")
+			}
+			fmt.Fprintln(
+				cmd.OutOrStdout(),
+				"Agent execution is not available yet; this session is ready for the upcoming runner.",
+			)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&title, "title", "", "override the session title")
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	return cmd
+}
 
 func newInitCommand() *cobra.Command {
 	var force bool

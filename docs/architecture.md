@@ -326,13 +326,12 @@ multi-user deployments, higher write concurrency, and larger vector corpora.
 
 ## Next vertical slice
 
-1. Add intake normalization/redaction and `opslens inv [symptom]` with stdin,
-   writing neutral sessions and user messages.
-2. Implement the OpenAI agent adapter and a bounded runner with read-only
+1. Implement the OpenAI agent adapter and a bounded runner with read-only
    catalog/history tools.
+2. Extend `opslens inv` to execute the first turn and resume sessions for
+   follow-ups.
 3. Add an Anthropic adapter conformance suite for the same provider-neutral agent
    contract.
-4. Add a bounded agent runner and read-only catalog/history tools.
-5. Add an explicit user-disposition step with authorized incident and remediation
+4. Add an explicit user-disposition step with authorized incident and remediation
    issue creation, then Loki, metric, and alert-query tools.
-6. Add trajectory evaluation before traces, fault scenarios, or MongoDB.
+5. Add trajectory evaluation before traces, fault scenarios, or MongoDB.

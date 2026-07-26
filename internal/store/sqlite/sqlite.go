@@ -1,0 +1,358 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/feng/opslens/internal/domain"
+	_ "modernc.org/sqlite"
+)
+
+type Store struct {
+	db *sql.DB
+}
+
+func Open(path string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("configure sqlite: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) Migrate(ctx context.Context) error {
+	const schema = `
+CREATE TABLE IF NOT EXISTS documents (
+  id TEXT PRIMARY KEY,
+  path TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  source_type TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chunks (
+  id TEXT PRIMARY KEY,
+  document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  ordinal INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  path TEXT NOT NULL,
+  start_line INTEGER NOT NULL,
+  end_line INTEGER NOT NULL,
+  content_hash TEXT NOT NULL,
+  embedding BLOB,
+  embedding_dim INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(document_id, ordinal)
+);
+CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id);
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+  chunk_id UNINDEXED,
+  content,
+  path,
+  tokenize='unicode61'
+);
+CREATE TABLE IF NOT EXISTS incidents (
+  id TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  title TEXT,
+  summary TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT
+);
+CREATE TABLE IF NOT EXISTS telemetry_snapshots (
+  id TEXT PRIMARY KEY,
+  incident_id TEXT,
+  service TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  source_query TEXT,
+  expires_at TEXT
+);
+CREATE TABLE IF NOT EXISTS catalog_sources (
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  source_path TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  reconciled_at TEXT NOT NULL,
+  PRIMARY KEY(workspace_id, project_id, source_path)
+);
+CREATE TABLE IF NOT EXISTS catalog_services (
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  service_key TEXT NOT NULL,
+  namespace TEXT NOT NULL,
+  name TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  source_path TEXT NOT NULL,
+  start_line INTEGER NOT NULL,
+  end_line INTEGER NOT NULL,
+  content_hash TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(workspace_id, project_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_catalog_services_scope_key
+  ON catalog_services(workspace_id, project_id, service_key);
+CREATE INDEX IF NOT EXISTS idx_catalog_services_source
+  ON catalog_services(workspace_id, project_id, source_path);
+CREATE TABLE IF NOT EXISTS signal_definitions (
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  service_key TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL,
+  template TEXT NOT NULL,
+  instrument TEXT NOT NULL,
+  unit TEXT NOT NULL,
+  severity TEXT NOT NULL,
+  attribute_keys_json TEXT NOT NULL,
+  schema_url TEXT NOT NULL,
+  confidence TEXT NOT NULL,
+  source_path TEXT NOT NULL,
+  start_line INTEGER NOT NULL,
+  end_line INTEGER NOT NULL,
+  content_hash TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(workspace_id, project_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_signal_definitions_scope_service_kind
+  ON signal_definitions(workspace_id, project_id, service_key, kind);
+CREATE INDEX IF NOT EXISTS idx_signal_definitions_source
+  ON signal_definitions(workspace_id, project_id, source_path);
+CREATE TABLE IF NOT EXISTS observation_windows (
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  incident_id TEXT NOT NULL,
+  service_key TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  ended_at TEXT NOT NULL,
+  captured_at TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  source_query TEXT NOT NULL,
+  source_url TEXT NOT NULL,
+  filters_json TEXT NOT NULL,
+  representative_logs_json TEXT NOT NULL,
+  metric_summaries_json TEXT NOT NULL,
+  trace_references_json TEXT NOT NULL,
+  unmatched_signals_json TEXT NOT NULL,
+  expires_at TEXT,
+  PRIMARY KEY(workspace_id, project_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_observation_windows_incident_time
+  ON observation_windows(workspace_id, project_id, incident_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_observation_windows_service_time
+  ON observation_windows(workspace_id, project_id, service_key, started_at);
+`
+	_, err := s.db.ExecContext(ctx, schema)
+	return err
+}
+
+func (s *Store) DocumentHash(ctx context.Context, path string) (string, bool, error) {
+	var hash string
+	err := s.db.QueryRowContext(ctx, `SELECT content_hash FROM documents WHERE path = ?`, path).Scan(&hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return hash, err == nil, err
+}
+
+func (s *Store) ReplaceDocument(ctx context.Context, doc domain.Document, chunks []domain.Chunk) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM chunks_fts WHERE chunk_id IN (SELECT id FROM chunks WHERE document_id = ?)`, doc.ID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM chunks WHERE document_id = ?`, doc.ID); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO documents(id, path, title, source_type, content_hash, updated_at)
+VALUES(?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET path=excluded.path, title=excluded.title,
+source_type=excluded.source_type, content_hash=excluded.content_hash, updated_at=excluded.updated_at`,
+		doc.ID, doc.Path, doc.Title, doc.SourceType, doc.ContentHash, doc.UpdatedAt.UTC().Format("2006-01-02T15:04:05.999999999Z07:00"))
+	if err != nil {
+		return err
+	}
+	for _, chunk := range chunks {
+		_, err = tx.ExecContext(ctx, `INSERT INTO chunks(
+id, document_id, ordinal, content, path, start_line, end_line, content_hash, embedding, embedding_dim)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, chunk.ID, chunk.DocumentID, chunk.Ordinal, chunk.Content,
+			chunk.Path, chunk.StartLine, chunk.EndLine, chunk.ContentHash, encodeVector(chunk.Embedding), chunk.EmbeddingDim)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO chunks_fts(chunk_id, content, path) VALUES(?, ?, ?)`, chunk.ID, chunk.Content, chunk.Path); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) DeleteDocument(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM chunks_fts WHERE chunk_id IN (SELECT id FROM chunks WHERE document_id = ?)`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM documents WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) LexicalSearch(ctx context.Context, query string, limit int) ([]domain.SearchResult, error) {
+	ftsQuery := forgivingFTSQuery(query)
+	if ftsQuery == "" {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT c.id, c.document_id, c.path, c.start_line, c.end_line, c.content, bm25(chunks_fts)
+FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.chunk_id
+WHERE chunks_fts MATCH ?
+ORDER BY bm25(chunks_fts)
+LIMIT ?`, ftsQuery, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.SearchResult
+	for rows.Next() {
+		var r domain.SearchResult
+		var bm25 float64
+		if err := rows.Scan(&r.ChunkID, &r.DocumentID, &r.Path, &r.StartLine, &r.EndLine, &r.Content, &bm25); err != nil {
+			return nil, err
+		}
+		r.Score = -bm25
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func forgivingFTSQuery(query string) string {
+	terms := strings.FieldsFunc(query, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z') && !(r >= 'A' && r <= 'Z') && !(r >= '0' && r <= '9') && r != '_'
+	})
+	for i := range terms {
+		terms[i] = `"` + strings.ReplaceAll(terms[i], `"`, `""`) + `"`
+	}
+	return strings.Join(terms, " OR ")
+}
+
+func (s *Store) VectorSearch(ctx context.Context, query []float32, limit int) ([]domain.SearchResult, error) {
+	if len(query) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, document_id, path, start_line, end_line, content, embedding, embedding_dim
+FROM chunks WHERE embedding IS NOT NULL AND embedding_dim = ?`, len(query))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.SearchResult
+	for rows.Next() {
+		var r domain.SearchResult
+		var raw []byte
+		var dim int
+		if err := rows.Scan(&r.ChunkID, &r.DocumentID, &r.Path, &r.StartLine, &r.EndLine, &r.Content, &raw, &dim); err != nil {
+			return nil, err
+		}
+		vector, err := decodeVector(raw, dim)
+		if err != nil {
+			return nil, err
+		}
+		r.Score = cosine(query, vector)
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Score > out[j].Score })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (s *Store) Stats(ctx context.Context) (domain.Stats, error) {
+	var stats domain.Stats
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM documents`).Scan(&stats.Documents); err != nil {
+		return stats, err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chunks`).Scan(&stats.Chunks); err != nil {
+		return stats, err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chunks WHERE embedding IS NOT NULL`).Scan(&stats.EmbeddedChunks); err != nil {
+		return stats, err
+	}
+	return stats, nil
+}
+
+func encodeVector(v []float32) []byte {
+	if len(v) == 0 {
+		return nil
+	}
+	raw := make([]byte, len(v)*4)
+	for i, n := range v {
+		binary.LittleEndian.PutUint32(raw[i*4:], math.Float32bits(n))
+	}
+	return raw
+}
+
+func decodeVector(raw []byte, dim int) ([]float32, error) {
+	if len(raw) != dim*4 {
+		return nil, fmt.Errorf("invalid embedding: got %d bytes for dimension %d", len(raw), dim)
+	}
+	v := make([]float32, dim)
+	for i := range v {
+		v[i] = math.Float32frombits(binary.LittleEndian.Uint32(raw[i*4:]))
+	}
+	return v, nil
+}
+
+func cosine(a, b []float32) float64 {
+	if len(a) != len(b) || len(a) == 0 {
+		return 0
+	}
+	var dot, aa, bb float64
+	for i := range a {
+		x, y := float64(a[i]), float64(b[i])
+		dot += x * y
+		aa += x * x
+		bb += y * y
+	}
+	if aa == 0 || bb == 0 {
+		return 0
+	}
+	return dot / (math.Sqrt(aa) * math.Sqrt(bb))
+}

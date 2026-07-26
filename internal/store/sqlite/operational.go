@@ -1,0 +1,399 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/feng/opslens/internal/domain"
+)
+
+const timestampLayout = "2006-01-02T15:04:05.999999999Z07:00"
+
+func (s *Store) ReconcileCatalogSource(ctx context.Context, snapshot domain.CatalogSnapshot) error {
+	if err := validateCatalogSnapshot(snapshot); err != nil {
+		return err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	scopeArgs := []any{snapshot.WorkspaceID, snapshot.ProjectID, snapshot.SourcePath}
+	if _, err := tx.ExecContext(ctx, `
+DELETE FROM signal_definitions
+WHERE workspace_id = ? AND project_id = ? AND source_path = ?`, scopeArgs...); err != nil {
+		return fmt.Errorf("delete prior signal definitions: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+DELETE FROM catalog_services
+WHERE workspace_id = ? AND project_id = ? AND source_path = ?`, scopeArgs...); err != nil {
+		return fmt.Errorf("delete prior services: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO catalog_sources(workspace_id, project_id, source_path, content_hash, reconciled_at)
+VALUES(?, ?, ?, ?, ?)
+ON CONFLICT(workspace_id, project_id, source_path) DO UPDATE SET
+content_hash = excluded.content_hash,
+reconciled_at = excluded.reconciled_at`,
+		snapshot.WorkspaceID, snapshot.ProjectID, snapshot.SourcePath,
+		snapshot.ContentHash, formatTime(snapshot.CapturedAt)); err != nil {
+		return fmt.Errorf("upsert catalog source: %w", err)
+	}
+
+	for _, service := range snapshot.Services {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO catalog_services(
+  workspace_id, project_id, id, service_key, namespace, name, display_name,
+  source_path, start_line, end_line, content_hash, updated_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			service.WorkspaceID, service.ProjectID, service.ID, service.Key,
+			service.Namespace, service.Name, service.DisplayName, service.Source.Path,
+			service.Source.StartLine, service.Source.EndLine, service.ContentHash,
+			formatTime(service.UpdatedAt)); err != nil {
+			return fmt.Errorf("insert service %q: %w", service.ID, err)
+		}
+	}
+
+	for _, signal := range snapshot.Signals {
+		attributeKeys, err := json.Marshal(signal.AttributeKeys)
+		if err != nil {
+			return fmt.Errorf("encode signal %q attributes: %w", signal.ID, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO signal_definitions(
+  workspace_id, project_id, id, service_key, kind, name, description, template,
+  instrument, unit, severity, attribute_keys_json, schema_url, confidence,
+  source_path, start_line, end_line, content_hash, updated_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			signal.WorkspaceID, signal.ProjectID, signal.ID, signal.ServiceKey,
+			string(signal.Kind), signal.Name, signal.Description, signal.Template,
+			signal.Instrument, signal.Unit, signal.Severity, string(attributeKeys),
+			signal.SchemaURL, signal.Confidence, signal.Source.Path,
+			signal.Source.StartLine, signal.Source.EndLine, signal.ContentHash,
+			formatTime(signal.UpdatedAt)); err != nil {
+			return fmt.Errorf("insert signal definition %q: %w", signal.ID, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit catalog reconciliation: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) Services(ctx context.Context, filter domain.CatalogFilter) ([]domain.Service, error) {
+	if err := validateCatalogFilter(filter); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, workspace_id, project_id, service_key, namespace, name, display_name,
+       source_path, start_line, end_line, content_hash, updated_at
+FROM catalog_services
+WHERE workspace_id = ? AND project_id = ?
+  AND (? = '' OR service_key = ?)
+ORDER BY service_key, source_path, start_line, id`,
+		filter.WorkspaceID, filter.ProjectID, filter.ServiceKey, filter.ServiceKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var services []domain.Service
+	for rows.Next() {
+		var service domain.Service
+		var updatedAt string
+		if err := rows.Scan(
+			&service.ID, &service.WorkspaceID, &service.ProjectID, &service.Key,
+			&service.Namespace, &service.Name, &service.DisplayName,
+			&service.Source.Path, &service.Source.StartLine, &service.Source.EndLine,
+			&service.ContentHash, &updatedAt,
+		); err != nil {
+			return nil, err
+		}
+		service.UpdatedAt, err = parseTime(updatedAt)
+		if err != nil {
+			return nil, fmt.Errorf("decode service %q updated time: %w", service.ID, err)
+		}
+		services = append(services, service)
+	}
+	return services, rows.Err()
+}
+
+func (s *Store) SignalDefinitions(ctx context.Context, filter domain.CatalogFilter) ([]domain.SignalDefinition, error) {
+	if err := validateCatalogFilter(filter); err != nil {
+		return nil, err
+	}
+	if filter.Kind != "" && !filter.Kind.Valid() {
+		return nil, fmt.Errorf("invalid signal kind %q", filter.Kind)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, workspace_id, project_id, service_key, kind, name, description,
+       template, instrument, unit, severity, attribute_keys_json, schema_url,
+       confidence, source_path, start_line, end_line, content_hash, updated_at
+FROM signal_definitions
+WHERE workspace_id = ? AND project_id = ?
+  AND (? = '' OR service_key = ?)
+  AND (? = '' OR kind = ?)
+ORDER BY service_key, kind, name, source_path, start_line, id`,
+		filter.WorkspaceID, filter.ProjectID,
+		filter.ServiceKey, filter.ServiceKey, string(filter.Kind), string(filter.Kind))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var signals []domain.SignalDefinition
+	for rows.Next() {
+		var signal domain.SignalDefinition
+		var kind, attributeKeys, updatedAt string
+		if err := rows.Scan(
+			&signal.ID, &signal.WorkspaceID, &signal.ProjectID, &signal.ServiceKey,
+			&kind, &signal.Name, &signal.Description, &signal.Template,
+			&signal.Instrument, &signal.Unit, &signal.Severity, &attributeKeys,
+			&signal.SchemaURL, &signal.Confidence, &signal.Source.Path,
+			&signal.Source.StartLine, &signal.Source.EndLine, &signal.ContentHash,
+			&updatedAt,
+		); err != nil {
+			return nil, err
+		}
+		signal.Kind = domain.SignalKind(kind)
+		if err := json.Unmarshal([]byte(attributeKeys), &signal.AttributeKeys); err != nil {
+			return nil, fmt.Errorf("decode signal %q attributes: %w", signal.ID, err)
+		}
+		signal.UpdatedAt, err = parseTime(updatedAt)
+		if err != nil {
+			return nil, fmt.Errorf("decode signal %q updated time: %w", signal.ID, err)
+		}
+		signals = append(signals, signal)
+	}
+	return signals, rows.Err()
+}
+
+func (s *Store) PutObservationWindow(ctx context.Context, window domain.ObservationWindow) error {
+	if err := validateObservationWindow(window); err != nil {
+		return err
+	}
+
+	filters, err := json.Marshal(window.Filters)
+	if err != nil {
+		return fmt.Errorf("encode observation filters: %w", err)
+	}
+	logs, err := json.Marshal(window.RepresentativeLogs)
+	if err != nil {
+		return fmt.Errorf("encode representative logs: %w", err)
+	}
+	metrics, err := json.Marshal(window.MetricSummaries)
+	if err != nil {
+		return fmt.Errorf("encode metric summaries: %w", err)
+	}
+	traces, err := json.Marshal(window.TraceReferences)
+	if err != nil {
+		return fmt.Errorf("encode trace references: %w", err)
+	}
+	unmatched, err := json.Marshal(window.UnmatchedSignals)
+	if err != nil {
+		return fmt.Errorf("encode unmatched signals: %w", err)
+	}
+
+	var expiresAt any
+	if window.ExpiresAt != nil {
+		expiresAt = formatTime(*window.ExpiresAt)
+	}
+	_, err = s.db.ExecContext(ctx, `
+INSERT INTO observation_windows(
+  workspace_id, project_id, id, incident_id, service_key, provider, started_at,
+  ended_at, captured_at, summary, source_query, source_url, filters_json,
+  representative_logs_json, metric_summaries_json, trace_references_json,
+  unmatched_signals_json, expires_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(workspace_id, project_id, id) DO UPDATE SET
+  incident_id = excluded.incident_id,
+  service_key = excluded.service_key,
+  provider = excluded.provider,
+  started_at = excluded.started_at,
+  ended_at = excluded.ended_at,
+  captured_at = excluded.captured_at,
+  summary = excluded.summary,
+  source_query = excluded.source_query,
+  source_url = excluded.source_url,
+  filters_json = excluded.filters_json,
+  representative_logs_json = excluded.representative_logs_json,
+  metric_summaries_json = excluded.metric_summaries_json,
+  trace_references_json = excluded.trace_references_json,
+  unmatched_signals_json = excluded.unmatched_signals_json,
+  expires_at = excluded.expires_at`,
+		window.WorkspaceID, window.ProjectID, window.ID, window.IncidentID,
+		window.ServiceKey, window.Provider, formatTime(window.StartTime),
+		formatTime(window.EndTime), formatTime(window.CapturedAt), window.Summary,
+		window.SourceQuery, window.SourceURL, string(filters), string(logs),
+		string(metrics), string(traces), string(unmatched), expiresAt)
+	if err != nil {
+		return fmt.Errorf("put observation window: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ObservationWindow(
+	ctx context.Context,
+	workspaceID string,
+	projectID string,
+	id string,
+) (domain.ObservationWindow, bool, error) {
+	if strings.TrimSpace(workspaceID) == "" || strings.TrimSpace(projectID) == "" || strings.TrimSpace(id) == "" {
+		return domain.ObservationWindow{}, false, errors.New("workspace, project, and observation window ID are required")
+	}
+
+	var window domain.ObservationWindow
+	var startedAt, endedAt, capturedAt string
+	var filters, logs, metrics, traces, unmatched string
+	var expiresAt sql.NullString
+	err := s.db.QueryRowContext(ctx, `
+SELECT id, workspace_id, project_id, incident_id, service_key, provider,
+       started_at, ended_at, captured_at, summary, source_query, source_url,
+       filters_json, representative_logs_json, metric_summaries_json,
+       trace_references_json, unmatched_signals_json, expires_at
+FROM observation_windows
+WHERE workspace_id = ? AND project_id = ? AND id = ?`,
+		workspaceID, projectID, id).Scan(
+		&window.ID, &window.WorkspaceID, &window.ProjectID, &window.IncidentID,
+		&window.ServiceKey, &window.Provider, &startedAt, &endedAt, &capturedAt,
+		&window.Summary, &window.SourceQuery, &window.SourceURL, &filters, &logs,
+		&metrics, &traces, &unmatched, &expiresAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.ObservationWindow{}, false, nil
+	}
+	if err != nil {
+		return domain.ObservationWindow{}, false, err
+	}
+
+	if window.StartTime, err = parseTime(startedAt); err != nil {
+		return domain.ObservationWindow{}, false, fmt.Errorf("decode observation start: %w", err)
+	}
+	if window.EndTime, err = parseTime(endedAt); err != nil {
+		return domain.ObservationWindow{}, false, fmt.Errorf("decode observation end: %w", err)
+	}
+	if window.CapturedAt, err = parseTime(capturedAt); err != nil {
+		return domain.ObservationWindow{}, false, fmt.Errorf("decode observation capture time: %w", err)
+	}
+	if expiresAt.Valid {
+		value, err := parseTime(expiresAt.String)
+		if err != nil {
+			return domain.ObservationWindow{}, false, fmt.Errorf("decode observation expiration: %w", err)
+		}
+		window.ExpiresAt = &value
+	}
+	for name, value := range map[string]struct {
+		data   string
+		target any
+	}{
+		"filters":             {filters, &window.Filters},
+		"representative logs": {logs, &window.RepresentativeLogs},
+		"metric summaries":    {metrics, &window.MetricSummaries},
+		"trace references":    {traces, &window.TraceReferences},
+		"unmatched signals":   {unmatched, &window.UnmatchedSignals},
+	} {
+		if err := json.Unmarshal([]byte(value.data), value.target); err != nil {
+			return domain.ObservationWindow{}, false, fmt.Errorf("decode observation %s: %w", name, err)
+		}
+	}
+	return window, true, nil
+}
+
+func validateCatalogSnapshot(snapshot domain.CatalogSnapshot) error {
+	if strings.TrimSpace(snapshot.WorkspaceID) == "" ||
+		strings.TrimSpace(snapshot.ProjectID) == "" ||
+		strings.TrimSpace(snapshot.SourcePath) == "" {
+		return errors.New("catalog workspace, project, and source path are required")
+	}
+	if snapshot.CapturedAt.IsZero() {
+		return errors.New("catalog capture time is required")
+	}
+	for _, service := range snapshot.Services {
+		if service.ID == "" || service.Key == "" || service.Name == "" {
+			return errors.New("catalog service ID, key, and name are required")
+		}
+		if service.WorkspaceID != snapshot.WorkspaceID || service.ProjectID != snapshot.ProjectID {
+			return fmt.Errorf("service %q is outside the catalog scope", service.ID)
+		}
+		if err := validateSourceRef(service.Source, snapshot.SourcePath); err != nil {
+			return fmt.Errorf("service %q: %w", service.ID, err)
+		}
+		if service.UpdatedAt.IsZero() {
+			return fmt.Errorf("service %q update time is required", service.ID)
+		}
+	}
+	for _, signal := range snapshot.Signals {
+		if signal.ID == "" || signal.Name == "" {
+			return errors.New("signal definition ID and name are required")
+		}
+		if !signal.Kind.Valid() {
+			return fmt.Errorf("signal %q has invalid kind %q", signal.ID, signal.Kind)
+		}
+		if signal.WorkspaceID != snapshot.WorkspaceID || signal.ProjectID != snapshot.ProjectID {
+			return fmt.Errorf("signal %q is outside the catalog scope", signal.ID)
+		}
+		if err := validateSourceRef(signal.Source, snapshot.SourcePath); err != nil {
+			return fmt.Errorf("signal %q: %w", signal.ID, err)
+		}
+		if signal.UpdatedAt.IsZero() {
+			return fmt.Errorf("signal %q update time is required", signal.ID)
+		}
+	}
+	return nil
+}
+
+func validateSourceRef(ref domain.SourceRef, expectedPath string) error {
+	if ref.Path != expectedPath {
+		return fmt.Errorf("source path %q does not match snapshot source %q", ref.Path, expectedPath)
+	}
+	if ref.StartLine < 0 || ref.EndLine < 0 ||
+		(ref.StartLine == 0) != (ref.EndLine == 0) ||
+		(ref.StartLine > 0 && ref.EndLine < ref.StartLine) {
+		return fmt.Errorf("invalid source line range %d-%d", ref.StartLine, ref.EndLine)
+	}
+	return nil
+}
+
+func validateCatalogFilter(filter domain.CatalogFilter) error {
+	if strings.TrimSpace(filter.WorkspaceID) == "" || strings.TrimSpace(filter.ProjectID) == "" {
+		return errors.New("catalog workspace and project are required")
+	}
+	return nil
+}
+
+func validateObservationWindow(window domain.ObservationWindow) error {
+	if strings.TrimSpace(window.ID) == "" ||
+		strings.TrimSpace(window.WorkspaceID) == "" ||
+		strings.TrimSpace(window.ProjectID) == "" {
+		return errors.New("observation ID, workspace, and project are required")
+	}
+	if strings.TrimSpace(window.Provider) == "" {
+		return errors.New("observation provider is required")
+	}
+	if strings.TrimSpace(window.Summary) == "" {
+		return errors.New("observation summary is required")
+	}
+	if window.StartTime.IsZero() || window.EndTime.IsZero() || window.CapturedAt.IsZero() {
+		return errors.New("observation start, end, and capture times are required")
+	}
+	if window.EndTime.Before(window.StartTime) {
+		return errors.New("observation end time cannot precede start time")
+	}
+	return nil
+}
+
+func formatTime(value time.Time) string {
+	return value.UTC().Format(timestampLayout)
+}
+
+func parseTime(value string) (time.Time, error) {
+	return time.Parse(timestampLayout, value)
+}

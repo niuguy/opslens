@@ -1,0 +1,164 @@
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+const directoryName = ".opslens"
+
+type Config struct {
+	Project   ProjectConfig   `json:"project"`
+	Storage   StorageConfig   `json:"storage"`
+	OpenAI    OpenAIConfig    `json:"openai"`
+	Ingestion IngestionConfig `json:"ingestion"`
+	Retrieval RetrievalConfig `json:"retrieval"`
+}
+
+type ProjectConfig struct {
+	Name string `json:"name"`
+	Root string `json:"root"`
+}
+
+type StorageConfig struct {
+	Driver string `json:"driver"`
+	Path   string `json:"path"`
+}
+
+type OpenAIConfig struct {
+	URL                       string `json:"url"`
+	APIKeyEnvironmentVariable string `json:"apiKeyEnvironmentVariable"`
+	EmbeddingModel            string `json:"embeddingModel"`
+	ResponseModel             string `json:"responseModel"`
+}
+
+type IngestionConfig struct {
+	MaxFileBytes int64    `json:"maxFileBytes"`
+	ChunkChars   int      `json:"chunkChars"`
+	OverlapLines int      `json:"overlapLines"`
+	ExcludeDirs  []string `json:"excludeDirs"`
+}
+
+type RetrievalConfig struct {
+	LexicalWeight float64 `json:"lexicalWeight"`
+	VectorWeight  float64 `json:"vectorWeight"`
+	Candidates    int     `json:"candidates"`
+	Limit         int     `json:"limit"`
+}
+
+func Default(root string) Config {
+	return Config{
+		Project: ProjectConfig{Name: filepath.Base(root), Root: "."},
+		Storage: StorageConfig{Driver: "sqlite", Path: filepath.Join(directoryName, "opslens.db")},
+		OpenAI: OpenAIConfig{
+			URL:                       "https://api.openai.com/v1",
+			APIKeyEnvironmentVariable: "OPENAI_API_KEY",
+			EmbeddingModel:            "text-embedding-3-small",
+			ResponseModel:             "gpt-5.6-terra",
+		},
+		Ingestion: IngestionConfig{
+			MaxFileBytes: 512 * 1024,
+			ChunkChars:   3000,
+			OverlapLines: 6,
+			ExcludeDirs: []string{
+				".git", ".opslens", "node_modules", "vendor", "dist", "build", "target", "coverage", ".next",
+			},
+		},
+		Retrieval: RetrievalConfig{LexicalWeight: 0.4, VectorWeight: 0.6, Candidates: 40, Limit: 8},
+	}
+}
+
+func ConfigPath(root string) string {
+	return filepath.Join(root, directoryName, "config.json")
+}
+
+func Load(start string) (Config, string, error) {
+	root, err := FindRoot(start)
+	if err != nil {
+		return Config{}, "", err
+	}
+	data, err := os.ReadFile(ConfigPath(root))
+	if err != nil {
+		return Config{}, "", err
+	}
+	var cfg Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return Config{}, "", fmt.Errorf("decode config: %w", err)
+	}
+	openAIDefaults := Default(root).OpenAI
+	if cfg.OpenAI.URL == "" {
+		cfg.OpenAI.URL = openAIDefaults.URL
+	}
+	if cfg.OpenAI.APIKeyEnvironmentVariable == "" {
+		cfg.OpenAI.APIKeyEnvironmentVariable = openAIDefaults.APIKeyEnvironmentVariable
+	}
+	if cfg.OpenAI.EmbeddingModel == "" {
+		cfg.OpenAI.EmbeddingModel = openAIDefaults.EmbeddingModel
+	}
+	if cfg.OpenAI.ResponseModel == "" {
+		cfg.OpenAI.ResponseModel = openAIDefaults.ResponseModel
+	}
+	if cfg.Storage.Driver != "sqlite" {
+		return Config{}, "", fmt.Errorf("unsupported storage driver %q", cfg.Storage.Driver)
+	}
+	return cfg, root, nil
+}
+
+func FindRoot(start string) (string, error) {
+	abs, err := filepath.Abs(start)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(abs)
+	if err == nil && !info.IsDir() {
+		abs = filepath.Dir(abs)
+	}
+	for {
+		if _, err := os.Stat(ConfigPath(abs)); err == nil {
+			return abs, nil
+		}
+		parent := filepath.Dir(abs)
+		if parent == abs {
+			break
+		}
+		abs = parent
+	}
+	return "", errors.New("no .opslens/config.json found; run `opslens init`")
+}
+
+func WriteDefault(root string, force bool) (Config, error) {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return Config{}, err
+	}
+	dir := filepath.Join(abs, directoryName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return Config{}, err
+	}
+	path := ConfigPath(abs)
+	if !force {
+		if _, err := os.Stat(path); err == nil {
+			return Config{}, fmt.Errorf("%s already exists", path)
+		}
+	}
+	cfg := Default(abs)
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return Config{}, err
+	}
+	data = append(data, '\n')
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+func DatabasePath(root string, cfg Config) string {
+	if filepath.IsAbs(cfg.Storage.Path) {
+		return cfg.Storage.Path
+	}
+	return filepath.Join(root, cfg.Storage.Path)
+}

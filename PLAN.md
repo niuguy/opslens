@@ -38,9 +38,13 @@ Implemented and verified:
 - Sample checkout/payment project.
 - Unit, SQLite integration, fake-OpenAI, and sample smoke tests.
 - In-process CLI integration and built-binary end-to-end OpenAI workflow tests.
-- Strict, versioned `opslens.catalog.json` service and signal manifests.
+- Strict, versioned `opslens.catalog.json` service, signal, and PromQL/LogQL
+  query manifests.
 - Deterministic catalog identities and source-scoped atomic reconciliation.
 - Scoped `catalog build` and `catalog list` commands with JSON output and filters.
+- Checked-in Prometheus alerting/recording rule import with rule-level YAML source
+  ranges and source-scoped pruning.
+- Typed query-definition storage plus rebuildable, searchable query evidence.
 - Streaming, bounded JSONL log/metric/span replay into compact observation
   windows.
 - Catalog alignment that reports captured signals without static definitions.
@@ -62,6 +66,7 @@ opslens search <query>
 opslens ask <question>
 opslens stats
 opslens catalog build [manifest]
+opslens catalog import-prometheus <rules.yml> --service <key>
 opslens catalog list
 opslens telemetry replay <jsonl> --service <key> --start <time> --end <time>
 opslens telemetry show <observation-id>
@@ -87,9 +92,11 @@ At handoff, all commands passed. The smoke test performs:
 ```text
 build binary
   → initialize clean sample project
-  → reconcile the service/signal catalog
+  → reconcile the service/signal/query manifest
+  → import checked-in Prometheus alerting and recording rules
+  → verify query definitions are searchable
   → replay a bounded JSONL telemetry fixture
-  → ingest four supported files without embeddings
+  → ingest five supported files without embeddings
   → verify document/chunk counts
   → run FTS5 search
   → assert the payment-unreachable runbook is returned
@@ -283,6 +290,13 @@ type SignalDefinition struct {
     Source                                 SourceRef
 }
 
+type QueryDefinition struct {
+    ID, WorkspaceID, ProjectID, ServiceKey string
+    Name, Language, Provider, Purpose      string
+    Query, Description                     string
+    Source                                 SourceRef
+}
+
 type ObservationWindow struct {
     ID, WorkspaceID, ProjectID, IncidentID string
     ServiceKey, Provider, Summary           string
@@ -385,7 +399,7 @@ opslens telemetry query
 Acceptance criteria:
 
 ```text
-reprocessing one source prunes its removed service and signal definitions
+reprocessing one source prunes its removed service, signal, and query definitions
 catalog records retain valid source path and line ranges
 observation windows preserve provider, query, filters, and bounded timestamps
 representative logs and metric summaries round-trip through SQLite
@@ -423,11 +437,18 @@ Implementation started on 2026-07-26:
 - Added catalog-manifest citations, observation citations/query provenance,
   tenant isolation tests, projection pruning tests, and observation-grounded
   built-binary answer coverage.
+- Added backend-neutral PromQL/LogQL query definitions to manifests, SQLite
+  catalog reconciliation, scoped listing, and the searchable evidence projection.
+- Added strict checked-in Prometheus alerting/recording rule extraction. Each
+  rule produces a signal plus a PromQL query with its YAML line range; re-import
+  prunes removed typed and FTS records.
+- Added `catalog import-prometheus`, `catalog list --language`, query evidence
+  filters, a demo rule file, and integration/E2E reconciliation coverage.
 
-Next executable step: extract checked-in Prometheus alert/recording rules and
-explicit PromQL/LogQL query definitions into the existing catalog and evidence
-projection, preserving source references and avoiding provider-specific storage
-types.
+Next executable step: add bounded Prometheus and Loki HTTP adapters that execute
+selected query definitions for explicit service/time windows and normalize their
+responses into the existing `ObservationWindow`, without making adapters
+storage-aware.
 
 ## Controlled incident lab
 
@@ -477,7 +498,7 @@ projects                 workspace and repository configuration
 services                 canonical service identities and ownership
 signal_definitions       log, metric, span, and alert definitions
 documents / chunks       existing documentation and code evidence
-query_templates          checked-in PromQL, LogQL, trace, and dashboard queries
+query_definitions        checked-in PromQL, LogQL, trace, and dashboard queries
 incidents                incident lifecycle and conclusions
 observation_windows      bounded, compact evidence captured from live sources
 evaluations              retrieval and answer-quality results
@@ -548,15 +569,15 @@ When opening a new task:
 2. Read `README.md`, `PLAN.md`, and `docs/architecture.md`.
 3. Run the verification baseline.
 4. Check `git status` before editing; preserve unrelated user changes.
-5. Continue the service/telemetry catalog vertical slice selected above; keep v0.2
-   retrieval hardening as a parallel prerequisite before live production adapters.
+5. Continue with bounded Prometheus/Loki adapters; keep v0.2 retrieval hardening
+   as a parallel prerequisite before production use.
 6. Re-run the demo smoke test as soon as the first change is executable.
 7. Keep the final answer explicit about what was verified with the real OpenAI
    API versus fakes.
 
 Suggested continuation prompt:
 
-> Continue OpsLens from PLAN.md. Continue the service and telemetry context
-> vertical slice: add the next catalog input or JSONL observation fixture, keep
-> raw telemetry external, run integration/E2E tests early, and preserve identical
-> SQLite/MongoDB domain and store boundaries.
+> Continue OpsLens from PLAN.md. Add the first bounded live telemetry adapter
+> using cataloged query definitions, keep raw telemetry external, run
+> integration/E2E tests early, and preserve identical SQLite/MongoDB domain and
+> store boundaries.

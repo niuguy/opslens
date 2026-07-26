@@ -19,9 +19,10 @@ backend can be added in phase two without changing the CLI or ingestion model.
 ## Status
 
 This is an MVP. It supports a complete local document RAG path, but it does not
-yet capture live telemetry or run fault-injection scenarios. It now supports a
-checked-in service and telemetry-signal catalog, which is the static context that
-future bounded live queries will join during incident investigation.
+yet capture live telemetry or run fault-injection scenarios. It supports a
+checked-in service, telemetry-signal, and PromQL/LogQL query catalog, which is
+the static context that future bounded live queries will join during incident
+investigation.
 
 ## Build
 
@@ -67,7 +68,7 @@ Configuration is written to `.opslens/config.json`. The database defaults to
 The configuration stores only the API-key environment-variable name. OpsLens
 does not write the key to disk.
 
-## Service and signal catalog
+## Service, signal, and query catalog
 
 Add `opslens.catalog.json` to the project root:
 
@@ -93,6 +94,22 @@ Add `opslens.catalog.json` to the project root:
           "template": "payment connection refused: {error}",
           "severity": "ERROR"
         }
+      ],
+      "queries": [
+        {
+          "name": "payment failure rate",
+          "language": "promql",
+          "provider": "prometheus",
+          "purpose": "incident",
+          "query": "sum(rate(payment_request_failures_total[5m]))"
+        },
+        {
+          "name": "payment connection errors",
+          "language": "logql",
+          "provider": "loki",
+          "purpose": "incident",
+          "query": "{service_name=\"payment\"} |= \"connection refused\""
+        }
       ]
     }
   ]
@@ -105,13 +122,28 @@ Build and inspect the catalog without calling OpenAI:
 opslens catalog build
 opslens catalog list
 opslens catalog list --kind metric --json
+opslens catalog list --language promql --json
 opslens catalog list --service shop/payment
 ```
 
 The parser rejects unknown fields, unsupported versions, duplicate definitions,
-invalid signal kinds, and manifests outside the project root. Rebuilding
-atomically replaces records attributed to that manifest, including pruning
-removed signals.
+invalid signal kinds or query languages, and manifests outside the project root.
+Rebuilding replaces records attributed to that manifest, including pruning
+removed signals and queries.
+
+Checked-in Prometheus alerting and recording rules can be imported directly.
+Each rule becomes both a signal definition and a PromQL query definition with
+its YAML line range:
+
+```bash
+opslens catalog import-prometheus observability/payment.rules.yml \
+  --service shop/payment
+```
+
+Re-importing the same rule file reconciles only that source, so rules removed
+from the file also disappear from the typed catalog and lexical projection.
+LogQL queries are currently declared explicitly in `opslens.catalog.json`;
+connecting Loki to execute them is a later adapter step.
 
 Workspace and project scope are configured in `.opslens/config.json`; the
 checked-in manifest remains portable:
@@ -156,15 +188,20 @@ document or vector index.
 
 ## Searching operational evidence
 
-`catalog build` creates rebuildable search records for services and signal
-definitions. `telemetry replay` does the same for the compact observation, never
-for its raw JSONL events.
+Catalog commands create rebuildable search records for services, signal
+definitions, and query definitions. `telemetry replay` does the same for the
+compact observation, never for its raw JSONL events.
 
 ```bash
 opslens search --mode lexical \
   --evidence-kind signal \
   --service shop/payment \
   "payment_request_failures_total"
+
+opslens search --mode lexical \
+  --evidence-kind query \
+  --service shop/payment \
+  "payment failure rate"
 
 opslens search --mode lexical \
   --evidence-kind observation \
@@ -192,9 +229,10 @@ have an explicit lifecycle.
 ## Verify with the demo project
 
 The repository contains a small checkout/payment sample and a smoke test that
-builds a new binary, initializes a clean project, reconciles the service catalog,
-captures the bounded JSONL fixture, ingests supported project files, and verifies
-that FTS5 retrieves the correct runbook.
+builds a new binary, initializes a clean project, reconciles the manifest,
+imports a Prometheus rule file, searches its query evidence, captures the bounded
+JSONL fixture, ingests supported project files, and verifies that FTS5 retrieves
+the correct runbook.
 
 ```bash
 make verify-demo
@@ -214,7 +252,8 @@ opslens search <query>         Run lexical, vector, or hybrid retrieval
 opslens ask <question>         Generate a cited answer through the OpenAI API
 opslens stats                  Display index size and embedding coverage
 opslens catalog build          Reconcile the checked-in service manifest
-opslens catalog list           List cataloged services and signals
+opslens catalog import-prometheus  Import a checked-in Prometheus rule file
+opslens catalog list           List cataloged services, signals, and queries
 opslens telemetry replay       Capture a bounded JSONL observation
 opslens telemetry show         Show one stored observation
 ```
@@ -227,6 +266,7 @@ opslens search --mode lexical --json "exact error text"
 opslens search --mode vector --limit 10 "semantic description"
 opslens search --mode hybrid --full "checkout payment failure"
 opslens search --mode lexical --evidence-kind signal --service shop/payment "failures"
+opslens search --mode lexical --evidence-kind query --service shop/payment "failure rate"
 opslens search --mode lexical --evidence-kind observation --incident incident-123 "errors"
 ```
 
@@ -272,9 +312,9 @@ make verify-demo
 The integration suite runs the Cobra commands in-process against SQLite and a
 deterministic fake OpenAI HTTP server. The end-to-end suite builds the real
 binary and verifies `init`, `doctor`, incremental ingestion, hybrid search, and
-cited answers through the same fake API. It also verifies catalog build/list and
-bounded JSONL replay without making model requests. Neither suite makes billable
-OpenAI requests.
+cited answers through the same fake API. It also verifies catalog build/list,
+Prometheus rule import, query search, and bounded JSONL replay without making
+model requests. Neither suite makes billable OpenAI requests.
 
 See [docs/architecture.md](docs/architecture.md) for package boundaries and the
 MongoDB phase-two plan.

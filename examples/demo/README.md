@@ -11,12 +11,19 @@ the configured payment address and confirm that the payment process is healthy.
 
 Do not retry indefinitely. Checkout uses three attempts with exponential backoff.
 
-`opslens.catalog.json` declares the checkout and payment services plus their
-explicit log, metric, and span signals. Build and inspect it with:
+`opslens.catalog.json` declares the checkout and payment services, their explicit
+log, metric, and span signals, and reusable PromQL/LogQL investigation queries.
+`observability/payment.rules.yml` adds a checked-in alert and recording rule.
+Build and inspect both sources with:
 
 ```bash
 opslens catalog build
+opslens catalog import-prometheus observability/payment.rules.yml \
+  --service shop/checkout
 opslens catalog list
+opslens catalog list --language promql
+opslens search --mode lexical --evidence-kind query \
+  CheckoutPaymentFailuresHigh
 ```
 
 `incident.jsonl` is a deterministic bounded telemetry replay fixture. It contains

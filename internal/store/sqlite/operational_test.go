@@ -33,6 +33,20 @@ func TestReconcileCatalogSourcePrunesOnlyItsPriorRecords(t *testing.T) {
 		ContentHash: "signal-latency-v1",
 		UpdatedAt:   now,
 	})
+	initial.Queries = append(initial.Queries, domain.QueryDefinition{
+		ID:          "checkout/payment/payment-errors-logql",
+		WorkspaceID: "workspace-a",
+		ProjectID:   "checkout",
+		ServiceKey:  "shop/payment",
+		Name:        "payment connection errors",
+		Language:    domain.QueryLanguageLogQL,
+		Provider:    "loki",
+		Purpose:     "incident",
+		Query:       `{service_name="payment"} |= "connection refused"`,
+		Source:      domain.SourceRef{Path: "telemetry.go", StartLine: 30, EndLine: 34},
+		ContentHash: "query-logql-v1",
+		UpdatedAt:   now,
+	})
 	if err := s.ReconcileCatalogSource(ctx, initial); err != nil {
 		t.Fatal(err)
 	}
@@ -78,6 +92,20 @@ func TestReconcileCatalogSourcePrunesOnlyItsPriorRecords(t *testing.T) {
 	if len(metricSignals) != 1 || metricSignals[0].ID != replacement.Signals[0].ID {
 		t.Fatalf("unexpected filtered signals: %+v", metricSignals)
 	}
+	queries, err := s.QueryDefinitions(ctx, domain.QueryFilter{
+		WorkspaceID: "workspace-a",
+		ProjectID:   "checkout",
+		ServiceKey:  "shop/payment",
+		Language:    domain.QueryLanguagePromQL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queries) != 1 ||
+		queries[0].ID != replacement.Queries[0].ID ||
+		queries[0].Query != "sum(rate(payment_request_failures_total[5m]))" {
+		t.Fatalf("unexpected reconciled queries: %+v", queries)
+	}
 
 	otherSignals, err := s.SignalDefinitions(ctx, domain.CatalogFilter{
 		WorkspaceID: "workspace-b",
@@ -88,6 +116,16 @@ func TestReconcileCatalogSourcePrunesOnlyItsPriorRecords(t *testing.T) {
 	}
 	if len(otherSignals) != 1 {
 		t.Fatalf("reconciliation crossed workspace boundary: %+v", otherSignals)
+	}
+	otherQueries, err := s.QueryDefinitions(ctx, domain.QueryFilter{
+		WorkspaceID: "workspace-b",
+		ProjectID:   "checkout",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(otherQueries) != 1 {
+		t.Fatalf("query reconciliation crossed workspace boundary: %+v", otherQueries)
 	}
 }
 
@@ -116,6 +154,16 @@ func TestReconcileCatalogSourceIsAtomicOnInvalidReplacement(t *testing.T) {
 	}
 	if len(signals) != 1 || signals[0].ContentHash != snapshot.Signals[0].ContentHash {
 		t.Fatalf("invalid reconciliation changed prior records: %+v", signals)
+	}
+	queries, err := s.QueryDefinitions(ctx, domain.QueryFilter{
+		WorkspaceID: "workspace-a",
+		ProjectID:   "checkout",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queries) != 1 || queries[0].ContentHash != snapshot.Queries[0].ContentHash {
+		t.Fatalf("invalid reconciliation changed prior query records: %+v", queries)
 	}
 }
 
@@ -269,6 +317,21 @@ func catalogSnapshot(
 			Source:        domain.SourceRef{Path: sourcePath, StartLine: 10, EndLine: 14},
 			ContentHash:   "signal-errors-v1",
 			UpdatedAt:     now,
+		}},
+		Queries: []domain.QueryDefinition{{
+			ID:          projectID + "/payment/payment-errors-query",
+			WorkspaceID: workspaceID,
+			ProjectID:   projectID,
+			ServiceKey:  "shop/payment",
+			Name:        "payment failure rate",
+			Language:    domain.QueryLanguagePromQL,
+			Provider:    "prometheus",
+			Purpose:     "incident",
+			Query:       "sum(rate(payment_request_failures_total[5m]))",
+			Description: "Recent payment failure rate.",
+			Source:      domain.SourceRef{Path: sourcePath, StartLine: 16, EndLine: 18},
+			ContentHash: "query-errors-v1",
+			UpdatedAt:   now,
 		}},
 	}
 }

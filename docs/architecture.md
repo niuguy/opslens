@@ -47,18 +47,25 @@ conservative source extraction:
 ```text
 Git/source/configuration
         ↓
-Service + signal definitions with source references
+Service + signal + query definitions with source references
         ↓
 Source-scoped catalog reconciliation
         ↓
 SQLite locally / MongoDB when shared
 ```
 
-The first implemented input is a strict, versioned `opslens.catalog.json`
-manifest. Workspace and project scope come from local configuration so the
-checked-in manifest is portable. `catalog build` converts it into deterministic
-backend-neutral identities and atomically reconciles all records attributed to
-that source. `catalog list` always queries within the configured scope.
+The implemented inputs are a strict, versioned `opslens.catalog.json` manifest
+and checked-in Prometheus alerting/recording rule files. Workspace and project
+scope come from local configuration so checked-in sources remain portable.
+`catalog build` converts the manifest into deterministic backend-neutral
+identities. `catalog import-prometheus` extracts one signal and one PromQL query
+definition per rule while preserving its YAML line range. Reprocessing either
+source reconciles only records attributed to that source. `catalog list` always
+queries within the configured scope.
+
+PromQL and LogQL expressions are stored in backend-neutral `QueryDefinition`
+records. This makes the query provenance searchable now without coupling catalog
+storage to the later Prometheus and Loki HTTP adapters.
 
 Live providers remain separate:
 
@@ -104,17 +111,17 @@ write also replaces a rebuildable lexical projection:
 
 ```text
 services + signal_definitions ─┐
-                               ├─→ search_evidence + FTS5
-observation_windows ───────────┘          │
-                                         ↓
+query_definitions ──────────────┼─→ search_evidence + FTS5
+observation_windows ────────────┘          │
+                                           ↓
                        workspace/project/service/incident/kind filters
-                                         ↓
+                                           ↓
                        document + operational retrieval fusion
 ```
 
-Projection ownership is explicit: one catalog source owns its service/signal
-search records, and one observation owns its compact evidence record. Replacing
-an owner atomically removes its prior FTS entries, so catalog pruning also removes
+Projection ownership is explicit: one catalog source owns its service, signal,
+and query search records, and one observation owns its compact evidence record.
+Replacing an owner removes its prior FTS entries, so catalog pruning also removes
 stale search results. The projection carries the same tenant, service, incident,
 kind, source path/URL, and content hash fields intended for MongoDB
 `search_documents`.
@@ -136,6 +143,7 @@ DeleteDocument
 ReconcileCatalogSource
 Services
 SignalDefinitions
+QueryDefinitions
 PutObservationWindow
 ObservationWindow
 LexicalSearch
@@ -143,11 +151,11 @@ VectorSearch
 Stats
 ```
 
-Use typed collections for projects, services, signal definitions, documents,
-chunks, incidents, observation windows, evaluations, and conversations. Maintain
-a rebuildable `search_documents` projection for unified lexical and semantic
-retrieval. Every shared record and search query is scoped by workspace and
-project; tenant filters are applied before ranking.
+Use typed collections for projects, services, signal definitions, query
+definitions, documents, chunks, incidents, observation windows, evaluations, and
+conversations. Maintain a rebuildable `search_documents` projection for unified
+lexical and semantic retrieval. Every shared record and search query is scoped
+by workspace and project; tenant filters are applied before ranking.
 
 The first MongoDB adapter should use normal collections for durable operational
 records, MongoDB Search for lexical retrieval, and MongoDB Vector Search for
@@ -176,11 +184,11 @@ multi-user deployments, higher write concurrency, and larger vector corpora.
 
 ## Next vertical slice
 
-1. Extract checked-in Prometheus rules and explicit PromQL/LogQL query
-   definitions.
-2. Add projection embedding metadata and controlled re-embedding.
-3. Query Prometheus and Loki for bounded windows through the same
-   `TelemetrySource` contract.
+1. Add bounded Prometheus range-query and Loki range-query adapters that consume
+   the checked-in query definitions and produce `ObservationWindow` values.
+2. Keep provider HTTP, authentication, limits, and response decoding outside the
+   store; persist only compact observations and source links.
+3. Add projection embedding metadata and controlled re-embedding.
 4. Add incident lifecycle commands around captured observations.
 5. Add a scenario runner with reversible command/HTTP fault controls.
 6. Evaluate retrieval against hidden scenario ground truth.

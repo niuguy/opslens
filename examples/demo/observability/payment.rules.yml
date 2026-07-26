@@ -1,0 +1,19 @@
+groups:
+  - name: payment
+    interval: 30s
+    labels:
+      team: checkout
+    rules:
+      - alert: CheckoutPaymentFailuresHigh
+        expr: sum(rate(checkout_payment_failures_total[5m])) > 1
+        for: 5m
+        keep_firing_for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Checkout payment failures are elevated
+          description: Checkout is repeatedly failing to complete payment requests.
+      - record: service:checkout_payment_failure_rate5m
+        expr: sum(rate(checkout_payment_failures_total[5m]))
+        labels:
+          service: checkout

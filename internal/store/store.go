@@ -24,6 +24,7 @@ type CatalogStore interface {
 	ReconcileCatalogSource(context.Context, domain.CatalogSnapshot) error
 	Services(context.Context, domain.CatalogFilter) ([]domain.Service, error)
 	SignalDefinitions(context.Context, domain.CatalogFilter) ([]domain.SignalDefinition, error)
+	QueryDefinitions(context.Context, domain.QueryFilter) ([]domain.QueryDefinition, error)
 }
 
 // ObservationStore persists compact, bounded telemetry evidence. Telemetry

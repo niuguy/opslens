@@ -40,11 +40,25 @@ func TestCatalogProjectionPreservesScopeFiltersAndSource(t *testing.T) {
 			Source:        domain.SourceRef{Path: "opslens.catalog.json", StartLine: 1, EndLine: 20},
 			UpdatedAt:     now,
 		}},
+		Queries: []domain.QueryDefinition{{
+			ID:          "query-1",
+			WorkspaceID: "workspace-a",
+			ProjectID:   "checkout",
+			ServiceKey:  "shop/payment",
+			Name:        "payment failure rate",
+			Language:    domain.QueryLanguagePromQL,
+			Provider:    "prometheus",
+			Purpose:     "incident",
+			Query:       "sum(rate(payment_request_failures_total[5m]))",
+			Description: "Recent payment request failure rate.",
+			Source:      domain.SourceRef{Path: "opslens.catalog.json", StartLine: 8, EndLine: 10},
+			UpdatedAt:   now,
+		}},
 	})
 
 	if projection.OwnerKind != OwnerKindCatalogSource ||
 		projection.OwnerID != "opslens.catalog.json" ||
-		len(projection.Documents) != 2 {
+		len(projection.Documents) != 3 {
 		t.Fatalf("unexpected catalog projection: %+v", projection)
 	}
 	signal := projection.Documents[1]
@@ -56,6 +70,16 @@ func TestCatalogProjectionPreservesScopeFiltersAndSource(t *testing.T) {
 		!strings.Contains(signal.Content, "Attributes: method, status") ||
 		signal.ContentHash == "" {
 		t.Fatalf("unexpected signal evidence: %+v", signal)
+	}
+	query := projection.Documents[2]
+	if query.Kind != domain.EvidenceKindQuery ||
+		query.ServiceKey != "shop/payment" ||
+		query.Path != "opslens.catalog.json" ||
+		query.StartLine != 8 ||
+		!strings.Contains(query.Content, "Language: promql") ||
+		!strings.Contains(query.Content, "payment_request_failures_total") ||
+		query.ContentHash == "" {
+		t.Fatalf("unexpected query evidence: %+v", query)
 	}
 }
 

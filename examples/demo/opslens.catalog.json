@@ -28,6 +28,24 @@
             "error.type"
           ]
         }
+      ],
+      "queries": [
+        {
+          "name": "checkout payment failure rate",
+          "language": "promql",
+          "provider": "prometheus",
+          "purpose": "incident",
+          "query": "sum(rate(checkout_payment_failures_total[5m]))",
+          "description": "Measure the recent checkout payment failure rate."
+        },
+        {
+          "name": "checkout payment errors",
+          "language": "logql",
+          "provider": "loki",
+          "purpose": "incident",
+          "query": "{service_name=\"checkout\"} |= \"payment request failed\"",
+          "description": "Find checkout log lines reporting failed payment requests."
+        }
       ]
     },
     {

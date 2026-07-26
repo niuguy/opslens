@@ -8,12 +8,13 @@ const (
 	EvidenceKindDocument    EvidenceKind = "document"
 	EvidenceKindService     EvidenceKind = "service"
 	EvidenceKindSignal      EvidenceKind = "signal"
+	EvidenceKindQuery       EvidenceKind = "query"
 	EvidenceKindObservation EvidenceKind = "observation"
 )
 
 func (k EvidenceKind) Valid() bool {
 	switch k {
-	case EvidenceKindService, EvidenceKindSignal, EvidenceKindObservation:
+	case EvidenceKindService, EvidenceKindSignal, EvidenceKindQuery, EvidenceKindObservation:
 		return true
 	default:
 		return false

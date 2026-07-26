@@ -111,6 +111,15 @@ func TestCLIIntegrationCatalogWorkflow(t *testing.T) {
         "template": "payment connection refused: {error}",
         "severity": "ERROR"
       }
+    ],
+    "queries": [
+      {
+        "name": "payment connection errors",
+        "language": "logql",
+        "provider": "loki",
+        "purpose": "incident",
+        "query": "{service_name=\"payment\"} |= \"connection refused\""
+      }
     ]
   }]
 }`)
@@ -121,7 +130,7 @@ func TestCLIIntegrationCatalogWorkflow(t *testing.T) {
 	if err := json.Unmarshal([]byte(buildOutput), &report); err != nil {
 		t.Fatalf("decode catalog build output: %v\n%s", err, buildOutput)
 	}
-	if report.Services != 1 || report.Signals != 2 ||
+	if report.Services != 1 || report.Signals != 2 || report.Queries != 1 ||
 		report.SourcePath != "opslens.catalog.json" ||
 		report.WorkspaceID != "local" {
 		t.Fatalf("unexpected catalog build report: %+v", report)
@@ -134,8 +143,10 @@ func TestCLIIntegrationCatalogWorkflow(t *testing.T) {
 	}
 	if len(catalog.Services) != 1 ||
 		len(catalog.Signals) != 1 ||
+		len(catalog.Queries) != 1 ||
 		catalog.Services[0].Key != "shop/payment" ||
 		catalog.Signals[0].Name != "payment_request_failures_total" ||
+		catalog.Queries[0].Language != domain.QueryLanguageLogQL ||
 		catalog.Signals[0].Source.StartLine != 1 {
 		t.Fatalf("unexpected catalog list: %+v", catalog)
 	}
@@ -158,6 +169,24 @@ func TestCLIIntegrationCatalogWorkflow(t *testing.T) {
 		projected[0].Path != "opslens.catalog.json" {
 		t.Fatalf("unexpected projected signal search: %+v", projected)
 	}
+	queryOutput := runCLICommand(
+		t,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "query",
+		"--service", "shop/payment",
+		"--json",
+		"connection refused",
+	)
+	var queryResults []domain.SearchResult
+	if err := json.Unmarshal([]byte(queryOutput), &queryResults); err != nil {
+		t.Fatalf("decode projected query search: %v\n%s", err, queryOutput)
+	}
+	if len(queryResults) != 1 ||
+		queryResults[0].EvidenceKind != domain.EvidenceKindQuery ||
+		queryResults[0].Path != "opslens.catalog.json" {
+		t.Fatalf("unexpected projected query search: %+v", queryResults)
+	}
 
 	writeCatalogManifest(t, project, `{
   "version": 1,
@@ -173,7 +202,7 @@ func TestCLIIntegrationCatalogWorkflow(t *testing.T) {
   }]
 }`)
 	rebuildOutput := runCLICommand(t, "catalog", "build")
-	if !strings.Contains(rebuildOutput, "1 service and 1 signal") {
+	if !strings.Contains(rebuildOutput, "1 service, 1 signal, and 0 queries") {
 		t.Fatalf("unexpected catalog rebuild output:\n%s", rebuildOutput)
 	}
 	listOutput = runCLICommand(t, "catalog", "list", "--json")
@@ -182,6 +211,7 @@ func TestCLIIntegrationCatalogWorkflow(t *testing.T) {
 	}
 	if len(catalog.Services) != 1 ||
 		len(catalog.Signals) != 1 ||
+		len(catalog.Queries) != 0 ||
 		catalog.Signals[0].Name != "payment_connection_refused" {
 		t.Fatalf("catalog reconciliation retained stale records: %+v", catalog)
 	}
@@ -198,6 +228,115 @@ func TestCLIIntegrationCatalogWorkflow(t *testing.T) {
 	}
 	if len(projected) != 0 {
 		t.Fatalf("removed signal remained searchable: %+v", projected)
+	}
+	queryOutput = runCLICommand(
+		t,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "query",
+		"--json",
+		"connection refused",
+	)
+	if err := json.Unmarshal([]byte(queryOutput), &queryResults); err != nil {
+		t.Fatalf("decode pruned query search: %v\n%s", err, queryOutput)
+	}
+	if len(queryResults) != 0 {
+		t.Fatalf("removed query remained searchable: %+v", queryResults)
+	}
+}
+
+func TestCLIIntegrationPrometheusRuleImportWorkflow(t *testing.T) {
+	project := t.TempDir()
+	runCLICommand(t, "init", project)
+	rulesPath := filepath.Join(project, "observability", "payment.rules.yml")
+	if err := os.MkdirAll(filepath.Dir(rulesPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writePrometheusRules(t, rulesPath, true)
+	chdirForTest(t, project)
+
+	importOutput := runCLICommand(
+		t,
+		"catalog", "import-prometheus", "observability/payment.rules.yml",
+		"--service", "shop/payment",
+		"--json",
+	)
+	var report catalogBuildReport
+	if err := json.Unmarshal([]byte(importOutput), &report); err != nil {
+		t.Fatalf("decode Prometheus import output: %v\n%s", err, importOutput)
+	}
+	if report.Services != 0 ||
+		report.Signals != 2 ||
+		report.Queries != 2 ||
+		report.SourcePath != "observability/payment.rules.yml" {
+		t.Fatalf("unexpected Prometheus import report: %+v", report)
+	}
+
+	listOutput := runCLICommand(
+		t,
+		"catalog", "list",
+		"--service", "shop/payment",
+		"--language", "promql",
+		"--json",
+	)
+	var catalog catalogListOutput
+	if err := json.Unmarshal([]byte(listOutput), &catalog); err != nil {
+		t.Fatalf("decode imported catalog: %v\n%s", err, listOutput)
+	}
+	if len(catalog.Signals) != 2 ||
+		len(catalog.Queries) != 2 ||
+		catalog.Queries[0].Source.Path != "observability/payment.rules.yml" ||
+		catalog.Queries[0].Source.StartLine <= 1 {
+		t.Fatalf("unexpected imported rules: %+v", catalog)
+	}
+
+	searchOutput := runCLICommand(
+		t,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "query",
+		"--service", "shop/payment",
+		"--json",
+		"CheckoutPaymentFailuresHigh",
+	)
+	var results []domain.SearchResult
+	if err := json.Unmarshal([]byte(searchOutput), &results); err != nil {
+		t.Fatalf("decode Prometheus query search: %v\n%s", err, searchOutput)
+	}
+	if len(results) != 1 ||
+		results[0].EvidenceKind != domain.EvidenceKindQuery ||
+		results[0].StartLine <= 1 {
+		t.Fatalf("unexpected Prometheus query search: %+v", results)
+	}
+
+	writePrometheusRules(t, rulesPath, false)
+	runCLICommand(
+		t,
+		"catalog", "import-prometheus", "observability/payment.rules.yml",
+		"--service", "shop/payment",
+	)
+	listOutput = runCLICommand(t, "catalog", "list", "--language", "promql", "--json")
+	if err := json.Unmarshal([]byte(listOutput), &catalog); err != nil {
+		t.Fatalf("decode reconciled rules: %v\n%s", err, listOutput)
+	}
+	if len(catalog.Signals) != 1 ||
+		len(catalog.Queries) != 1 ||
+		catalog.Queries[0].Name != "CheckoutPaymentFailuresHigh" {
+		t.Fatalf("rule reconciliation retained stale records: %+v", catalog)
+	}
+	searchOutput = runCLICommand(
+		t,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "query",
+		"--json",
+		"checkout_payment_failure_rate5m",
+	)
+	if err := json.Unmarshal([]byte(searchOutput), &results); err != nil {
+		t.Fatalf("decode pruned rule search: %v\n%s", err, searchOutput)
+	}
+	if len(results) != 0 {
+		t.Fatalf("removed recording rule remained searchable: %+v", results)
 	}
 }
 
@@ -351,6 +490,33 @@ func writeTelemetryJSONL(t *testing.T, project, content string) {
 		[]byte(content),
 		0o600,
 	); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writePrometheusRules(t *testing.T, path string, includeRecordingRule bool) {
+	t.Helper()
+	content := `groups:
+  - name: payment
+    labels:
+      team: checkout
+    rules:
+      - alert: CheckoutPaymentFailuresHigh
+        expr: sum(rate(checkout_payment_failures_total[5m])) > 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: Checkout payment failures are elevated
+`
+	if includeRecordingRule {
+		content += `      - record: service:checkout_payment_failure_rate5m
+        expr: sum(rate(checkout_payment_failures_total[5m]))
+        labels:
+          service: checkout
+`
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

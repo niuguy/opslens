@@ -87,7 +87,7 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 
 	writeE2ECatalogManifest(t, project)
 	catalogBuild := runBinary(t, binary, project, environment, "catalog", "build")
-	if !strings.Contains(catalogBuild, "1 service and 2 signals") {
+	if !strings.Contains(catalogBuild, "1 service, 2 signals, and 1 query") {
 		t.Fatalf("unexpected catalog build output:\n%s", catalogBuild)
 	}
 	catalogJSON := runBinary(t, binary, project, environment,
@@ -97,6 +97,7 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		ProjectID   string                    `json:"projectId"`
 		Services    []domain.Service          `json:"services"`
 		Signals     []domain.SignalDefinition `json:"signals"`
+		Queries     []domain.QueryDefinition  `json:"queries"`
 	}
 	if err := json.Unmarshal([]byte(catalogJSON), &catalog); err != nil {
 		t.Fatalf("decode catalog JSON: %v\n%s", err, catalogJSON)
@@ -105,8 +106,72 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		catalog.ProjectID == "" ||
 		len(catalog.Services) != 1 ||
 		len(catalog.Signals) != 2 ||
+		len(catalog.Queries) != 1 ||
+		catalog.Queries[0].Language != domain.QueryLanguageLogQL ||
 		catalog.Signals[0].Source.Path != "opslens.catalog.json" {
 		t.Fatalf("unexpected catalog output: %+v", catalog)
+	}
+	querySearchJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "query",
+		"--service", "shop/payment",
+		"--json",
+		"connection refused",
+	)
+	var queryResults []domain.SearchResult
+	if err := json.Unmarshal([]byte(querySearchJSON), &queryResults); err != nil {
+		t.Fatalf("decode manifest query search: %v\n%s", err, querySearchJSON)
+	}
+	if len(queryResults) != 1 ||
+		queryResults[0].EvidenceKind != domain.EvidenceKindQuery ||
+		queryResults[0].Path != "opslens.catalog.json" {
+		t.Fatalf("unexpected manifest query search: %+v", queryResults)
+	}
+
+	writeE2EPrometheusRules(t, project)
+	importJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"catalog", "import-prometheus", "observability/payment.rules.yml",
+		"--service", "shop/payment",
+		"--json",
+	)
+	var importReport struct {
+		Signals int `json:"signals"`
+		Queries int `json:"queries"`
+	}
+	if err := json.Unmarshal([]byte(importJSON), &importReport); err != nil {
+		t.Fatalf("decode Prometheus import JSON: %v\n%s", err, importJSON)
+	}
+	if importReport.Signals != 2 || importReport.Queries != 2 {
+		t.Fatalf("unexpected Prometheus import: %+v", importReport)
+	}
+	ruleSearchJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "query",
+		"--service", "shop/payment",
+		"--json",
+		"CheckoutPaymentFailuresHigh",
+	)
+	if err := json.Unmarshal([]byte(ruleSearchJSON), &queryResults); err != nil {
+		t.Fatalf("decode Prometheus query search: %v\n%s", err, ruleSearchJSON)
+	}
+	if len(queryResults) != 1 ||
+		queryResults[0].Path != "observability/payment.rules.yml" ||
+		queryResults[0].StartLine <= 1 {
+		t.Fatalf("unexpected Prometheus query search: %+v", queryResults)
 	}
 	if afterCatalog := fakeOpenAI.Counts(); afterCatalog != counts {
 		t.Fatalf("catalog commands unexpectedly called OpenAI: before=%+v after=%+v", counts, afterCatalog)
@@ -287,11 +352,46 @@ func writeE2ECatalogManifest(t *testing.T, project string) {
         "template": "payment connection refused: {error}",
         "severity": "ERROR"
       }
+    ],
+    "queries": [
+      {
+        "name": "payment connection errors",
+        "language": "logql",
+        "provider": "loki",
+        "purpose": "incident",
+        "query": "{service_name=\"payment\"} |= \"connection refused\""
+      }
     ]
   }]
 }
 `
 	if err := os.WriteFile(filepath.Join(project, "opslens.catalog.json"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeE2EPrometheusRules(t *testing.T, project string) {
+	t.Helper()
+	directory := filepath.Join(project, "observability")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := `groups:
+  - name: payment
+    rules:
+      - alert: CheckoutPaymentFailuresHigh
+        expr: sum(rate(payment_request_failures_total[5m])) > 1
+        for: 5m
+        labels:
+          severity: critical
+      - record: service:payment_failure_rate5m
+        expr: sum(rate(payment_request_failures_total[5m]))
+`
+	if err := os.WriteFile(
+		filepath.Join(directory, "payment.rules.yml"),
+		[]byte(content),
+		0o600,
+	); err != nil {
 		t.Fatal(err)
 	}
 }

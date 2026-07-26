@@ -32,6 +32,16 @@ type ManifestService struct {
 	Name        string           `json:"name"`
 	DisplayName string           `json:"displayName,omitempty"`
 	Signals     []ManifestSignal `json:"signals,omitempty"`
+	Queries     []ManifestQuery  `json:"queries,omitempty"`
+}
+
+type ManifestQuery struct {
+	Name        string               `json:"name"`
+	Language    domain.QueryLanguage `json:"language"`
+	Provider    string               `json:"provider,omitempty"`
+	Purpose     string               `json:"purpose,omitempty"`
+	Query       string               `json:"query"`
+	Description string               `json:"description,omitempty"`
 }
 
 type ManifestSignal struct {
@@ -158,6 +168,30 @@ func LoadManifest(options LoadOptions) (domain.CatalogSnapshot, error) {
 				UpdatedAt:     info.ModTime().UTC(),
 			})
 		}
+		for _, manifestQuery := range manifestService.Queries {
+			snapshot.Queries = append(snapshot.Queries, domain.QueryDefinition{
+				ID: stableID(
+					"query",
+					options.WorkspaceID,
+					options.ProjectID,
+					serviceKey,
+					string(manifestQuery.Language),
+					manifestQuery.Name,
+				),
+				WorkspaceID: options.WorkspaceID,
+				ProjectID:   options.ProjectID,
+				ServiceKey:  serviceKey,
+				Name:        manifestQuery.Name,
+				Language:    manifestQuery.Language,
+				Provider:    manifestQuery.Provider,
+				Purpose:     manifestQuery.Purpose,
+				Query:       manifestQuery.Query,
+				Description: manifestQuery.Description,
+				Source:      source,
+				ContentHash: hashValue(manifestQuery),
+				UpdatedAt:   info.ModTime().UTC(),
+			})
+		}
 	}
 	return snapshot, nil
 }
@@ -261,6 +295,25 @@ func validateManifest(manifest Manifest) error {
 				}
 				attributes[attribute] = struct{}{}
 			}
+		}
+		queryKeys := make(map[string]struct{}, len(service.Queries))
+		for queryIndex, query := range service.Queries {
+			if strings.TrimSpace(query.Name) == "" || strings.TrimSpace(query.Query) == "" {
+				return fmt.Errorf("service %q queries[%d] requires name and query", serviceKey, queryIndex)
+			}
+			if !query.Language.Valid() {
+				return fmt.Errorf(
+					"service %q queries[%d] has invalid language %q",
+					serviceKey,
+					queryIndex,
+					query.Language,
+				)
+			}
+			queryKey := string(query.Language) + "/" + query.Name
+			if _, exists := queryKeys[queryKey]; exists {
+				return fmt.Errorf("service %q has duplicate query %q", serviceKey, queryKey)
+			}
+			queryKeys[queryKey] = struct{}{}
 		}
 	}
 	return nil

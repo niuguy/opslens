@@ -22,7 +22,11 @@ func Catalog(snapshot domain.CatalogSnapshot) domain.EvidenceProjection {
 		ProjectID:   snapshot.ProjectID,
 		OwnerKind:   OwnerKindCatalogSource,
 		OwnerID:     snapshot.SourcePath,
-		Documents:   make([]domain.SearchEvidence, 0, len(snapshot.Services)+len(snapshot.Signals)),
+		Documents: make(
+			[]domain.SearchEvidence,
+			0,
+			len(snapshot.Services)+len(snapshot.Signals)+len(snapshot.Queries),
+		),
 	}
 	for _, service := range snapshot.Services {
 		title := "Service " + service.Key
@@ -93,6 +97,39 @@ func Catalog(snapshot domain.CatalogSnapshot) domain.EvidenceProjection {
 			EndLine:     signal.Source.EndLine,
 			ContentHash: hash(title + "\x00" + content.String()),
 			UpdatedAt:   signal.UpdatedAt,
+		})
+	}
+	for _, query := range snapshot.Queries {
+		title := fmt.Sprintf("%s query %s", query.Language, query.Name)
+		var content strings.Builder
+		fmt.Fprintf(&content, "Query: %s\n", query.Name)
+		fmt.Fprintf(&content, "Language: %s\n", query.Language)
+		fmt.Fprintf(&content, "Service: %s\n", query.ServiceKey)
+		if query.Provider != "" {
+			fmt.Fprintf(&content, "Provider: %s\n", query.Provider)
+		}
+		if query.Purpose != "" {
+			fmt.Fprintf(&content, "Purpose: %s\n", query.Purpose)
+		}
+		if query.Description != "" {
+			fmt.Fprintf(&content, "Description: %s\n", query.Description)
+		}
+		fmt.Fprintf(&content, "Expression: %s\n", query.Query)
+		projection.Documents = append(projection.Documents, domain.SearchEvidence{
+			ID:          "evidence:" + query.ID,
+			WorkspaceID: query.WorkspaceID,
+			ProjectID:   query.ProjectID,
+			OwnerKind:   OwnerKindCatalogSource,
+			OwnerID:     snapshot.SourcePath,
+			Kind:        domain.EvidenceKindQuery,
+			ServiceKey:  query.ServiceKey,
+			Title:       title,
+			Content:     content.String(),
+			Path:        query.Source.Path,
+			StartLine:   query.Source.StartLine,
+			EndLine:     query.Source.EndLine,
+			ContentHash: hash(title + "\x00" + content.String()),
+			UpdatedAt:   query.UpdatedAt,
 		})
 	}
 	return projection

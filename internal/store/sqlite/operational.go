@@ -27,6 +27,11 @@ func (s *Store) ReconcileCatalogSource(ctx context.Context, snapshot domain.Cata
 
 	scopeArgs := []any{snapshot.WorkspaceID, snapshot.ProjectID, snapshot.SourcePath}
 	if _, err := tx.ExecContext(ctx, `
+DELETE FROM query_definitions
+WHERE workspace_id = ? AND project_id = ? AND source_path = ?`, scopeArgs...); err != nil {
+		return fmt.Errorf("delete prior query definitions: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
 DELETE FROM signal_definitions
 WHERE workspace_id = ? AND project_id = ? AND source_path = ?`, scopeArgs...); err != nil {
 		return fmt.Errorf("delete prior signal definitions: %w", err)
@@ -81,11 +86,70 @@ INSERT INTO signal_definitions(
 			return fmt.Errorf("insert signal definition %q: %w", signal.ID, err)
 		}
 	}
+	for _, query := range snapshot.Queries {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO query_definitions(
+  workspace_id, project_id, id, service_key, name, language, provider, purpose,
+  query, description, source_path, start_line, end_line, content_hash, updated_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			query.WorkspaceID, query.ProjectID, query.ID, query.ServiceKey,
+			query.Name, string(query.Language), query.Provider, query.Purpose,
+			query.Query, query.Description, query.Source.Path,
+			query.Source.StartLine, query.Source.EndLine, query.ContentHash,
+			formatTime(query.UpdatedAt)); err != nil {
+			return fmt.Errorf("insert query definition %q: %w", query.ID, err)
+		}
+	}
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit catalog reconciliation: %w", err)
 	}
 	return nil
+}
+
+func (s *Store) QueryDefinitions(ctx context.Context, filter domain.QueryFilter) ([]domain.QueryDefinition, error) {
+	if strings.TrimSpace(filter.WorkspaceID) == "" || strings.TrimSpace(filter.ProjectID) == "" {
+		return nil, errors.New("query workspace and project are required")
+	}
+	if filter.Language != "" && !filter.Language.Valid() {
+		return nil, fmt.Errorf("invalid query language %q", filter.Language)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, workspace_id, project_id, service_key, name, language, provider,
+       purpose, query, description, source_path, start_line, end_line,
+       content_hash, updated_at
+FROM query_definitions
+WHERE workspace_id = ? AND project_id = ?
+  AND (? = '' OR service_key = ?)
+  AND (? = '' OR language = ?)
+ORDER BY service_key, language, name, source_path, start_line, id`,
+		filter.WorkspaceID, filter.ProjectID,
+		filter.ServiceKey, filter.ServiceKey,
+		string(filter.Language), string(filter.Language))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var queries []domain.QueryDefinition
+	for rows.Next() {
+		var query domain.QueryDefinition
+		var language, updatedAt string
+		if err := rows.Scan(
+			&query.ID, &query.WorkspaceID, &query.ProjectID, &query.ServiceKey,
+			&query.Name, &language, &query.Provider, &query.Purpose, &query.Query,
+			&query.Description, &query.Source.Path, &query.Source.StartLine,
+			&query.Source.EndLine, &query.ContentHash, &updatedAt,
+		); err != nil {
+			return nil, err
+		}
+		query.Language = domain.QueryLanguage(language)
+		query.UpdatedAt, err = parseTime(updatedAt)
+		if err != nil {
+			return nil, fmt.Errorf("decode query %q updated time: %w", query.ID, err)
+		}
+		queries = append(queries, query)
+	}
+	return queries, rows.Err()
 }
 
 func (s *Store) Services(ctx context.Context, filter domain.CatalogFilter) ([]domain.Service, error) {
@@ -345,6 +409,23 @@ func validateCatalogSnapshot(snapshot domain.CatalogSnapshot) error {
 		}
 		if signal.UpdatedAt.IsZero() {
 			return fmt.Errorf("signal %q update time is required", signal.ID)
+		}
+	}
+	for _, query := range snapshot.Queries {
+		if query.ID == "" || query.Name == "" || strings.TrimSpace(query.Query) == "" {
+			return errors.New("query definition ID, name, and query are required")
+		}
+		if !query.Language.Valid() {
+			return fmt.Errorf("query %q has invalid language %q", query.ID, query.Language)
+		}
+		if query.WorkspaceID != snapshot.WorkspaceID || query.ProjectID != snapshot.ProjectID {
+			return fmt.Errorf("query %q is outside the catalog scope", query.ID)
+		}
+		if err := validateSourceRef(query.Source, snapshot.SourcePath); err != nil {
+			return fmt.Errorf("query %q: %w", query.ID, err)
+		}
+		if query.UpdatedAt.IsZero() {
+			return fmt.Errorf("query %q update time is required", query.ID)
 		}
 	}
 	return nil

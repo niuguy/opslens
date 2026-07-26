@@ -12,8 +12,18 @@ go build -o "$tmp_dir/opslens" "$repo_dir/cmd/opslens"
 "$tmp_dir/opslens" init "$tmp_dir/project"
 cd "$tmp_dir/project"
 "$tmp_dir/opslens" catalog build
+"$tmp_dir/opslens" catalog import-prometheus observability/payment.rules.yml \
+  --service shop/checkout
 "$tmp_dir/opslens" catalog list --json > "$tmp_dir/catalog.json"
 grep -q 'checkout_payment_failures_total' "$tmp_dir/catalog.json"
+grep -q 'CheckoutPaymentFailuresHigh' "$tmp_dir/catalog.json"
+"$tmp_dir/opslens" search \
+  --mode lexical \
+  --evidence-kind query \
+  --service shop/checkout \
+  --json \
+  CheckoutPaymentFailuresHigh > "$tmp_dir/query-search.json"
+grep -q '"evidenceKind": "query"' "$tmp_dir/query-search.json"
 "$tmp_dir/opslens" telemetry replay incident.jsonl \
   --service shop/checkout \
   --start 2026-07-26T09:00:00Z \

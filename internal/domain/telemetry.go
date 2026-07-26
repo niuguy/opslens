@@ -59,6 +59,33 @@ type SignalDefinition struct {
 	UpdatedAt     time.Time  `json:"updatedAt"`
 }
 
+type QueryLanguage string
+
+const (
+	QueryLanguagePromQL QueryLanguage = "promql"
+	QueryLanguageLogQL  QueryLanguage = "logql"
+)
+
+func (language QueryLanguage) Valid() bool {
+	return language == QueryLanguagePromQL || language == QueryLanguageLogQL
+}
+
+type QueryDefinition struct {
+	ID          string        `json:"id"`
+	WorkspaceID string        `json:"workspaceId"`
+	ProjectID   string        `json:"projectId"`
+	ServiceKey  string        `json:"serviceKey,omitempty"`
+	Name        string        `json:"name"`
+	Language    QueryLanguage `json:"language"`
+	Provider    string        `json:"provider,omitempty"`
+	Purpose     string        `json:"purpose,omitempty"`
+	Query       string        `json:"query"`
+	Description string        `json:"description,omitempty"`
+	Source      SourceRef     `json:"source"`
+	ContentHash string        `json:"contentHash"`
+	UpdatedAt   time.Time     `json:"updatedAt"`
+}
+
 // CatalogSnapshot is the complete set of catalog records discovered in one
 // authoritative source. Reconciliation replaces only records previously
 // attributed to SourcePath within the same workspace and project.
@@ -70,6 +97,7 @@ type CatalogSnapshot struct {
 	CapturedAt  time.Time          `json:"capturedAt"`
 	Services    []Service          `json:"services,omitempty"`
 	Signals     []SignalDefinition `json:"signals,omitempty"`
+	Queries     []QueryDefinition  `json:"queries,omitempty"`
 }
 
 type CatalogFilter struct {
@@ -77,6 +105,13 @@ type CatalogFilter struct {
 	ProjectID   string
 	ServiceKey  string
 	Kind        SignalKind
+}
+
+type QueryFilter struct {
+	WorkspaceID string
+	ProjectID   string
+	ServiceKey  string
+	Language    QueryLanguage
 }
 
 type LogObservation struct {

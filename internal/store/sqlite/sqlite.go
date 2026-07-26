@@ -139,6 +139,28 @@ CREATE INDEX IF NOT EXISTS idx_signal_definitions_scope_service_kind
   ON signal_definitions(workspace_id, project_id, service_key, kind);
 CREATE INDEX IF NOT EXISTS idx_signal_definitions_source
   ON signal_definitions(workspace_id, project_id, source_path);
+CREATE TABLE IF NOT EXISTS query_definitions (
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  service_key TEXT NOT NULL,
+  name TEXT NOT NULL,
+  language TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  purpose TEXT NOT NULL,
+  query TEXT NOT NULL,
+  description TEXT NOT NULL,
+  source_path TEXT NOT NULL,
+  start_line INTEGER NOT NULL,
+  end_line INTEGER NOT NULL,
+  content_hash TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(workspace_id, project_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_query_definitions_scope
+  ON query_definitions(workspace_id, project_id, service_key, language);
+CREATE INDEX IF NOT EXISTS idx_query_definitions_source
+  ON query_definitions(workspace_id, project_id, source_path);
 CREATE TABLE IF NOT EXISTS observation_windows (
   workspace_id TEXT NOT NULL,
   project_id TEXT NOT NULL,

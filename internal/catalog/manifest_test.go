@@ -35,6 +35,16 @@ func TestLoadManifestBuildsScopedStableCatalogSnapshot(t *testing.T) {
           "template": "payment connection refused: {error}",
           "severity": "ERROR"
         }
+      ],
+      "queries": [
+        {
+          "name": "payment failures",
+          "language": "promql",
+          "provider": "prometheus",
+          "purpose": "incident",
+          "query": "rate(payment_request_failures_total[5m])",
+          "description": "Inspect payment failure rate."
+        }
       ]
     }
   ]
@@ -66,7 +76,7 @@ func TestLoadManifestBuildsScopedStableCatalogSnapshot(t *testing.T) {
 		!snapshot.CapturedAt.Equal(capturedAt) {
 		t.Fatalf("unexpected snapshot metadata: %+v", snapshot)
 	}
-	if len(snapshot.Services) != 1 || len(snapshot.Signals) != 2 {
+	if len(snapshot.Services) != 1 || len(snapshot.Signals) != 2 || len(snapshot.Queries) != 1 {
 		t.Fatalf("unexpected catalog size: %+v", snapshot)
 	}
 	service := snapshot.Services[0]
@@ -85,6 +95,13 @@ func TestLoadManifestBuildsScopedStableCatalogSnapshot(t *testing.T) {
 		strings.Join(metric.AttributeKeys, ",") != "method,status" {
 		t.Fatalf("unexpected metric signal: %+v", metric)
 	}
+	query := snapshot.Queries[0]
+	if query.Language != domain.QueryLanguagePromQL ||
+		query.ServiceKey != service.Key ||
+		query.Provider != "prometheus" ||
+		!strings.Contains(query.Query, "payment_request_failures_total") {
+		t.Fatalf("unexpected query definition: %+v", query)
+	}
 
 	again, err := LoadManifest(LoadOptions{
 		ProjectRoot:  root,
@@ -96,7 +113,9 @@ func TestLoadManifestBuildsScopedStableCatalogSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Services[0].ID != service.ID || again.Signals[0].ID != metric.ID {
+	if again.Services[0].ID != service.ID ||
+		again.Signals[0].ID != metric.ID ||
+		again.Queries[0].ID != query.ID {
 		t.Fatalf("manifest identities changed: first=%+v second=%+v", snapshot, again)
 	}
 }
@@ -119,7 +138,7 @@ func TestLoadManifestAllowsEmptyCatalogForPruning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snapshot.Services) != 0 || len(snapshot.Signals) != 0 {
+	if len(snapshot.Services) != 0 || len(snapshot.Signals) != 0 || len(snapshot.Queries) != 0 {
 		t.Fatalf("empty manifest produced catalog records: %+v", snapshot)
 	}
 }
@@ -166,6 +185,25 @@ func TestLoadManifestRejectsInvalidDefinitions(t *testing.T) {
 				]
 			}]}`,
 			want: "duplicate signal",
+		},
+		{
+			name: "invalid query language",
+			manifest: `{"version":1,"services":[{
+				"namespace":"shop","name":"payment",
+				"queries":[{"name":"failures","language":"sql","query":"select 1"}]
+			}]}`,
+			want: "invalid language",
+		},
+		{
+			name: "duplicate query",
+			manifest: `{"version":1,"services":[{
+				"namespace":"shop","name":"payment",
+				"queries":[
+					{"name":"failures","language":"promql","query":"vector(1)"},
+					{"name":"failures","language":"promql","query":"vector(2)"}
+				]
+			}]}`,
+			want: "duplicate query",
 		},
 		{
 			name:     "trailing value",

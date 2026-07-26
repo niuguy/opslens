@@ -11,6 +11,7 @@ import (
 	"time"
 
 	catalogpkg "github.com/feng/opslens/internal/catalog"
+	catalogprometheus "github.com/feng/opslens/internal/catalog/prometheus"
 	"github.com/feng/opslens/internal/config"
 	"github.com/feng/opslens/internal/domain"
 	evidencepkg "github.com/feng/opslens/internal/evidence"
@@ -260,7 +261,7 @@ func newSearchCommand() *cobra.Command {
 		&evidenceKind,
 		"evidence-kind",
 		"",
-		"filter evidence: document, service, signal, or observation",
+		"filter evidence: document, service, signal, query, or observation",
 	)
 	return cmd
 }
@@ -321,7 +322,7 @@ func newAskCommand() *cobra.Command {
 		&evidenceKind,
 		"evidence-kind",
 		"",
-		"filter evidence: document, service, signal, or observation",
+		"filter evidence: document, service, signal, query, or observation",
 	)
 	return cmd
 }
@@ -348,7 +349,7 @@ func newRetrievalService(
 	}
 	if kind != "" && !kind.Valid() {
 		return nil, fmt.Errorf(
-			"invalid evidence kind %q; expected document, service, signal, or observation",
+			"invalid evidence kind %q; expected document, service, signal, query, or observation",
 			kindName,
 		)
 	}
@@ -396,9 +397,13 @@ func newStatsCommand() *cobra.Command {
 func newCatalogCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "catalog",
-		Short: "Build and inspect the service and telemetry catalog",
+		Short: "Build and inspect the service, telemetry, and query catalog",
 	}
-	cmd.AddCommand(newCatalogBuildCommand(), newCatalogListCommand())
+	cmd.AddCommand(
+		newCatalogBuildCommand(),
+		newCatalogImportPrometheusCommand(),
+		newCatalogListCommand(),
+	)
 	return cmd
 }
 
@@ -409,6 +414,7 @@ type catalogBuildReport struct {
 	ContentHash string `json:"contentHash"`
 	Services    int    `json:"services"`
 	Signals     int    `json:"signals"`
+	Queries     int    `json:"queries"`
 }
 
 func newCatalogBuildCommand() *cobra.Command {
@@ -438,13 +444,7 @@ func newCatalogBuildCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := r.store.ReconcileCatalogSource(cmd.Context(), snapshot); err != nil {
-				return err
-			}
-			if err := r.store.ReplaceEvidenceProjection(
-				cmd.Context(),
-				evidencepkg.Catalog(snapshot),
-			); err != nil {
+			if err := persistCatalogSnapshot(cmd.Context(), r, snapshot); err != nil {
 				return err
 			}
 			report := catalogBuildReport{
@@ -454,6 +454,7 @@ func newCatalogBuildCommand() *cobra.Command {
 				ContentHash: snapshot.ContentHash,
 				Services:    len(snapshot.Services),
 				Signals:     len(snapshot.Signals),
+				Queries:     len(snapshot.Queries),
 			}
 			if outputJSON {
 				encoder := json.NewEncoder(cmd.OutOrStdout())
@@ -462,11 +463,13 @@ func newCatalogBuildCommand() *cobra.Command {
 			}
 			fmt.Fprintf(
 				cmd.OutOrStdout(),
-				"Cataloged %d %s and %d %s from %s (%s/%s)\n",
+				"Cataloged %d %s, %d %s, and %d %s from %s (%s/%s)\n",
 				report.Services,
 				plural(report.Services, "service", "services"),
 				report.Signals,
 				plural(report.Signals, "signal", "signals"),
+				report.Queries,
+				plural(report.Queries, "query", "queries"),
 				report.SourcePath,
 				report.WorkspaceID,
 				report.ProjectID,
@@ -478,20 +481,93 @@ func newCatalogBuildCommand() *cobra.Command {
 	return cmd
 }
 
+func newCatalogImportPrometheusCommand() *cobra.Command {
+	var serviceKey string
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "import-prometheus <rules.yml>",
+		Short: "Import checked-in Prometheus alerting and recording rules",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(serviceKey) == "" {
+				return errors.New("--service is required")
+			}
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			snapshot, err := catalogprometheus.LoadRules(catalogprometheus.LoadOptions{
+				ProjectRoot: r.root,
+				Path:        args[0],
+				WorkspaceID: r.cfg.Catalog.WorkspaceID,
+				ProjectID:   r.cfg.Catalog.ProjectID,
+				ServiceKey:  serviceKey,
+				CapturedAt:  time.Now(),
+			})
+			if err != nil {
+				return err
+			}
+			if err := persistCatalogSnapshot(cmd.Context(), r, snapshot); err != nil {
+				return err
+			}
+			report := catalogBuildReport{
+				WorkspaceID: snapshot.WorkspaceID,
+				ProjectID:   snapshot.ProjectID,
+				SourcePath:  snapshot.SourcePath,
+				ContentHash: snapshot.ContentHash,
+				Services:    len(snapshot.Services),
+				Signals:     len(snapshot.Signals),
+				Queries:     len(snapshot.Queries),
+			}
+			if outputJSON {
+				encoder := json.NewEncoder(cmd.OutOrStdout())
+				encoder.SetIndent("", "  ")
+				return encoder.Encode(report)
+			}
+			fmt.Fprintf(
+				cmd.OutOrStdout(),
+				"Imported %d Prometheus rules and %d queries from %s for %s\n",
+				report.Signals,
+				report.Queries,
+				report.SourcePath,
+				serviceKey,
+			)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&serviceKey, "service", "", "service key associated with these rules")
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	return cmd
+}
+
+func persistCatalogSnapshot(
+	ctx context.Context,
+	r *runtime,
+	snapshot domain.CatalogSnapshot,
+) error {
+	if err := r.store.ReconcileCatalogSource(ctx, snapshot); err != nil {
+		return err
+	}
+	return r.store.ReplaceEvidenceProjection(ctx, evidencepkg.Catalog(snapshot))
+}
+
 type catalogListOutput struct {
 	WorkspaceID string                    `json:"workspaceId"`
 	ProjectID   string                    `json:"projectId"`
 	Services    []domain.Service          `json:"services"`
 	Signals     []domain.SignalDefinition `json:"signals"`
+	Queries     []domain.QueryDefinition  `json:"queries"`
 }
 
 func newCatalogListCommand() *cobra.Command {
 	var outputJSON bool
 	var serviceKey string
 	var kindName string
+	var languageName string
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List cataloged services and telemetry signals",
+		Short: "List cataloged services, telemetry signals, and queries",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			r, err := openRuntime(cmd.Context())
@@ -503,6 +579,10 @@ func newCatalogListCommand() *cobra.Command {
 			kind := domain.SignalKind(kindName)
 			if kind != "" && !kind.Valid() {
 				return fmt.Errorf("invalid signal kind %q; expected log, metric, span, or alert", kindName)
+			}
+			language := domain.QueryLanguage(languageName)
+			if language != "" && !language.Valid() {
+				return fmt.Errorf("invalid query language %q; expected promql or logql", languageName)
 			}
 			filter := domain.CatalogFilter{
 				WorkspaceID: r.cfg.Catalog.WorkspaceID,
@@ -518,17 +598,30 @@ func newCatalogListCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			queries, err := r.store.QueryDefinitions(cmd.Context(), domain.QueryFilter{
+				WorkspaceID: filter.WorkspaceID,
+				ProjectID:   filter.ProjectID,
+				ServiceKey:  filter.ServiceKey,
+				Language:    language,
+			})
+			if err != nil {
+				return err
+			}
 			if services == nil {
 				services = []domain.Service{}
 			}
 			if signals == nil {
 				signals = []domain.SignalDefinition{}
 			}
+			if queries == nil {
+				queries = []domain.QueryDefinition{}
+			}
 			output := catalogListOutput{
 				WorkspaceID: filter.WorkspaceID,
 				ProjectID:   filter.ProjectID,
 				Services:    services,
 				Signals:     signals,
+				Queries:     queries,
 			}
 			if outputJSON {
 				encoder := json.NewEncoder(cmd.OutOrStdout())
@@ -566,12 +659,26 @@ func newCatalogListCommand() *cobra.Command {
 					signal.Source.EndLine,
 				)
 			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Queries (%d):\n", len(output.Queries))
+			for _, query := range output.Queries {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"- %s  %s  service=%s  (%s:%d-%d)\n",
+					query.Language,
+					query.Name,
+					query.ServiceKey,
+					query.Source.Path,
+					query.Source.StartLine,
+					query.Source.EndLine,
+				)
+			}
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
 	cmd.Flags().StringVar(&serviceKey, "service", "", "filter by service key")
 	cmd.Flags().StringVar(&kindName, "kind", "", "filter signals by kind: log, metric, span, or alert")
+	cmd.Flags().StringVar(&languageName, "language", "", "filter queries by language: promql or logql")
 	return cmd
 }
 

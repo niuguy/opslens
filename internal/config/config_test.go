@@ -8,7 +8,8 @@ import (
 )
 
 func TestDefaultUsesOpenAIWithoutStoringAKey(t *testing.T) {
-	cfg := Default(t.TempDir())
+	root := t.TempDir()
+	cfg := Default(root)
 	if cfg.OpenAI.URL != "https://api.openai.com/v1" {
 		t.Fatalf("OpenAI URL = %q", cfg.OpenAI.URL)
 	}
@@ -17,6 +18,11 @@ func TestDefaultUsesOpenAIWithoutStoringAKey(t *testing.T) {
 	}
 	if cfg.OpenAI.EmbeddingModel != "text-embedding-3-small" || cfg.OpenAI.ResponseModel == "" {
 		t.Fatalf("unexpected OpenAI models: %+v", cfg.OpenAI)
+	}
+	if cfg.Catalog.Manifest != "opslens.catalog.json" ||
+		cfg.Catalog.WorkspaceID != "local" ||
+		cfg.Catalog.ProjectID != filepath.Base(root) {
+		t.Fatalf("unexpected catalog defaults: %+v", cfg.Catalog)
 	}
 	encoded, err := json.Marshal(cfg)
 	if err != nil {
@@ -54,5 +60,10 @@ func TestLoadFillsMissingOpenAIDefaults(t *testing.T) {
 	}
 	if cfg.OpenAI.APIKeyEnvironmentVariable != "OPENAI_API_KEY" || cfg.OpenAI.EmbeddingModel == "" || cfg.OpenAI.ResponseModel == "" {
 		t.Fatalf("OpenAI defaults not applied: %+v", cfg.OpenAI)
+	}
+	if cfg.Catalog.Manifest != "opslens.catalog.json" ||
+		cfg.Catalog.WorkspaceID != "local" ||
+		cfg.Catalog.ProjectID != filepath.Base(root) {
+		t.Fatalf("catalog defaults not applied: %+v", cfg.Catalog)
 	}
 }

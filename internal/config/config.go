@@ -14,6 +14,7 @@ type Config struct {
 	Project   ProjectConfig   `json:"project"`
 	Storage   StorageConfig   `json:"storage"`
 	OpenAI    OpenAIConfig    `json:"openai"`
+	Catalog   CatalogConfig   `json:"catalog"`
 	Ingestion IngestionConfig `json:"ingestion"`
 	Retrieval RetrievalConfig `json:"retrieval"`
 }
@@ -33,6 +34,12 @@ type OpenAIConfig struct {
 	APIKeyEnvironmentVariable string `json:"apiKeyEnvironmentVariable"`
 	EmbeddingModel            string `json:"embeddingModel"`
 	ResponseModel             string `json:"responseModel"`
+}
+
+type CatalogConfig struct {
+	Manifest    string `json:"manifest"`
+	WorkspaceID string `json:"workspaceId"`
+	ProjectID   string `json:"projectId"`
 }
 
 type IngestionConfig struct {
@@ -58,6 +65,11 @@ func Default(root string) Config {
 			APIKeyEnvironmentVariable: "OPENAI_API_KEY",
 			EmbeddingModel:            "text-embedding-3-small",
 			ResponseModel:             "gpt-5.6-terra",
+		},
+		Catalog: CatalogConfig{
+			Manifest:    "opslens.catalog.json",
+			WorkspaceID: "local",
+			ProjectID:   filepath.Base(root),
 		},
 		Ingestion: IngestionConfig{
 			MaxFileBytes: 512 * 1024,
@@ -100,6 +112,16 @@ func Load(start string) (Config, string, error) {
 	}
 	if cfg.OpenAI.ResponseModel == "" {
 		cfg.OpenAI.ResponseModel = openAIDefaults.ResponseModel
+	}
+	catalogDefaults := Default(root).Catalog
+	if cfg.Catalog.Manifest == "" {
+		cfg.Catalog.Manifest = catalogDefaults.Manifest
+	}
+	if cfg.Catalog.WorkspaceID == "" {
+		cfg.Catalog.WorkspaceID = catalogDefaults.WorkspaceID
+	}
+	if cfg.Catalog.ProjectID == "" {
+		cfg.Catalog.ProjectID = catalogDefaults.ProjectID
 	}
 	if cfg.Storage.Driver != "sqlite" {
 		return Config{}, "", fmt.Errorf("unsupported storage driver %q", cfg.Storage.Driver)
@@ -161,4 +183,11 @@ func DatabasePath(root string, cfg Config) string {
 		return cfg.Storage.Path
 	}
 	return filepath.Join(root, cfg.Storage.Path)
+}
+
+func CatalogManifestPath(root string, cfg Config) string {
+	if filepath.IsAbs(cfg.Catalog.Manifest) {
+		return cfg.Catalog.Manifest
+	}
+	return filepath.Join(root, cfg.Catalog.Manifest)
 }

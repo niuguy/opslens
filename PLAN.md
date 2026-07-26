@@ -38,6 +38,9 @@ Implemented and verified:
 - Sample checkout/payment project.
 - Unit, SQLite integration, fake-OpenAI, and sample smoke tests.
 - In-process CLI integration and built-binary end-to-end OpenAI workflow tests.
+- Strict, versioned `opslens.catalog.json` service and signal manifests.
+- Deterministic catalog identities and source-scoped atomic reconciliation.
+- Scoped `catalog build` and `catalog list` commands with JSON output and filters.
 - Backend-neutral `store.Store` interface for the future MongoDB adapter.
 
 Current commands:
@@ -49,6 +52,8 @@ opslens ingest [path]
 opslens search <query>
 opslens ask <question>
 opslens stats
+opslens catalog build [manifest]
+opslens catalog list
 ```
 
 ## Verification baseline
@@ -124,6 +129,7 @@ Expected answer: identify payment-service reachability or
 cmd/opslens/main.go                 process entry point and version
 internal/cli/root.go                Cobra commands and output
 internal/config/config.go           config discovery and defaults
+internal/catalog/manifest.go        strict service/signal manifest conversion
 internal/domain/types.go            backend-neutral records
 internal/domain/telemetry.go        service catalog and observation records
 internal/chunk/chunk.go              deterministic chunking
@@ -152,6 +158,9 @@ docs/architecture.md                 architecture and MongoDB boundary
 - No retrieval evaluation corpus exists beyond focused unit tests and the sample
   smoke test.
 - No telemetry adapters, incidents CLI, lab controller, or scenario runner yet.
+- Catalog definitions are not yet included in lexical/vector retrieval.
+- Manifest citations currently reference the complete manifest line range rather
+  than the individual service or signal object.
 - No migrations table/versioning mechanism beyond idempotent schema creation.
 - No release automation or signed cross-platform artifacts.
 - The module path is currently `github.com/feng/opslens`; confirm it before public
@@ -376,9 +385,14 @@ Implementation started on 2026-07-26:
   metric summaries, trace references, query provenance, and expiration metadata.
 - Added integration coverage for pruning, scope isolation, atomic rejection of
   invalid replacements, bounded windows, and full observation round trips.
+- Added a strict, versioned service manifest with deterministic IDs, portable
+  workspace/project configuration, and whole-file source citations.
+- Added `catalog build` and `catalog list`, including JSON output, service/kind
+  filters, atomic pruning, demo coverage, and built-binary E2E coverage.
 
-Next executable step: add an explicit project/service manifest format and a
-`catalog build` command that reconciles it into these store capabilities.
+Next executable step: add deterministic JSONL observation replay that produces
+bounded `ObservationWindow` records, persists them through `ObservationStore`,
+and never places raw events in the durable vector index.
 
 ## Controlled incident lab
 

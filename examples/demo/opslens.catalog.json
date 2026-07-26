@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "services": [
+    {
+      "namespace": "shop",
+      "name": "checkout",
+      "displayName": "Checkout",
+      "signals": [
+        {
+          "kind": "log",
+          "name": "payment_request_failed",
+          "description": "Checkout could not complete its request to the payment service.",
+          "template": "payment request failed: {error}",
+          "severity": "ERROR",
+          "attributes": [
+            "service.name",
+            "error.type"
+          ]
+        },
+        {
+          "kind": "metric",
+          "name": "checkout_payment_failures_total",
+          "description": "Number of checkout payment requests that failed.",
+          "instrument": "counter",
+          "unit": "requests",
+          "attributes": [
+            "service.name",
+            "error.type"
+          ]
+        }
+      ]
+    },
+    {
+      "namespace": "shop",
+      "name": "payment",
+      "displayName": "Payment",
+      "signals": [
+        {
+          "kind": "span",
+          "name": "payment.process",
+          "description": "Processes one payment request.",
+          "attributes": [
+            "service.name",
+            "payment.method"
+          ]
+        }
+      ]
+    }
+  ]
+}

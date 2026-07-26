@@ -11,6 +11,9 @@ cp -R "$repo_dir/examples/demo/." "$tmp_dir/project/"
 go build -o "$tmp_dir/opslens" "$repo_dir/cmd/opslens"
 "$tmp_dir/opslens" init "$tmp_dir/project"
 cd "$tmp_dir/project"
+"$tmp_dir/opslens" catalog build
+"$tmp_dir/opslens" catalog list --json > "$tmp_dir/catalog.json"
+grep -q 'checkout_payment_failures_total' "$tmp_dir/catalog.json"
 "$tmp_dir/opslens" ingest --no-embeddings
 "$tmp_dir/opslens" stats
 "$tmp_dir/opslens" search --mode lexical --json "payment service unreachable" > "$tmp_dir/results.json"

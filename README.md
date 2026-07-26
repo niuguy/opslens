@@ -19,8 +19,9 @@ backend can be added in phase two without changing the CLI or ingestion model.
 ## Status
 
 This is an MVP. It supports a complete local document RAG path, but it does not
-yet capture live telemetry or run fault-injection scenarios. Those are the next
-vertical slice after validating retrieval on real repositories.
+yet capture live telemetry or run fault-injection scenarios. It now supports a
+checked-in service and telemetry-signal catalog, which is the static context that
+future bounded live queries will join during incident investigation.
 
 ## Build
 
@@ -66,6 +67,65 @@ Configuration is written to `.opslens/config.json`. The database defaults to
 The configuration stores only the API-key environment-variable name. OpsLens
 does not write the key to disk.
 
+## Service and signal catalog
+
+Add `opslens.catalog.json` to the project root:
+
+```json
+{
+  "version": 1,
+  "services": [
+    {
+      "namespace": "shop",
+      "name": "payment",
+      "displayName": "Payment",
+      "signals": [
+        {
+          "kind": "metric",
+          "name": "payment_request_failures_total",
+          "instrument": "counter",
+          "unit": "requests",
+          "attributes": ["method", "status"]
+        },
+        {
+          "kind": "log",
+          "name": "payment_connection_refused",
+          "template": "payment connection refused: {error}",
+          "severity": "ERROR"
+        }
+      ]
+    }
+  ]
+}
+```
+
+Build and inspect the catalog without calling OpenAI:
+
+```bash
+opslens catalog build
+opslens catalog list
+opslens catalog list --kind metric --json
+opslens catalog list --service shop/payment
+```
+
+The parser rejects unknown fields, unsupported versions, duplicate definitions,
+invalid signal kinds, and manifests outside the project root. Rebuilding
+atomically replaces records attributed to that manifest, including pruning
+removed signals.
+
+Workspace and project scope are configured in `.opslens/config.json`; the
+checked-in manifest remains portable:
+
+```json
+{
+  "catalog": {
+    "manifest": "opslens.catalog.json",
+    "workspaceId": "local",
+    "projectId": "checkout"
+  }
+}
+```
+
 ## Verify with the demo project
 
 The repository contains a small checkout/payment sample and a smoke test that
@@ -89,6 +149,8 @@ opslens ingest [path]          Incrementally ingest supported files
 opslens search <query>         Run lexical, vector, or hybrid retrieval
 opslens ask <question>         Generate a cited answer through the OpenAI API
 opslens stats                  Display index size and embedding coverage
+opslens catalog build          Reconcile the checked-in service manifest
+opslens catalog list           List cataloged services and signals
 ```
 
 Useful options:
@@ -142,8 +204,8 @@ make verify-demo
 The integration suite runs the Cobra commands in-process against SQLite and a
 deterministic fake OpenAI HTTP server. The end-to-end suite builds the real
 binary and verifies `init`, `doctor`, incremental ingestion, hybrid search, and
-cited answers through the same fake API. Neither suite makes billable OpenAI
-requests.
+cited answers through the same fake API. It also verifies catalog build/list
+without making model requests. Neither suite makes billable OpenAI requests.
 
 See [docs/architecture.md](docs/architecture.md) for package boundaries and the
 MongoDB phase-two plan.

@@ -54,6 +54,12 @@ Source-scoped catalog reconciliation
 SQLite locally / MongoDB when shared
 ```
 
+The first implemented input is a strict, versioned `opslens.catalog.json`
+manifest. Workspace and project scope come from local configuration so the
+checked-in manifest is portable. `catalog build` converts it into deterministic
+backend-neutral identities and atomically reconciles all records attributed to
+that source. `catalog list` always queries within the configured scope.
+
 Live providers remain separate:
 
 ```text
@@ -125,10 +131,9 @@ multi-user deployments, higher write concurrency, and larger vector corpora.
 
 ## Next vertical slice
 
-1. Add a project manifest describing services and explicit signal/query sources.
-2. Add `catalog build` and `catalog list` on the existing reconciliation store.
-3. Add JSONL observation replay with deterministic integration/E2E fixtures.
-4. Query Prometheus and Loki for bounded windows.
-5. Join observations to catalog definitions and make both retrievable.
-6. Add a scenario runner with reversible command/HTTP fault controls.
-7. Evaluate retrieval against hidden scenario ground truth.
+1. Add JSONL observation replay with deterministic integration/E2E fixtures.
+2. Query Prometheus and Loki for bounded windows.
+3. Join observations to catalog definitions and make both retrievable.
+4. Extract checked-in Prometheus rules and explicit query definitions.
+5. Add a scenario runner with reversible command/HTTP fault controls.
+6. Evaluate retrieval against hidden scenario ground truth.

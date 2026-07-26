@@ -89,6 +89,85 @@ func TestCLIIntegrationDoctorWithoutAPIKey(t *testing.T) {
 	}
 }
 
+func TestCLIIntegrationCatalogWorkflow(t *testing.T) {
+	project := t.TempDir()
+	runCLICommand(t, "init", project)
+	writeCatalogManifest(t, project, `{
+  "version": 1,
+  "services": [{
+    "namespace": "shop",
+    "name": "payment",
+    "displayName": "Payment",
+    "signals": [
+      {
+        "kind": "metric",
+        "name": "payment_request_failures_total",
+        "instrument": "counter",
+        "attributes": ["status", "method"]
+      },
+      {
+        "kind": "log",
+        "name": "payment_connection_refused",
+        "template": "payment connection refused: {error}",
+        "severity": "ERROR"
+      }
+    ]
+  }]
+}`)
+	chdirForTest(t, project)
+
+	buildOutput := runCLICommand(t, "catalog", "build", "--json")
+	var report catalogBuildReport
+	if err := json.Unmarshal([]byte(buildOutput), &report); err != nil {
+		t.Fatalf("decode catalog build output: %v\n%s", err, buildOutput)
+	}
+	if report.Services != 1 || report.Signals != 2 ||
+		report.SourcePath != "opslens.catalog.json" ||
+		report.WorkspaceID != "local" {
+		t.Fatalf("unexpected catalog build report: %+v", report)
+	}
+
+	listOutput := runCLICommand(t, "catalog", "list", "--kind", "metric", "--json")
+	var catalog catalogListOutput
+	if err := json.Unmarshal([]byte(listOutput), &catalog); err != nil {
+		t.Fatalf("decode catalog list output: %v\n%s", err, listOutput)
+	}
+	if len(catalog.Services) != 1 ||
+		len(catalog.Signals) != 1 ||
+		catalog.Services[0].Key != "shop/payment" ||
+		catalog.Signals[0].Name != "payment_request_failures_total" ||
+		catalog.Signals[0].Source.StartLine != 1 {
+		t.Fatalf("unexpected catalog list: %+v", catalog)
+	}
+
+	writeCatalogManifest(t, project, `{
+  "version": 1,
+  "services": [{
+    "namespace": "shop",
+    "name": "payment",
+    "signals": [{
+      "kind": "log",
+      "name": "payment_connection_refused",
+      "template": "payment connection refused: {error}",
+      "severity": "ERROR"
+    }]
+  }]
+}`)
+	rebuildOutput := runCLICommand(t, "catalog", "build")
+	if !strings.Contains(rebuildOutput, "1 service and 1 signal") {
+		t.Fatalf("unexpected catalog rebuild output:\n%s", rebuildOutput)
+	}
+	listOutput = runCLICommand(t, "catalog", "list", "--json")
+	if err := json.Unmarshal([]byte(listOutput), &catalog); err != nil {
+		t.Fatalf("decode rebuilt catalog: %v\n%s", err, listOutput)
+	}
+	if len(catalog.Services) != 1 ||
+		len(catalog.Signals) != 1 ||
+		catalog.Signals[0].Name != "payment_connection_refused" {
+		t.Fatalf("catalog reconciliation retained stale records: %+v", catalog)
+	}
+}
+
 func newIntegrationProject(t *testing.T) string {
 	t.Helper()
 	project := t.TempDir()
@@ -125,6 +204,17 @@ func configureTestOpenAI(t *testing.T, project, url string) {
 	}
 	data = append(data, '\n')
 	if err := os.WriteFile(config.ConfigPath(project), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeCatalogManifest(t *testing.T, project, content string) {
+	t.Helper()
+	if err := os.WriteFile(
+		filepath.Join(project, "opslens.catalog.json"),
+		[]byte(content+"\n"),
+		0o600,
+	); err != nil {
 		t.Fatal(err)
 	}
 }

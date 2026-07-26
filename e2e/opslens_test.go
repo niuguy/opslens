@@ -84,6 +84,33 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 	if counts.Models != 1 || counts.Embeddings != 4 || counts.Responses != 1 {
 		t.Fatalf("unexpected OpenAI request counts: %+v", counts)
 	}
+
+	writeE2ECatalogManifest(t, project)
+	catalogBuild := runBinary(t, binary, project, environment, "catalog", "build")
+	if !strings.Contains(catalogBuild, "1 service and 2 signals") {
+		t.Fatalf("unexpected catalog build output:\n%s", catalogBuild)
+	}
+	catalogJSON := runBinary(t, binary, project, environment,
+		"catalog", "list", "--service", "shop/payment", "--json")
+	var catalog struct {
+		WorkspaceID string                    `json:"workspaceId"`
+		ProjectID   string                    `json:"projectId"`
+		Services    []domain.Service          `json:"services"`
+		Signals     []domain.SignalDefinition `json:"signals"`
+	}
+	if err := json.Unmarshal([]byte(catalogJSON), &catalog); err != nil {
+		t.Fatalf("decode catalog JSON: %v\n%s", err, catalogJSON)
+	}
+	if catalog.WorkspaceID != "local" ||
+		catalog.ProjectID == "" ||
+		len(catalog.Services) != 1 ||
+		len(catalog.Signals) != 2 ||
+		catalog.Signals[0].Source.Path != "opslens.catalog.json" {
+		t.Fatalf("unexpected catalog output: %+v", catalog)
+	}
+	if afterCatalog := fakeOpenAI.Counts(); afterCatalog != counts {
+		t.Fatalf("catalog commands unexpectedly called OpenAI: before=%+v after=%+v", counts, afterCatalog)
+	}
 }
 
 func repositoryRoot(t *testing.T) string {
@@ -146,6 +173,36 @@ func configureE2EOpenAI(t *testing.T, project, url string) {
 	}
 	updated = append(updated, '\n')
 	if err := os.WriteFile(path, updated, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeE2ECatalogManifest(t *testing.T, project string) {
+	t.Helper()
+	content := `{
+  "version": 1,
+  "services": [{
+    "namespace": "shop",
+    "name": "payment",
+    "displayName": "Payment",
+    "signals": [
+      {
+        "kind": "metric",
+        "name": "payment_request_failures_total",
+        "instrument": "counter",
+        "unit": "requests"
+      },
+      {
+        "kind": "log",
+        "name": "payment_connection_refused",
+        "template": "payment connection refused: {error}",
+        "severity": "ERROR"
+      }
+    ]
+  }]
+}
+`
+	if err := os.WriteFile(filepath.Join(project, "opslens.catalog.json"), []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

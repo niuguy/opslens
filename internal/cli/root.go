@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	catalogpkg "github.com/feng/opslens/internal/catalog"
 	"github.com/feng/opslens/internal/config"
 	"github.com/feng/opslens/internal/domain"
 	"github.com/feng/opslens/internal/ingest"
@@ -39,6 +40,7 @@ func newRootCommand(version string) *cobra.Command {
 		newSearchCommand(),
 		newAskCommand(),
 		newStatsCommand(),
+		newCatalogCommand(),
 	)
 	return root
 }
@@ -46,7 +48,7 @@ func newRootCommand(version string) *cobra.Command {
 type runtime struct {
 	cfg    config.Config
 	root   string
-	store  storepkg.Store
+	store  storepkg.OperationalStore
 	openai *model.OpenAI
 }
 
@@ -300,6 +302,189 @@ func newStatsCommand() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func newCatalogCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "catalog",
+		Short: "Build and inspect the service and telemetry catalog",
+	}
+	cmd.AddCommand(newCatalogBuildCommand(), newCatalogListCommand())
+	return cmd
+}
+
+type catalogBuildReport struct {
+	WorkspaceID string `json:"workspaceId"`
+	ProjectID   string `json:"projectId"`
+	SourcePath  string `json:"sourcePath"`
+	ContentHash string `json:"contentHash"`
+	Services    int    `json:"services"`
+	Signals     int    `json:"signals"`
+}
+
+func newCatalogBuildCommand() *cobra.Command {
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "build [manifest]",
+		Short: "Reconcile the checked-in service manifest into the catalog",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+
+			manifestPath := config.CatalogManifestPath(r.root, r.cfg)
+			if len(args) == 1 {
+				manifestPath = args[0]
+			}
+			snapshot, err := catalogpkg.LoadManifest(catalogpkg.LoadOptions{
+				ProjectRoot:  r.root,
+				ManifestPath: manifestPath,
+				WorkspaceID:  r.cfg.Catalog.WorkspaceID,
+				ProjectID:    r.cfg.Catalog.ProjectID,
+				CapturedAt:   time.Now(),
+			})
+			if err != nil {
+				return err
+			}
+			if err := r.store.ReconcileCatalogSource(cmd.Context(), snapshot); err != nil {
+				return err
+			}
+			report := catalogBuildReport{
+				WorkspaceID: snapshot.WorkspaceID,
+				ProjectID:   snapshot.ProjectID,
+				SourcePath:  snapshot.SourcePath,
+				ContentHash: snapshot.ContentHash,
+				Services:    len(snapshot.Services),
+				Signals:     len(snapshot.Signals),
+			}
+			if outputJSON {
+				encoder := json.NewEncoder(cmd.OutOrStdout())
+				encoder.SetIndent("", "  ")
+				return encoder.Encode(report)
+			}
+			fmt.Fprintf(
+				cmd.OutOrStdout(),
+				"Cataloged %d %s and %d %s from %s (%s/%s)\n",
+				report.Services,
+				plural(report.Services, "service", "services"),
+				report.Signals,
+				plural(report.Signals, "signal", "signals"),
+				report.SourcePath,
+				report.WorkspaceID,
+				report.ProjectID,
+			)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	return cmd
+}
+
+type catalogListOutput struct {
+	WorkspaceID string                    `json:"workspaceId"`
+	ProjectID   string                    `json:"projectId"`
+	Services    []domain.Service          `json:"services"`
+	Signals     []domain.SignalDefinition `json:"signals"`
+}
+
+func newCatalogListCommand() *cobra.Command {
+	var outputJSON bool
+	var serviceKey string
+	var kindName string
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List cataloged services and telemetry signals",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+
+			kind := domain.SignalKind(kindName)
+			if kind != "" && !kind.Valid() {
+				return fmt.Errorf("invalid signal kind %q; expected log, metric, span, or alert", kindName)
+			}
+			filter := domain.CatalogFilter{
+				WorkspaceID: r.cfg.Catalog.WorkspaceID,
+				ProjectID:   r.cfg.Catalog.ProjectID,
+				ServiceKey:  serviceKey,
+				Kind:        kind,
+			}
+			services, err := r.store.Services(cmd.Context(), filter)
+			if err != nil {
+				return err
+			}
+			signals, err := r.store.SignalDefinitions(cmd.Context(), filter)
+			if err != nil {
+				return err
+			}
+			if services == nil {
+				services = []domain.Service{}
+			}
+			if signals == nil {
+				signals = []domain.SignalDefinition{}
+			}
+			output := catalogListOutput{
+				WorkspaceID: filter.WorkspaceID,
+				ProjectID:   filter.ProjectID,
+				Services:    services,
+				Signals:     signals,
+			}
+			if outputJSON {
+				encoder := json.NewEncoder(cmd.OutOrStdout())
+				encoder.SetIndent("", "  ")
+				return encoder.Encode(output)
+			}
+
+			fmt.Fprintf(cmd.OutOrStdout(), "Catalog: %s/%s\n", output.WorkspaceID, output.ProjectID)
+			fmt.Fprintf(cmd.OutOrStdout(), "Services (%d):\n", len(output.Services))
+			for _, service := range output.Services {
+				name := service.DisplayName
+				if name == "" {
+					name = service.Name
+				}
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"- %s  %s  (%s:%d-%d)\n",
+					service.Key,
+					name,
+					service.Source.Path,
+					service.Source.StartLine,
+					service.Source.EndLine,
+				)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Signals (%d):\n", len(output.Signals))
+			for _, signal := range output.Signals {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"- %s  %s  service=%s  (%s:%d-%d)\n",
+					signal.Kind,
+					signal.Name,
+					signal.ServiceKey,
+					signal.Source.Path,
+					signal.Source.StartLine,
+					signal.Source.EndLine,
+				)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	cmd.Flags().StringVar(&serviceKey, "service", "", "filter by service key")
+	cmd.Flags().StringVar(&kindName, "kind", "", "filter signals by kind: log, metric, span, or alert")
+	return cmd
+}
+
+func plural(count int, singular, plural string) string {
+	if count == 1 {
+		return singular
+	}
+	return plural
 }
 
 func printModelStatus(cmd *cobra.Command, purpose, configured string, available []string) {

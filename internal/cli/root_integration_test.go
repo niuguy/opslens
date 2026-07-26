@@ -3,6 +3,9 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -340,6 +343,129 @@ func TestCLIIntegrationPrometheusRuleImportWorkflow(t *testing.T) {
 	}
 }
 
+func TestCLIIntegrationPrometheusTelemetryWorkflow(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests++
+		if request.Method != http.MethodPost ||
+			request.URL.Path != "/api/v1/query_range" ||
+			request.Header.Get("Authorization") != "Bearer integration-token" {
+			t.Errorf("unexpected Prometheus request: %s %s auth=%q",
+				request.Method,
+				request.URL.Path,
+				request.Header.Get("Authorization"),
+			)
+		}
+		if err := request.ParseForm(); err != nil {
+			t.Error(err)
+		}
+		if request.Form.Get("query") != "sum(rate(payment_request_failures_total[5m]))" ||
+			request.Form.Get("step") != "30" {
+			t.Errorf("unexpected Prometheus query form: %v", request.Form)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(writer, `{
+  "status": "success",
+  "data": {
+    "resultType": "matrix",
+    "result": [{
+      "metric": {"__name__": "payment_request_failures_total", "status": "unavailable"},
+      "values": [[1785056400, "2"], [1785056430, "8"], [1785056460, "5"]]
+    }]
+  }
+}`)
+	}))
+	defer server.Close()
+	t.Setenv("PROMETHEUS_BEARER_TOKEN", "integration-token")
+
+	project := t.TempDir()
+	runCLICommand(t, "init", project)
+	writeCatalogManifest(t, project, `{
+  "version": 1,
+  "services": [{
+    "namespace": "shop",
+    "name": "payment",
+    "signals": [{
+      "kind": "metric",
+      "name": "payment_request_failures_total"
+    }],
+    "queries": [{
+      "name": "payment failure rate",
+      "language": "promql",
+      "provider": "prometheus",
+      "purpose": "incident",
+      "query": "sum(rate(payment_request_failures_total[5m]))"
+    }]
+  }]
+}`)
+	configurePrometheus(t, project, server.URL)
+	chdirForTest(t, project)
+	runCLICommand(t, "catalog", "build")
+
+	captureJSON := runCLICommand(
+		t,
+		"telemetry", "query-prometheus",
+		"--query", "payment failure rate",
+		"--service", "shop/payment",
+		"--start", "2026-07-26T09:00:00Z",
+		"--end", "2026-07-26T09:01:00Z",
+		"--step", "30s",
+		"--incident", "incident-prometheus",
+		"--id", "prometheus-capture",
+		"--json",
+	)
+	var captured domain.ObservationWindow
+	if err := json.Unmarshal([]byte(captureJSON), &captured); err != nil {
+		t.Fatalf("decode Prometheus capture: %v\n%s", err, captureJSON)
+	}
+	if requests != 1 ||
+		captured.ID != "prometheus-capture" ||
+		captured.Provider != "prometheus" ||
+		captured.IncidentID != "incident-prometheus" ||
+		captured.SourceQuery != "sum(rate(payment_request_failures_total[5m]))" ||
+		captured.SourceURL != server.URL+"/api/v1/query_range" ||
+		len(captured.MetricSummaries) != 1 ||
+		captured.MetricSummaries[0].Name != "payment_request_failures_total" ||
+		captured.MetricSummaries[0].Minimum != 2 ||
+		captured.MetricSummaries[0].Maximum != 8 ||
+		captured.MetricSummaries[0].Average != 5 ||
+		captured.MetricSummaries[0].Last != 5 ||
+		captured.MetricSummaries[0].SampleCount != 3 ||
+		len(captured.UnmatchedSignals) != 0 {
+		t.Fatalf("unexpected Prometheus observation: %+v", captured)
+	}
+
+	showJSON := runCLICommand(t, "telemetry", "show", "prometheus-capture", "--json")
+	var stored domain.ObservationWindow
+	if err := json.Unmarshal([]byte(showJSON), &stored); err != nil {
+		t.Fatalf("decode stored Prometheus observation: %v\n%s", err, showJSON)
+	}
+	if stored.SourceQuery != captured.SourceQuery ||
+		stored.SourceURL != captured.SourceURL ||
+		len(stored.MetricSummaries) != 1 {
+		t.Fatalf("stored Prometheus observation differs: captured=%+v stored=%+v", captured, stored)
+	}
+
+	searchJSON := runCLICommand(
+		t,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "observation",
+		"--incident", "incident-prometheus",
+		"--json",
+		"payment_request_failures_total",
+	)
+	var results []domain.SearchResult
+	if err := json.Unmarshal([]byte(searchJSON), &results); err != nil {
+		t.Fatalf("decode Prometheus observation search: %v\n%s", err, searchJSON)
+	}
+	if len(results) != 1 ||
+		results[0].EvidenceKind != domain.EvidenceKindObservation ||
+		results[0].SourceURL != server.URL+"/api/v1/query_range" {
+		t.Fatalf("unexpected Prometheus observation search: %+v", results)
+	}
+}
+
 func TestCLIIntegrationTelemetryReplayWorkflow(t *testing.T) {
 	project := t.TempDir()
 	runCLICommand(t, "init", project)
@@ -462,6 +588,23 @@ func configureTestOpenAI(t *testing.T, project, url string) {
 	cfg.OpenAI.URL = url
 	cfg.OpenAI.EmbeddingModel = testutil.TestEmbeddingModel
 	cfg.OpenAI.ResponseModel = testutil.TestResponseModel
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, '\n')
+	if err := os.WriteFile(config.ConfigPath(project), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func configurePrometheus(t *testing.T, project, url string) {
+	t.Helper()
+	cfg, _, err := config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Observability.Prometheus.URL = url
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		t.Fatal(err)

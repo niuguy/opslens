@@ -22,6 +22,7 @@ import (
 	storesqlite "github.com/feng/opslens/internal/store/sqlite"
 	"github.com/feng/opslens/internal/telemetry"
 	telemetryjsonl "github.com/feng/opslens/internal/telemetry/jsonl"
+	telemetryprometheus "github.com/feng/opslens/internal/telemetry/prometheus"
 	"github.com/spf13/cobra"
 )
 
@@ -694,7 +695,11 @@ func newTelemetryCommand() *cobra.Command {
 		Use:   "telemetry",
 		Short: "Capture and inspect bounded telemetry evidence",
 	}
-	cmd.AddCommand(newTelemetryReplayCommand(), newTelemetryShowCommand())
+	cmd.AddCommand(
+		newTelemetryPrometheusCommand(),
+		newTelemetryReplayCommand(),
+		newTelemetryShowCommand(),
+	)
 	return cmd
 }
 
@@ -737,29 +742,14 @@ func newTelemetryReplayCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			observation.WorkspaceID = r.cfg.Catalog.WorkspaceID
-			observation.ProjectID = r.cfg.Catalog.ProjectID
-			observation.IncidentID = incidentID
-			if strings.TrimSpace(observationID) != "" {
-				observation.ID = observationID
-			}
-
-			definitions, err := r.store.SignalDefinitions(cmd.Context(), domain.CatalogFilter{
-				WorkspaceID: observation.WorkspaceID,
-				ProjectID:   observation.ProjectID,
-				ServiceKey:  observation.ServiceKey,
-			})
-			if err != nil {
-				return err
-			}
-			telemetry.AlignCatalog(&observation, definitions)
-			if err := r.store.PutObservationWindow(cmd.Context(), observation); err != nil {
-				return err
-			}
-			if err := r.store.ReplaceEvidenceProjection(
+			observation, err = persistObservation(
 				cmd.Context(),
-				evidencepkg.Observation(observation),
-			); err != nil {
+				r,
+				observation,
+				incidentID,
+				observationID,
+			)
+			if err != nil {
 				return err
 			}
 
@@ -794,6 +784,185 @@ func newTelemetryReplayCommand() *cobra.Command {
 	cmd.Flags().StringVar(&observationID, "id", "", "override the deterministic observation ID")
 	cmd.Flags().BoolVar(&outputJSON, "json", false, "write the stored observation as JSON")
 	return cmd
+}
+
+func newTelemetryPrometheusCommand() *cobra.Command {
+	var queryName string
+	var serviceKey string
+	var startValue string
+	var endValue string
+	var stepValue string
+	var incidentID string
+	var observationID string
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "query-prometheus",
+		Short: "Capture a cataloged PromQL query over a bounded time window",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if strings.TrimSpace(queryName) == "" {
+				return errors.New("--query is required")
+			}
+			if strings.TrimSpace(serviceKey) == "" {
+				return errors.New("--service is required")
+			}
+			start, err := parseTelemetryTime("--start", startValue)
+			if err != nil {
+				return err
+			}
+			end, err := parseTelemetryTime("--end", endValue)
+			if err != nil {
+				return err
+			}
+			step, err := time.ParseDuration(stepValue)
+			if err != nil {
+				return fmt.Errorf("parse --step as a duration: %w", err)
+			}
+
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			queries, err := r.store.QueryDefinitions(cmd.Context(), domain.QueryFilter{
+				WorkspaceID: r.cfg.Catalog.WorkspaceID,
+				ProjectID:   r.cfg.Catalog.ProjectID,
+				ServiceKey:  serviceKey,
+				Language:    domain.QueryLanguagePromQL,
+			})
+			if err != nil {
+				return err
+			}
+			query, err := selectCatalogQuery(queries, queryName)
+			if err != nil {
+				return err
+			}
+			prometheusConfig := r.cfg.Observability.Prometheus
+			source := telemetryprometheus.New(
+				prometheusConfig.URL,
+				os.Getenv(prometheusConfig.BearerTokenEnvironmentVariable),
+				query,
+				step,
+			)
+			observation, err := source.CaptureWindow(
+				cmd.Context(),
+				telemetry.TimeWindow{Start: start, End: end},
+				telemetry.Filter{ServiceKey: serviceKey},
+			)
+			if err != nil {
+				return err
+			}
+			observation, err = persistObservation(
+				cmd.Context(),
+				r,
+				observation,
+				incidentID,
+				observationID,
+			)
+			if err != nil {
+				return err
+			}
+			if outputJSON {
+				encoder := json.NewEncoder(cmd.OutOrStdout())
+				encoder.SetIndent("", "  ")
+				return encoder.Encode(observation)
+			}
+			fmt.Fprintf(
+				cmd.OutOrStdout(),
+				"Stored observation %s for %s (%s to %s)\n%s\n",
+				observation.ID,
+				observation.ServiceKey,
+				observation.StartTime.Format(time.RFC3339Nano),
+				observation.EndTime.Format(time.RFC3339Nano),
+				observation.Summary,
+			)
+			if len(observation.UnmatchedSignals) > 0 {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"Unmatched catalog signals: %s\n",
+					strings.Join(observation.UnmatchedSignals, ", "),
+				)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&queryName, "query", "", "exact cataloged PromQL query name or ID")
+	cmd.Flags().StringVar(&serviceKey, "service", "", "service key to capture")
+	cmd.Flags().StringVar(&startValue, "start", "", "inclusive RFC3339 window start")
+	cmd.Flags().StringVar(&endValue, "end", "", "inclusive RFC3339 window end")
+	cmd.Flags().StringVar(&stepValue, "step", "30s", "Prometheus range-query resolution")
+	cmd.Flags().StringVar(&incidentID, "incident", "", "optional incident ID")
+	cmd.Flags().StringVar(&observationID, "id", "", "override the deterministic observation ID")
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write the stored observation as JSON")
+	return cmd
+}
+
+func selectCatalogQuery(
+	queries []domain.QueryDefinition,
+	name string,
+) (domain.QueryDefinition, error) {
+	var matches []domain.QueryDefinition
+	for _, query := range queries {
+		if query.ID == name {
+			return query, nil
+		}
+		if query.Name == name {
+			matches = append(matches, query)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return domain.QueryDefinition{}, fmt.Errorf(
+			"PromQL query %q was not found for the selected service",
+			name,
+		)
+	case 1:
+		return matches[0], nil
+	default:
+		ids := make([]string, 0, len(matches))
+		for _, match := range matches {
+			ids = append(ids, match.ID)
+		}
+		return domain.QueryDefinition{}, fmt.Errorf(
+			"PromQL query name %q is ambiguous; pass one matching ID to --query: %s",
+			name,
+			strings.Join(ids, ", "),
+		)
+	}
+}
+
+func persistObservation(
+	ctx context.Context,
+	r *runtime,
+	observation domain.ObservationWindow,
+	incidentID string,
+	observationID string,
+) (domain.ObservationWindow, error) {
+	observation.WorkspaceID = r.cfg.Catalog.WorkspaceID
+	observation.ProjectID = r.cfg.Catalog.ProjectID
+	observation.IncidentID = incidentID
+	if strings.TrimSpace(observationID) != "" {
+		observation.ID = observationID
+	}
+	definitions, err := r.store.SignalDefinitions(ctx, domain.CatalogFilter{
+		WorkspaceID: observation.WorkspaceID,
+		ProjectID:   observation.ProjectID,
+		ServiceKey:  observation.ServiceKey,
+	})
+	if err != nil {
+		return domain.ObservationWindow{}, err
+	}
+	telemetry.AlignCatalog(&observation, definitions)
+	if err := r.store.PutObservationWindow(ctx, observation); err != nil {
+		return domain.ObservationWindow{}, err
+	}
+	if err := r.store.ReplaceEvidenceProjection(
+		ctx,
+		evidencepkg.Observation(observation),
+	); err != nil {
+		return domain.ObservationWindow{}, err
+	}
+	return observation, nil
 }
 
 func newTelemetryShowCommand() *cobra.Command {

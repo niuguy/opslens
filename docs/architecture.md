@@ -86,7 +86,7 @@ call a database directly. Continuous raw telemetry remains in the observability
 backend. Durable stores receive compact observations and source links; only a
 short-retention demo/replay fallback may hold raw events.
 
-The first implemented adapter is deterministic JSONL replay:
+The deterministic offline adapter is JSONL replay:
 
 ```text
 JSONL log / metric / span events
@@ -103,6 +103,25 @@ SQLite observation_windows
 Raw JSONL lines are never inserted into documents, chunks, FTS, or vectors.
 Replaying the same file, service, and window produces the same default
 observation ID, making fixture-driven evaluation idempotent.
+
+The first HTTP adapter executes a cataloged PromQL definition:
+
+```text
+QueryDefinition(promql)
+        ↓ exact name/ID + service + start/end + step
+POST Prometheus /api/v1/query_range
+        ↓ bounded matrix response
+per-series min/max/average/p50/p95/last/count
+        ↓
+SQLite observation_windows + searchable compact projection
+```
+
+The adapter enforces window, point, series, sample, and response-size limits
+before persisting anything. It owns HTTP authentication and response decoding
+but never calls storage. The CLI adds workspace/project/incident scope, aligns
+captured metric names to the catalog, persists the `ObservationWindow`, and
+rebuilds its search projection. Exact PromQL and endpoint provenance are retained;
+raw samples are discarded after aggregation.
 
 ## Searchable evidence projection
 
@@ -184,11 +203,9 @@ multi-user deployments, higher write concurrency, and larger vector corpora.
 
 ## Next vertical slice
 
-1. Add bounded Prometheus range-query and Loki range-query adapters that consume
-   the checked-in query definitions and produce `ObservationWindow` values.
-2. Keep provider HTTP, authentication, limits, and response decoding outside the
-   store; persist only compact observations and source links.
-3. Add projection embedding metadata and controlled re-embedding.
-4. Add incident lifecycle commands around captured observations.
-5. Add a scenario runner with reversible command/HTTP fault controls.
-6. Evaluate retrieval against hidden scenario ground truth.
+1. Add a bounded Loki range-query adapter that consumes cataloged LogQL and
+   produces representative log fingerprints in an `ObservationWindow`.
+2. Add projection embedding metadata and controlled re-embedding.
+3. Add incident lifecycle commands around captured observations.
+4. Add a scenario runner with reversible command/HTTP fault controls.
+5. Evaluate retrieval against hidden scenario ground truth.

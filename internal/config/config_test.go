@@ -24,6 +24,11 @@ func TestDefaultUsesOpenAIWithoutStoringAKey(t *testing.T) {
 		cfg.Catalog.ProjectID != filepath.Base(root) {
 		t.Fatalf("unexpected catalog defaults: %+v", cfg.Catalog)
 	}
+	if cfg.Observability.Prometheus.URL != "http://localhost:9090" ||
+		cfg.Observability.Prometheus.BearerTokenEnvironmentVariable !=
+			"PROMETHEUS_BEARER_TOKEN" {
+		t.Fatalf("unexpected Prometheus defaults: %+v", cfg.Observability.Prometheus)
+	}
 	encoded, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -38,6 +43,17 @@ func TestDefaultUsesOpenAIWithoutStoringAKey(t *testing.T) {
 	}
 	if _, storesKey := openAIFields["apiKey"]; storesKey {
 		t.Fatalf("config stores an API key: %s", encoded)
+	}
+	var observabilityFields map[string]json.RawMessage
+	if err := json.Unmarshal(fields["observability"], &observabilityFields); err != nil {
+		t.Fatal(err)
+	}
+	var prometheusFields map[string]json.RawMessage
+	if err := json.Unmarshal(observabilityFields["prometheus"], &prometheusFields); err != nil {
+		t.Fatal(err)
+	}
+	if _, storesToken := prometheusFields["bearerToken"]; storesToken {
+		t.Fatalf("config stores a Prometheus bearer token: %s", encoded)
 	}
 }
 
@@ -65,5 +81,10 @@ func TestLoadFillsMissingOpenAIDefaults(t *testing.T) {
 		cfg.Catalog.WorkspaceID != "local" ||
 		cfg.Catalog.ProjectID != filepath.Base(root) {
 		t.Fatalf("catalog defaults not applied: %+v", cfg.Catalog)
+	}
+	if cfg.Observability.Prometheus.URL != "http://localhost:9090" ||
+		cfg.Observability.Prometheus.BearerTokenEnvironmentVariable !=
+			"PROMETHEUS_BEARER_TOKEN" {
+		t.Fatalf("Prometheus defaults not applied: %+v", cfg.Observability.Prometheus)
 	}
 }

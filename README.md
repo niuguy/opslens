@@ -18,11 +18,11 @@ backend can be added in phase two without changing the CLI or ingestion model.
 
 ## Status
 
-This is an MVP. It supports a complete local document RAG path, but it does not
-yet capture live telemetry or run fault-injection scenarios. It supports a
-checked-in service, telemetry-signal, and PromQL/LogQL query catalog, which is
-the static context that future bounded live queries will join during incident
-investigation.
+This is an MVP. It supports a complete local document RAG path and bounded
+Prometheus range-query capture, but it does not yet query Loki/traces or run
+fault-injection scenarios. Its checked-in service, telemetry-signal, and
+PromQL/LogQL query catalog provides the static context joined to incident-time
+observations.
 
 ## Build
 
@@ -158,6 +158,47 @@ checked-in manifest remains portable:
 }
 ```
 
+Configure the Prometheus-compatible HTTP endpoint without storing its bearer
+token:
+
+```json
+{
+  "observability": {
+    "prometheus": {
+      "url": "http://localhost:9090",
+      "bearerTokenEnvironmentVariable": "PROMETHEUS_BEARER_TOKEN"
+    }
+  }
+}
+```
+
+## Bounded Prometheus telemetry
+
+Execute one cataloged PromQL definition over an explicit inclusive time window:
+
+```bash
+export PROMETHEUS_BEARER_TOKEN="optional-token"
+opslens telemetry query-prometheus \
+  --query "payment failure rate" \
+  --service shop/payment \
+  --start 2026-07-26T09:00:00Z \
+  --end 2026-07-26T09:10:00Z \
+  --step 30s \
+  --incident incident-123
+```
+
+The command posts a range query to `/api/v1/query_range`, accepts matrix float
+samples, and stores per-series min/max/average/p50/p95/last/count summaries.
+It preserves the exact PromQL, endpoint, query-definition ID, service, step, and
+time window. Raw response samples are not copied into SQLite or the search
+index.
+
+Capture is deliberately bounded to 24 hours, 10,000 requested points per series,
+200 returned series, 100,000 samples, and an 8 MiB response. Native histogram
+samples are rejected with an explicit error until their compact representation
+is designed. Query names that are ambiguous can be replaced with the exact
+query-definition ID shown by `catalog list --json`.
+
 ## Bounded JSONL telemetry replay
 
 JSONL replay provides deterministic incident evidence without a live
@@ -254,6 +295,7 @@ opslens stats                  Display index size and embedding coverage
 opslens catalog build          Reconcile the checked-in service manifest
 opslens catalog import-prometheus  Import a checked-in Prometheus rule file
 opslens catalog list           List cataloged services, signals, and queries
+opslens telemetry query-prometheus  Capture a bounded cataloged PromQL query
 opslens telemetry replay       Capture a bounded JSONL observation
 opslens telemetry show         Show one stored observation
 ```
@@ -313,8 +355,9 @@ The integration suite runs the Cobra commands in-process against SQLite and a
 deterministic fake OpenAI HTTP server. The end-to-end suite builds the real
 binary and verifies `init`, `doctor`, incremental ingestion, hybrid search, and
 cited answers through the same fake API. It also verifies catalog build/list,
-Prometheus rule import, query search, and bounded JSONL replay without making
-model requests. Neither suite makes billable OpenAI requests.
+Prometheus rule import, query search, bounded Prometheus HTTP capture, and JSONL
+replay without making model requests. Neither suite makes billable OpenAI
+requests or contacts a real observability backend.
 
 See [docs/architecture.md](docs/architecture.md) for package boundaries and the
 MongoDB phase-two plan.

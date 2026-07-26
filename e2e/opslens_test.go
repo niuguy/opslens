@@ -3,6 +3,9 @@ package e2e_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,14 +28,50 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 
 	fakeOpenAI := testutil.NewOpenAIServer()
 	defer fakeOpenAI.Close()
+	prometheusRequests := 0
+	fakePrometheus := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		prometheusRequests++
+		if request.Method != http.MethodPost ||
+			request.URL.Path != "/api/v1/query_range" ||
+			request.Header.Get("Authorization") != "Bearer e2e-prometheus-token" {
+			t.Errorf("unexpected Prometheus request: %s %s auth=%q",
+				request.Method,
+				request.URL.Path,
+				request.Header.Get("Authorization"),
+			)
+		}
+		if err := request.ParseForm(); err != nil {
+			t.Error(err)
+		}
+		if request.Form.Get("query") != "sum(rate(payment_request_failures_total[5m]))" {
+			t.Errorf("unexpected Prometheus query: %v", request.Form)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(writer, `{
+  "status": "success",
+  "data": {
+    "resultType": "matrix",
+    "result": [{
+      "metric": {"__name__": "payment_request_failures_total", "status": "unavailable"},
+      "values": [[1785056400, "3"], [1785056430, "9"], [1785056460, "6"]]
+    }]
+  }
+}`)
+	}))
+	defer fakePrometheus.Close()
 	environment := environmentWith("OPENAI_API_KEY", testutil.TestAPIKey)
+	environment = setEnvironment(
+		environment,
+		"PROMETHEUS_BEARER_TOKEN",
+		"e2e-prometheus-token",
+	)
 
 	project := createE2EProject(t)
 	initOutput := runBinary(t, binary, repoRoot, environment, "init", project)
 	if !strings.Contains(initOutput, "Initialized OpsLens") {
 		t.Fatalf("unexpected init output:\n%s", initOutput)
 	}
-	configureE2EOpenAI(t, project, fakeOpenAI.URL())
+	configureE2EProviders(t, project, fakeOpenAI.URL(), fakePrometheus.URL)
 
 	doctor := runBinary(t, binary, project, environment, "doctor")
 	if !strings.Contains(doctor, "ok  openai") ||
@@ -87,7 +126,7 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 
 	writeE2ECatalogManifest(t, project)
 	catalogBuild := runBinary(t, binary, project, environment, "catalog", "build")
-	if !strings.Contains(catalogBuild, "1 service, 2 signals, and 1 query") {
+	if !strings.Contains(catalogBuild, "1 service, 2 signals, and 2 queries") {
 		t.Fatalf("unexpected catalog build output:\n%s", catalogBuild)
 	}
 	catalogJSON := runBinary(t, binary, project, environment,
@@ -106,7 +145,7 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		catalog.ProjectID == "" ||
 		len(catalog.Services) != 1 ||
 		len(catalog.Signals) != 2 ||
-		len(catalog.Queries) != 1 ||
+		len(catalog.Queries) != 2 ||
 		catalog.Queries[0].Language != domain.QueryLanguageLogQL ||
 		catalog.Signals[0].Source.Path != "opslens.catalog.json" {
 		t.Fatalf("unexpected catalog output: %+v", catalog)
@@ -173,8 +212,37 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		queryResults[0].StartLine <= 1 {
 		t.Fatalf("unexpected Prometheus query search: %+v", queryResults)
 	}
+	prometheusJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"telemetry", "query-prometheus",
+		"--query", "payment failure rate",
+		"--service", "shop/payment",
+		"--start", "2026-07-26T09:00:00Z",
+		"--end", "2026-07-26T09:01:00Z",
+		"--step", "30s",
+		"--incident", "incident-prometheus-e2e",
+		"--id", "prometheus-e2e",
+		"--json",
+	)
+	var prometheusObservation domain.ObservationWindow
+	if err := json.Unmarshal([]byte(prometheusJSON), &prometheusObservation); err != nil {
+		t.Fatalf("decode Prometheus observation: %v\n%s", err, prometheusJSON)
+	}
+	if prometheusRequests != 1 ||
+		prometheusObservation.ID != "prometheus-e2e" ||
+		prometheusObservation.Provider != "prometheus" ||
+		prometheusObservation.IncidentID != "incident-prometheus-e2e" ||
+		len(prometheusObservation.MetricSummaries) != 1 ||
+		prometheusObservation.MetricSummaries[0].Average != 6 ||
+		prometheusObservation.MetricSummaries[0].SampleCount != 3 ||
+		len(prometheusObservation.UnmatchedSignals) != 0 {
+		t.Fatalf("unexpected Prometheus observation: %+v", prometheusObservation)
+	}
 	if afterCatalog := fakeOpenAI.Counts(); afterCatalog != counts {
-		t.Fatalf("catalog commands unexpectedly called OpenAI: before=%+v after=%+v", counts, afterCatalog)
+		t.Fatalf("catalog/telemetry commands unexpectedly called OpenAI: before=%+v after=%+v", counts, afterCatalog)
 	}
 
 	writeE2ETelemetryJSONL(t, project)
@@ -297,7 +365,7 @@ payment-service reachability before changing retry settings.`,
 	return project
 }
 
-func configureE2EOpenAI(t *testing.T, project, url string) {
+func configureE2EProviders(t *testing.T, project, openAIURL, prometheusURL string) {
 	t.Helper()
 	path := filepath.Join(project, ".opslens", "config.json")
 	data, err := os.ReadFile(path)
@@ -318,9 +386,18 @@ func configureE2EOpenAI(t *testing.T, project, url string) {
 	if openAI["apiKeyEnvironmentVariable"] != "OPENAI_API_KEY" {
 		t.Fatalf("unexpected API key configuration: %+v", openAI)
 	}
-	openAI["url"] = url
+	openAI["url"] = openAIURL
 	openAI["embeddingModel"] = testutil.TestEmbeddingModel
 	openAI["responseModel"] = testutil.TestResponseModel
+	observability, ok := cfg["observability"].(map[string]any)
+	if !ok {
+		t.Fatalf("generated config has no observability object: %s", data)
+	}
+	prometheus, ok := observability["prometheus"].(map[string]any)
+	if !ok {
+		t.Fatalf("generated config has no Prometheus object: %s", data)
+	}
+	prometheus["url"] = prometheusURL
 	updated, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -354,6 +431,13 @@ func writeE2ECatalogManifest(t *testing.T, project string) {
       }
     ],
     "queries": [
+      {
+        "name": "payment failure rate",
+        "language": "promql",
+        "provider": "prometheus",
+        "purpose": "incident",
+        "query": "sum(rate(payment_request_failures_total[5m]))"
+      },
       {
         "name": "payment connection errors",
         "language": "logql",
@@ -435,4 +519,15 @@ func environmentWith(name, value string) []string {
 		}
 	}
 	return append(environment, prefix+value)
+}
+
+func setEnvironment(environment []string, name, value string) []string {
+	prefix := name + "="
+	updated := make([]string, 0, len(environment)+1)
+	for _, entry := range environment {
+		if !strings.HasPrefix(entry, prefix) {
+			updated = append(updated, entry)
+		}
+	}
+	return append(updated, prefix+value)
 }

@@ -26,6 +26,18 @@ opslens search --mode lexical --evidence-kind query \
   CheckoutPaymentFailuresHigh
 ```
 
+With `.opslens/config.json` pointed at a Prometheus-compatible endpoint, capture
+the cataloged metric query over a bounded window:
+
+```bash
+opslens telemetry query-prometheus \
+  --query "checkout payment failure rate" \
+  --service shop/checkout \
+  --start 2026-07-26T09:00:00Z \
+  --end 2026-07-26T09:10:00Z \
+  --step 30s
+```
+
 `incident.jsonl` is a deterministic bounded telemetry replay fixture. It contains
 duplicate checkout error logs and payment-failure metric samples. Capture only
 the compact observation:

@@ -15,6 +15,7 @@ func TestAlignCatalogFindsCapturedSignalsWithoutDefinitions(t *testing.T) {
 		},
 		MetricSummaries: []domain.MetricSummary{
 			{Name: "payment_request_failures_total"},
+			{Name: "PaymentFailuresHigh"},
 		},
 		TraceReferences: []domain.TraceReference{
 			{Name: "payment.process"},
@@ -23,6 +24,7 @@ func TestAlignCatalogFindsCapturedSignalsWithoutDefinitions(t *testing.T) {
 	definitions := []domain.SignalDefinition{
 		{Kind: domain.SignalKindLog, Name: "payment_connection_refused"},
 		{Kind: domain.SignalKindMetric, Name: "payment_request_failures_total"},
+		{Kind: domain.SignalKindAlert, Name: "PaymentFailuresHigh"},
 		{Kind: domain.SignalKindSpan, Name: "payment.process"},
 	}
 

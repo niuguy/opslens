@@ -39,6 +39,11 @@ func AlignCatalog(window *domain.ObservationWindow, definitions []domain.SignalD
 	known := make(map[string]struct{}, len(definitions))
 	for _, definition := range definitions {
 		known[signalKey(definition.Kind, definition.Name)] = struct{}{}
+		if definition.Kind == domain.SignalKindAlert {
+			// Prometheus evaluates an alert expression as metric series. Treat a
+			// result named after its alert definition as catalog-aligned.
+			known[signalKey(domain.SignalKindMetric, definition.Name)] = struct{}{}
+		}
 	}
 	captured := make(map[string]struct{})
 	for _, log := range window.RepresentativeLogs {

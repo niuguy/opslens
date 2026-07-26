@@ -11,12 +11,13 @@ import (
 const directoryName = ".opslens"
 
 type Config struct {
-	Project   ProjectConfig   `json:"project"`
-	Storage   StorageConfig   `json:"storage"`
-	OpenAI    OpenAIConfig    `json:"openai"`
-	Catalog   CatalogConfig   `json:"catalog"`
-	Ingestion IngestionConfig `json:"ingestion"`
-	Retrieval RetrievalConfig `json:"retrieval"`
+	Project       ProjectConfig       `json:"project"`
+	Storage       StorageConfig       `json:"storage"`
+	OpenAI        OpenAIConfig        `json:"openai"`
+	Catalog       CatalogConfig       `json:"catalog"`
+	Observability ObservabilityConfig `json:"observability"`
+	Ingestion     IngestionConfig     `json:"ingestion"`
+	Retrieval     RetrievalConfig     `json:"retrieval"`
 }
 
 type ProjectConfig struct {
@@ -40,6 +41,15 @@ type CatalogConfig struct {
 	Manifest    string `json:"manifest"`
 	WorkspaceID string `json:"workspaceId"`
 	ProjectID   string `json:"projectId"`
+}
+
+type ObservabilityConfig struct {
+	Prometheus PrometheusConfig `json:"prometheus"`
+}
+
+type PrometheusConfig struct {
+	URL                            string `json:"url"`
+	BearerTokenEnvironmentVariable string `json:"bearerTokenEnvironmentVariable"`
 }
 
 type IngestionConfig struct {
@@ -70,6 +80,12 @@ func Default(root string) Config {
 			Manifest:    "opslens.catalog.json",
 			WorkspaceID: "local",
 			ProjectID:   filepath.Base(root),
+		},
+		Observability: ObservabilityConfig{
+			Prometheus: PrometheusConfig{
+				URL:                            "http://localhost:9090",
+				BearerTokenEnvironmentVariable: "PROMETHEUS_BEARER_TOKEN",
+			},
 		},
 		Ingestion: IngestionConfig{
 			MaxFileBytes: 512 * 1024,
@@ -122,6 +138,14 @@ func Load(start string) (Config, string, error) {
 	}
 	if cfg.Catalog.ProjectID == "" {
 		cfg.Catalog.ProjectID = catalogDefaults.ProjectID
+	}
+	prometheusDefaults := Default(root).Observability.Prometheus
+	if cfg.Observability.Prometheus.URL == "" {
+		cfg.Observability.Prometheus.URL = prometheusDefaults.URL
+	}
+	if cfg.Observability.Prometheus.BearerTokenEnvironmentVariable == "" {
+		cfg.Observability.Prometheus.BearerTokenEnvironmentVariable =
+			prometheusDefaults.BearerTokenEnvironmentVariable
 	}
 	if cfg.Storage.Driver != "sqlite" {
 		return Config{}, "", fmt.Errorf("unsupported storage driver %q", cfg.Storage.Driver)

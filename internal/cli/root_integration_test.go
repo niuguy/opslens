@@ -30,7 +30,7 @@ func TestCLIIntegrationOpenAIWorkflow(t *testing.T) {
 	for _, expected := range []string{
 		"ok  openai",
 		"ok  embedding " + testutil.TestEmbeddingModel,
-		"ok  response  " + testutil.TestResponseModel,
+		"ok  answer    " + testutil.TestResponseModel,
 	} {
 		if !strings.Contains(doctor, expected) {
 			t.Fatalf("doctor output missing %q:\n%s", expected, doctor)
@@ -852,9 +852,18 @@ func configureTestOpenAI(t *testing.T, project, url string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.OpenAI.URL = url
-	cfg.OpenAI.EmbeddingModel = testutil.TestEmbeddingModel
-	cfg.OpenAI.ResponseModel = testutil.TestResponseModel
+	openAI := cfg.Providers["openai"]
+	openAI.URL = url
+	cfg.Providers["openai"] = openAI
+	cfg.Models.Embedding = config.ModelSelection{
+		Provider: "openai",
+		Model:    testutil.TestEmbeddingModel,
+	}
+	cfg.Models.Answer = config.ModelSelection{
+		Provider: "openai",
+		Model:    testutil.TestResponseModel,
+	}
+	cfg.Models.Agent = cfg.Models.Answer
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		t.Fatal(err)

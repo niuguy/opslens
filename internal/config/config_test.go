@@ -7,17 +7,27 @@ import (
 	"testing"
 )
 
-func TestDefaultUsesOpenAIWithoutStoringAKey(t *testing.T) {
+func TestDefaultUsesProviderNeutralModelsWithoutStoringKeys(t *testing.T) {
 	root := t.TempDir()
 	cfg := Default(root)
-	if cfg.OpenAI.URL != "https://api.openai.com/v1" {
-		t.Fatalf("OpenAI URL = %q", cfg.OpenAI.URL)
+	if cfg.Version != CurrentConfigVersion {
+		t.Fatalf("config version = %d", cfg.Version)
 	}
-	if cfg.OpenAI.APIKeyEnvironmentVariable != "OPENAI_API_KEY" {
-		t.Fatalf("API key environment variable = %q", cfg.OpenAI.APIKeyEnvironmentVariable)
+	openAI := cfg.Providers["openai"]
+	if openAI.URL != "https://api.openai.com/v1" {
+		t.Fatalf("OpenAI URL = %q", openAI.URL)
 	}
-	if cfg.OpenAI.EmbeddingModel != "text-embedding-3-small" || cfg.OpenAI.ResponseModel == "" {
-		t.Fatalf("unexpected OpenAI models: %+v", cfg.OpenAI)
+	if openAI.APIKeyEnvironmentVariable != "OPENAI_API_KEY" {
+		t.Fatalf("API key environment variable = %q", openAI.APIKeyEnvironmentVariable)
+	}
+	if cfg.Providers["anthropic"].APIKeyEnvironmentVariable != "ANTHROPIC_API_KEY" {
+		t.Fatalf("unexpected Anthropic provider: %+v", cfg.Providers["anthropic"])
+	}
+	if cfg.Models.Embedding.Provider != "openai" ||
+		cfg.Models.Embedding.Model != "text-embedding-3-small" ||
+		cfg.Models.Answer.Model == "" ||
+		cfg.Models.Agent.Model == "" {
+		t.Fatalf("unexpected model selections: %+v", cfg.Models)
 	}
 	if cfg.Catalog.Manifest != "opslens.catalog.json" ||
 		cfg.Catalog.WorkspaceID != "local" ||
@@ -44,12 +54,17 @@ func TestDefaultUsesOpenAIWithoutStoringAKey(t *testing.T) {
 	if err := json.Unmarshal(encoded, &fields); err != nil {
 		t.Fatal(err)
 	}
-	var openAIFields map[string]json.RawMessage
-	if err := json.Unmarshal(fields["openai"], &openAIFields); err != nil {
+	if _, hasLegacyOpenAI := fields["openai"]; hasLegacyOpenAI {
+		t.Fatalf("new config contains legacy openai section: %s", encoded)
+	}
+	var providers map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(fields["providers"], &providers); err != nil {
 		t.Fatal(err)
 	}
-	if _, storesKey := openAIFields["apiKey"]; storesKey {
-		t.Fatalf("config stores an API key: %s", encoded)
+	for name, providerFields := range providers {
+		if _, storesKey := providerFields["apiKey"]; storesKey {
+			t.Fatalf("provider %q stores an API key: %s", name, encoded)
+		}
 	}
 	var observabilityFields map[string]json.RawMessage
 	if err := json.Unmarshal(fields["observability"], &observabilityFields); err != nil {
@@ -73,7 +88,7 @@ func TestDefaultUsesOpenAIWithoutStoringAKey(t *testing.T) {
 	}
 }
 
-func TestLoadFillsMissingOpenAIDefaults(t *testing.T) {
+func TestLoadMigratesLegacyOpenAIConfiguration(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, directoryName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -81,7 +96,13 @@ func TestLoadFillsMissingOpenAIDefaults(t *testing.T) {
 	}
 	data := `{
   "project": {"name": "legacy", "root": "."},
-  "storage": {"driver": "sqlite", "path": ".opslens/opslens.db"}
+  "storage": {"driver": "sqlite", "path": ".opslens/opslens.db"},
+  "openai": {
+    "url": "http://openai.test/v1",
+    "apiKeyEnvironmentVariable": "TEST_OPENAI_KEY",
+    "embeddingModel": "legacy-embedding",
+    "responseModel": "legacy-response"
+  }
 }`
 	if err := os.WriteFile(ConfigPath(root), []byte(data), 0o600); err != nil {
 		t.Fatal(err)
@@ -90,8 +111,18 @@ func TestLoadFillsMissingOpenAIDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.OpenAI.APIKeyEnvironmentVariable != "OPENAI_API_KEY" || cfg.OpenAI.EmbeddingModel == "" || cfg.OpenAI.ResponseModel == "" {
-		t.Fatalf("OpenAI defaults not applied: %+v", cfg.OpenAI)
+	if cfg.Version != CurrentConfigVersion || cfg.LegacyOpenAI != nil {
+		t.Fatalf("legacy config was not upgraded in memory: %+v", cfg)
+	}
+	openAI := cfg.Providers["openai"]
+	if openAI.URL != "http://openai.test/v1" ||
+		openAI.APIKeyEnvironmentVariable != "TEST_OPENAI_KEY" {
+		t.Fatalf("legacy OpenAI provider not migrated: %+v", openAI)
+	}
+	if cfg.Models.Embedding != (ModelSelection{Provider: "openai", Model: "legacy-embedding"}) ||
+		cfg.Models.Answer != (ModelSelection{Provider: "openai", Model: "legacy-response"}) ||
+		cfg.Models.Agent != (ModelSelection{Provider: "openai", Model: "legacy-response"}) {
+		t.Fatalf("legacy OpenAI models not migrated: %+v", cfg.Models)
 	}
 	if cfg.Catalog.Manifest != "opslens.catalog.json" ||
 		cfg.Catalog.WorkspaceID != "local" ||
@@ -109,5 +140,24 @@ func TestLoadFillsMissingOpenAIDefaults(t *testing.T) {
 		cfg.Observability.Loki.UsernameEnvironmentVariable != "LOKI_USERNAME" ||
 		cfg.Observability.Loki.PasswordEnvironmentVariable != "LOKI_PASSWORD" {
 		t.Fatalf("Loki defaults not applied: %+v", cfg.Observability.Loki)
+	}
+}
+
+func TestLoadRejectsUnknownFutureConfigVersion(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, directoryName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data := `{
+  "version": 99,
+  "project": {"name": "future", "root": "."},
+  "storage": {"driver": "sqlite", "path": ".opslens/opslens.db"}
+}`
+	if err := os.WriteFile(ConfigPath(root), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Load(root); err == nil {
+		t.Fatal("expected unsupported config version error")
 	}
 }

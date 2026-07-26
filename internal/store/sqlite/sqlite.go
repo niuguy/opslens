@@ -38,8 +38,7 @@ func Open(path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-func (s *Store) Migrate(ctx context.Context) error {
-	const schema = `
+const baseSchema = `
 CREATE TABLE IF NOT EXISTS documents (
   id TEXT PRIMARY KEY,
   path TEXT NOT NULL UNIQUE,
@@ -248,8 +247,70 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_evidence_fts USING fts5(
   tokenize='unicode61'
 );
 `
-	_, err := s.db.ExecContext(ctx, schema)
-	return err
+
+type schemaMigration struct {
+	Version int
+	Name    string
+	Schema  string
+}
+
+var schemaMigrations = []schemaMigration{
+	{Version: 1, Name: "initial_schema", Schema: baseSchema},
+	{
+		Version: 2,
+		Name:    "incident_answer_provider",
+		Schema:  `ALTER TABLE incident_answers ADD COLUMN provider TEXT NOT NULL DEFAULT 'openai';`,
+	},
+}
+
+func (s *Store) Migrate(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  applied_at TEXT NOT NULL
+)`); err != nil {
+		return fmt.Errorf("create schema migrations table: %w", err)
+	}
+	for _, migration := range schemaMigrations {
+		var applied int
+		if err := s.db.QueryRowContext(
+			ctx,
+			`SELECT COUNT(*) FROM schema_migrations WHERE version = ?`,
+			migration.Version,
+		).Scan(&applied); err != nil {
+			return fmt.Errorf("check schema migration %d: %w", migration.Version, err)
+		}
+		if applied > 0 {
+			continue
+		}
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("begin schema migration %d: %w", migration.Version, err)
+		}
+		if _, err := tx.ExecContext(ctx, migration.Schema); err != nil {
+			tx.Rollback()
+			return fmt.Errorf(
+				"apply schema migration %d (%s): %w",
+				migration.Version,
+				migration.Name,
+				err,
+			)
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO schema_migrations(version, name, applied_at)
+VALUES(?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`,
+			migration.Version,
+			migration.Name,
+		); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("record schema migration %d: %w", migration.Version, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit schema migration %d: %w", migration.Version, err)
+		}
+	}
+	return nil
 }
 
 func (s *Store) DocumentHash(ctx context.Context, path string) (string, bool, error) {

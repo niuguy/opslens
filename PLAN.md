@@ -24,7 +24,8 @@ Implemented and verified:
 - One CGo-free Go binary using Go 1.25.
 - Cobra command tree.
 - Project initialization into `.opslens/`.
-- SQLite schema and migrations.
+- Numbered SQLite schema migrations with adoption of existing unversioned
+  databases.
 - SQLite FTS5 lexical search.
 - Exact cosine vector search over float32 BLOBs in Go.
 - Reciprocal-rank fusion for hybrid retrieval.
@@ -66,7 +67,12 @@ Implemented and verified:
 - Incident-scoped answer assembly that guarantees lifecycle and every attached
   observation, then adds relevant catalog and runbook evidence.
 - Durable incident-answer provenance recording the model, retrieval mode, exact
-  evidence references, and observation IDs supplied to OpenAI.
+  evidence references, and observation IDs supplied to the answer provider.
+- Versioned, provider-neutral model configuration with independent embedding,
+  answer, and agent roles, OpenAI and Anthropic provider entries, and in-memory
+  migration of legacy OpenAI configuration.
+- Provider-neutral embedding, generation, and multi-turn agent/tool contracts.
+  OpenAI remains the implemented embedding and answer adapter.
 - Backend-neutral `store.Store` interface for the future MongoDB adapter.
 
 Current commands:
@@ -226,7 +232,8 @@ docs/architecture.md                 architecture and MongoDB boundary
   provider, but not yet by arbitrary time range.
 - Manifest citations currently reference the complete manifest line range rather
   than the individual service or signal object.
-- No migrations table/versioning mechanism beyond idempotent schema creation.
+- Investigation sessions and tool trajectories are not persisted yet.
+- The Anthropic agent adapter and agent runner are not implemented yet.
 - No release automation or signed cross-platform artifacts.
 - The module path is currently `github.com/feng/opslens`; confirm it before public
   release.
@@ -512,10 +519,15 @@ Implementation started on 2026-07-26:
   SQLite persistence, and `incident show` answer history. Integration and
   built-binary E2E tests prove exact observation/document/catalog provenance.
 
-Next executable step: add a bounded trace-reference adapter for an existing
-Tempo or Jaeger API. Preserve only representative trace/span summaries and
-source links in `ObservationWindow`, then attach them through the same incident
-assembly and answer-provenance path.
+Next executable step: move incident assembly and answer persistence behind
+reusable application services, then add investigation-session persistence and
+an intake path for `opslens inv [symptom]`/stdin. The first agent tools should be
+read-only catalog and historical-incident retrieval. An investigation does not
+implicitly become an incident: after reviewing the findings, the user chooses
+session-only, incident, remediation issue, or both, and selects the issue kind
+and target system. All record creation remains an explicit authorized action.
+Add the Anthropic adapter against the same provider-neutral agent conformance
+suite before live Loki/metric tools.
 
 ## Controlled incident lab
 
@@ -566,12 +578,16 @@ services                 canonical service identities and ownership
 signal_definitions       log, metric, span, and alert definitions
 documents / chunks       existing documentation and code evidence
 query_definitions        checked-in PromQL, LogQL, trace, and dashboard queries
-incidents                incident lifecycle and conclusions
-incident_answers         generated answers and exact evidence provenance
-observation_windows      bounded, compact evidence captured from live sources
-evaluations              retrieval and answer-quality results
-conversations            optional shared investigation history
-search_documents         rebuildable projection for unified lexical/vector search
+incidents                 incident lifecycle and conclusions
+remediation_issues        bugs, tasks, follow-ups, or external issue references
+incident_answers          generated answers and exact evidence provenance
+observation_windows       bounded, compact evidence captured from live sources
+evaluations               retrieval and answer-quality results
+investigation_sessions    neutral investigation scope, state, and provider/model
+session_messages          provider-neutral user/assistant/tool content
+tool_executions           arguments, bounds, authorization, results, and latency
+investigation_outcomes    typed links from a session to incidents and/or issues
+search_documents          rebuildable projection for unified lexical/vector search
 telemetry_events_ephemeral  optional short-TTL replay or fallback data
 ```
 

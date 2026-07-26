@@ -57,10 +57,12 @@ func newRootCommand(version string) *cobra.Command {
 }
 
 type runtime struct {
-	cfg    config.Config
-	root   string
-	store  storepkg.OperationalStore
-	openai *model.OpenAI
+	cfg       config.Config
+	root      string
+	store     storepkg.OperationalStore
+	embedder  model.Embedder
+	generator model.Generator
+	models    model.Catalog
 }
 
 func openRuntime(ctx context.Context) (*runtime, error) {
@@ -80,14 +82,38 @@ func openRuntime(ctx context.Context) (*runtime, error) {
 		db.Close()
 		return nil, err
 	}
+	if cfg.Models.Embedding.Provider != "openai" {
+		db.Close()
+		return nil, fmt.Errorf(
+			"embedding provider %q is not supported yet",
+			cfg.Models.Embedding.Provider,
+		)
+	}
+	if cfg.Models.Answer.Provider != "openai" {
+		db.Close()
+		return nil, fmt.Errorf(
+			"answer provider %q is not supported yet",
+			cfg.Models.Answer.Provider,
+		)
+	}
+	openAIProvider, err := cfg.Provider("openai")
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	openAI := model.NewOpenAI(
+		openAIProvider.URL,
+		os.Getenv(openAIProvider.APIKeyEnvironmentVariable),
+		cfg.Models.Embedding.Model,
+		cfg.Models.Answer.Model,
+	)
 	return &runtime{
-		cfg: cfg, root: root, store: db,
-		openai: model.NewOpenAI(
-			cfg.OpenAI.URL,
-			os.Getenv(cfg.OpenAI.APIKeyEnvironmentVariable),
-			cfg.OpenAI.EmbeddingModel,
-			cfg.OpenAI.ResponseModel,
-		),
+		cfg:       cfg,
+		root:      root,
+		store:     db,
+		embedder:  openAI,
+		generator: openAI,
+		models:    openAI,
 	}, nil
 }
 
@@ -146,22 +172,26 @@ func newDoctorCommand() *cobra.Command {
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "ok  config    %s\n", config.ConfigPath(r.root))
 			fmt.Fprintf(cmd.OutOrStdout(), "ok  sqlite    %s (%d documents, %d chunks)\n", config.DatabasePath(r.root, r.cfg), stats.Documents, stats.Chunks)
-			if strings.TrimSpace(os.Getenv(r.cfg.OpenAI.APIKeyEnvironmentVariable)) == "" {
-				fmt.Fprintf(cmd.OutOrStdout(), "warn openai    %s is not set\n", r.cfg.OpenAI.APIKeyEnvironmentVariable)
+			provider, err := r.cfg.Provider(r.cfg.Models.Answer.Provider)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(os.Getenv(provider.APIKeyEnvironmentVariable)) == "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "warn %-9s %s is not set\n", r.cfg.Models.Answer.Provider, provider.APIKeyEnvironmentVariable)
 				fmt.Fprintln(cmd.OutOrStdout(), "     lexical search is ready; embeddings and ask require the OpenAI API")
 				return nil
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 3*time.Second)
 			defer cancel()
-			models, err := r.openai.Models(ctx)
+			models, err := r.models.Models(ctx)
 			if err != nil {
 				fmt.Fprintf(cmd.OutOrStdout(), "warn openai    %v\n", err)
 				fmt.Fprintln(cmd.OutOrStdout(), "     lexical search is ready; embeddings and ask require the OpenAI API")
 				return nil
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "ok  openai    %s (%d accessible models)\n", r.cfg.OpenAI.URL, len(models))
-			printModelStatus(cmd, "embedding", r.cfg.OpenAI.EmbeddingModel, models)
-			printModelStatus(cmd, "response", r.cfg.OpenAI.ResponseModel, models)
+			fmt.Fprintf(cmd.OutOrStdout(), "ok  %-9s %s (%d accessible models)\n", r.cfg.Models.Answer.Provider, provider.URL, len(models))
+			printModelStatus(cmd, "embedding", r.cfg.Models.Embedding.Model, models)
+			printModelStatus(cmd, "answer", r.cfg.Models.Answer.Model, models)
 			return nil
 		},
 	}
@@ -189,7 +219,7 @@ func newIngestCommand() *cobra.Command {
 			}
 			var embedder ingest.Embedder
 			if !noEmbeddings {
-				embedder = r.openai
+				embedder = r.embedder
 			}
 			report, err := ingest.Run(cmd.Context(), r.store, ingest.Options{
 				ProjectRoot: r.root, Source: source,
@@ -293,7 +323,7 @@ func newAskCommand() *cobra.Command {
 			if incidentID != "" && evidenceKind == "" && serviceKey == "" {
 				documents := retrieval.New(
 					r.store,
-					r.openai,
+					r.embedder,
 					r.cfg.Retrieval.LexicalWeight,
 					r.cfg.Retrieval.VectorWeight,
 					r.cfg.Retrieval.Candidates,
@@ -336,7 +366,7 @@ func newAskCommand() *cobra.Command {
 				return fmt.Errorf("no relevant evidence found; ingest documents, build the catalog, or capture telemetry first")
 			}
 			prompt := answerPrompt(args[0], results)
-			answer, err := r.openai.Generate(cmd.Context(), answerSystemPrompt, prompt)
+			answer, err := r.generator.Generate(cmd.Context(), answerSystemPrompt, prompt)
 			if err != nil {
 				return err
 			}
@@ -356,7 +386,8 @@ func newAskCommand() *cobra.Command {
 						IncidentID:     incidentID,
 						Question:       args[0],
 						Answer:         answer,
-						Model:          r.cfg.OpenAI.ResponseModel,
+						Provider:       r.cfg.Models.Answer.Provider,
+						Model:          r.cfg.Models.Answer.Model,
 						RetrievalMode:  mode,
 						Evidence:       references,
 						ObservationIDs: observationIDs,
@@ -395,7 +426,7 @@ func newRetrievalService(
 ) (*retrieval.Service, error) {
 	service := retrieval.New(
 		r.store,
-		r.openai,
+		r.embedder,
 		r.cfg.Retrieval.LexicalWeight,
 		r.cfg.Retrieval.VectorWeight,
 		r.cfg.Retrieval.Candidates,

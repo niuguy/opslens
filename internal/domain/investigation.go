@@ -21,6 +21,7 @@ type IncidentAnswer struct {
 	IncidentID     string              `json:"incidentId"`
 	Question       string              `json:"question"`
 	Answer         string              `json:"answer"`
+	Provider       string              `json:"provider"`
 	Model          string              `json:"model"`
 	RetrievalMode  string              `json:"retrievalMode"`
 	Evidence       []EvidenceReference `json:"evidence"`

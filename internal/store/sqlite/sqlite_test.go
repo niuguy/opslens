@@ -9,6 +9,69 @@ import (
 	"github.com/feng/opslens/internal/domain"
 )
 
+func TestMigrateTracksVersionsAndIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != len(schemaMigrations) {
+		t.Fatalf("migration count = %d, want %d", count, len(schemaMigrations))
+	}
+	var version int
+	var name, appliedAt string
+	if err := s.db.QueryRowContext(ctx, `
+SELECT version, name, applied_at
+FROM schema_migrations
+ORDER BY version DESC
+LIMIT 1`).Scan(&version, &name, &appliedAt); err != nil {
+		t.Fatal(err)
+	}
+	if version != 2 || name != "incident_answer_provider" || appliedAt == "" {
+		t.Fatalf("unexpected latest migration: version=%d name=%q appliedAt=%q", version, name, appliedAt)
+	}
+}
+
+func TestMigrateAdoptsExistingUnversionedSchema(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	if _, err := s.db.ExecContext(ctx, baseSchema); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var providerColumnCount int
+	if err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*)
+FROM pragma_table_info('incident_answers')
+WHERE name = 'provider'`).Scan(&providerColumnCount); err != nil {
+		t.Fatal(err)
+	}
+	if providerColumnCount != 1 {
+		t.Fatalf("provider column count = %d, want 1", providerColumnCount)
+	}
+}
+
 func TestStoreLexicalAndVectorSearch(t *testing.T) {
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "test.db"))

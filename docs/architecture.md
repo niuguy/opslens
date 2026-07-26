@@ -7,7 +7,7 @@ Files and source code
         ↓
 Deterministic line-aware chunking
         ↓
-Optional OpenAI batch embeddings
+Configured provider batch embeddings
         ↓
 SQLite documents + chunks
         ├── FTS5 lexical index
@@ -17,7 +17,7 @@ SQLite documents + chunks
                     ↓
         Reciprocal-rank fusion
                     ↓
-   OpenAI Responses answer + citations
+Configured answer model + citations
 ```
 
 Exact vector search currently scans embedded chunks in Go. This keeps the first
@@ -28,7 +28,8 @@ corpora make the exact scan too slow.
 ## Boundaries
 
 - `internal/ingest` owns file discovery, hashing, and chunk creation.
-- `internal/model` owns embedding and generation APIs.
+- `internal/model` owns provider-neutral embedding, generation, and agent-turn
+  contracts. Provider wire formats remain inside adapters.
 - `internal/store` defines small document, catalog, observation, and search
   capabilities.
 - `internal/store/sqlite` implements the MVP backend.
@@ -185,17 +186,81 @@ incident lifecycle + every compact observation
 question ───────────┴── relevant project documents + catalog evidence
                                             │
                                             ↓
-                                      OpenAI Responses
+                               configured answer provider
                                             │
                                             ↓
                          incident answer + exact evidence references
 ```
 
-The stored answer records model, retrieval mode, evidence kind/ID/source, and
-the observation IDs supplied to the model. This makes answer provenance
+The stored answer records provider, model, retrieval mode, evidence
+kind/ID/source, and the observation IDs supplied to the model. This makes answer provenance
 inspectable through `incident show --json` and gives SQLite and MongoDB the same
 conformance boundary. Raw provider responses remain outside both the prompt
 provenance record and durable storage.
+
+## Agent-driven investigation
+
+The interactive path is optimized for incident pressure and will be exposed as
+`opslens inv`, accepting a symptom, error text, log dump, or stdin without
+requiring an incident ID. It is session-first: evidence gathering can begin
+immediately without deciding what durable operational record the result will
+become.
+
+```text
+symptom / error / log dump / alert / follow-up
+                         ↓
+             intake normalization + redaction
+                         ↓
+             investigation session context
+               ├── current alert and user input
+               ├── service/signal/query catalog
+               ├── similar historical incidents
+               └── attached records, if selected
+                         ↓
+              provider-neutral agent runner
+               ├── retrieve knowledge/history
+               ├── query bounded Loki windows
+               ├── query bounded metric windows
+               ├── inspect observations
+               └── draft possible outcome records
+                         ↓
+            cited findings + tool trajectory
+                         ↓
+                 user disposition
+               ├── session only
+               ├── attach/create incident
+               ├── create remediation issue
+               └── both incident and issue
+```
+
+The runner depends on `model.AgentModel`, not OpenAI- or Anthropic-specific
+request types. Its messages, tool definitions, calls, results, stop reasons, and
+usage are backend-neutral. Provider adapters may retain an opaque continuation
+token as an optimization, but the durable message history remains portable so a
+session can change providers.
+
+Tools are registered independently of models and declare input schemas, bounds,
+side-effect level, and authorization policy. Retrieval and bounded telemetry
+queries are read-only. The agent may propose a record type and draft its
+essential fields, but the user selects the disposition, issue kind, and target
+system. Creating or updating an incident or remediation issue requires explicit
+confirmation. Telemetry adapters continue to return `ObservationWindow` values
+and never write storage directly; an application service validates and records
+tool outcomes.
+
+Investigation sessions are therefore not children of incidents. A session can
+link to zero or more typed outcomes. Incidents retain the operational timeline
+and impact; remediation issues retain work to be fixed, such as a bug, task,
+follow-up, or problem record. Shared evidence references connect both without
+collapsing them into one polymorphic source-of-truth record. External issue
+trackers can later be represented by provider, external ID, and URL while a
+small local issue record preserves the draft and provenance.
+
+SQLite schema changes are applied through numbered `schema_migrations`.
+Configuration is independently versioned. Model roles (`embedding`, `answer`,
+and `agent`) select a provider and model, while provider entries contain endpoint
+and credential-environment metadata. Legacy unversioned OpenAI configuration is
+upgraded in memory.
 
 ## Phase two: MongoDB
 
@@ -228,7 +293,9 @@ Stats
 
 Use typed collections for projects, services, signal definitions, query
 definitions, documents, chunks, incidents, incident answers, observation
-windows, and evaluations. Maintain a rebuildable `search_documents` projection
+windows, remediation issues, investigation sessions, session messages, tool
+executions, investigation outcome links, and evaluations. Maintain a rebuildable
+`search_documents` projection
 for unified lexical and semantic retrieval. Every shared record and search query
 is scoped by workspace and project; tenant filters are applied before ranking.
 
@@ -259,9 +326,14 @@ multi-user deployments, higher write concurrency, and larger vector corpora.
 
 ## Next vertical slice
 
-1. Add a bounded trace-reference adapter for an existing Tempo or Jaeger API.
-2. Add incident capture orchestration over selected cataloged queries.
-3. Add projection embedding metadata and controlled re-embedding.
-4. Add prompt-size budgeting while preserving explicit evidence provenance.
-5. Add a scenario runner with reversible command/HTTP fault controls.
-6. Evaluate retrieval against hidden scenario ground truth.
+1. Move incident assembly and persistence orchestration behind reusable
+   application services.
+2. Add an Anthropic adapter conformance suite for the provider-neutral agent
+   contract.
+3. Add investigation-session, message, tool-execution, and typed outcome-link
+   domain/store records without requiring an incident.
+4. Add intake normalization/redaction and `opslens inv [symptom]` with stdin.
+5. Add a bounded agent runner and read-only catalog/history tools.
+6. Add an explicit user-disposition step with authorized incident and remediation
+   issue creation, then Loki, metric, and alert-query tools.
+7. Add trajectory evaluation before traces, fault scenarios, or MongoDB.

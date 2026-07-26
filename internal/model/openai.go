@@ -20,6 +20,12 @@ type OpenAI struct {
 	client         *http.Client
 }
 
+var (
+	_ Embedder  = (*OpenAI)(nil)
+	_ Generator = (*OpenAI)(nil)
+	_ Catalog   = (*OpenAI)(nil)
+)
+
 func NewOpenAI(baseURL, apiKey, embeddingModel, responseModel string) *OpenAI {
 	return &OpenAI{
 		baseURL:        strings.TrimRight(baseURL, "/"),

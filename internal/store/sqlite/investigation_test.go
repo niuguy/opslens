@@ -31,6 +31,7 @@ func TestIncidentAnswerRoundTripAndScopeIsolation(t *testing.T) {
 		IncidentID:    incident.ID,
 		Question:      "What failed?",
 		Answer:        "Payment connectivity failed [1].",
+		Provider:      "openai",
 		Model:         "test-response-model",
 		RetrievalMode: "lexical",
 		Evidence: []domain.EvidenceReference{
@@ -59,6 +60,7 @@ func TestIncidentAnswerRoundTripAndScopeIsolation(t *testing.T) {
 	}
 	if len(answers) != 1 ||
 		answers[0].ID != answer.ID ||
+		answers[0].Provider != answer.Provider ||
 		len(answers[0].Evidence) != 1 ||
 		answers[0].Evidence[0].ObservationID != "capture-1" ||
 		len(answers[0].ObservationIDs) != 1 ||

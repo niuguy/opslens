@@ -563,9 +563,13 @@ func configureE2EProviders(
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	openAI, ok := cfg["openai"].(map[string]any)
+	providers, ok := cfg["providers"].(map[string]any)
 	if !ok {
-		t.Fatalf("generated config has no openai object: %s", data)
+		t.Fatalf("generated config has no providers object: %s", data)
+	}
+	openAI, ok := providers["openai"].(map[string]any)
+	if !ok {
+		t.Fatalf("generated config has no OpenAI provider: %s", data)
 	}
 	if _, storesKey := openAI["apiKey"]; storesKey {
 		t.Fatalf("generated config stores an API key: %s", data)
@@ -574,8 +578,22 @@ func configureE2EProviders(
 		t.Fatalf("unexpected API key configuration: %+v", openAI)
 	}
 	openAI["url"] = openAIURL
-	openAI["embeddingModel"] = testutil.TestEmbeddingModel
-	openAI["responseModel"] = testutil.TestResponseModel
+	models, ok := cfg["models"].(map[string]any)
+	if !ok {
+		t.Fatalf("generated config has no models object: %s", data)
+	}
+	for role, modelName := range map[string]string{
+		"embedding": testutil.TestEmbeddingModel,
+		"answer":    testutil.TestResponseModel,
+		"agent":     testutil.TestResponseModel,
+	} {
+		selection, ok := models[role].(map[string]any)
+		if !ok {
+			t.Fatalf("generated config has no %s model: %s", role, data)
+		}
+		selection["provider"] = "openai"
+		selection["model"] = modelName
+	}
 	observability, ok := cfg["observability"].(map[string]any)
 	if !ok {
 		t.Fatalf("generated config has no observability object: %s", data)

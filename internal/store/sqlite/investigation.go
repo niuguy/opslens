@@ -34,15 +34,16 @@ func (s *Store) PutIncidentAnswer(ctx context.Context, answer domain.IncidentAns
 	}
 	_, err = s.db.ExecContext(ctx, `
 INSERT INTO incident_answers(
-  workspace_id, project_id, id, incident_id, question, answer, model,
+  workspace_id, project_id, id, incident_id, question, answer, provider, model,
   retrieval_mode, evidence_json, observation_ids_json, created_at
-) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		answer.WorkspaceID,
 		answer.ProjectID,
 		answer.ID,
 		answer.IncidentID,
 		answer.Question,
 		answer.Answer,
+		answer.Provider,
 		answer.Model,
 		answer.RetrievalMode,
 		string(evidence),
@@ -65,7 +66,7 @@ func (s *Store) IncidentAnswers(
 		return nil, errors.New("incident answer workspace, project, and incident are required")
 	}
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, workspace_id, project_id, incident_id, question, answer, model,
+SELECT id, workspace_id, project_id, incident_id, question, answer, provider, model,
        retrieval_mode, evidence_json, observation_ids_json, created_at
 FROM incident_answers
 WHERE workspace_id = ? AND project_id = ? AND incident_id = ?
@@ -92,6 +93,7 @@ ORDER BY created_at, id`,
 			&answer.IncidentID,
 			&answer.Question,
 			&answer.Answer,
+			&answer.Provider,
 			&answer.Model,
 			&answer.RetrievalMode,
 			&evidence,
@@ -122,10 +124,11 @@ func validateIncidentAnswer(answer domain.IncidentAnswer) error {
 		strings.TrimSpace(answer.IncidentID) == "" ||
 		strings.TrimSpace(answer.Question) == "" ||
 		strings.TrimSpace(answer.Answer) == "" ||
+		strings.TrimSpace(answer.Provider) == "" ||
 		strings.TrimSpace(answer.Model) == "" ||
 		strings.TrimSpace(answer.RetrievalMode) == "" {
 		return errors.New(
-			"incident answer ID, scope, incident, question, answer, model, and retrieval mode are required",
+			"incident answer ID, scope, incident, question, answer, provider, model, and retrieval mode are required",
 		)
 	}
 	if answer.CreatedAt.IsZero() {

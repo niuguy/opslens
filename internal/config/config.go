@@ -8,16 +8,22 @@ import (
 	"path/filepath"
 )
 
-const directoryName = ".opslens"
+const (
+	directoryName        = ".opslens"
+	CurrentConfigVersion = 1
+)
 
 type Config struct {
+	Version       int                 `json:"version"`
 	Project       ProjectConfig       `json:"project"`
 	Storage       StorageConfig       `json:"storage"`
-	OpenAI        OpenAIConfig        `json:"openai"`
+	Models        ModelsConfig        `json:"models"`
+	Providers     map[string]Provider `json:"providers"`
 	Catalog       CatalogConfig       `json:"catalog"`
 	Observability ObservabilityConfig `json:"observability"`
 	Ingestion     IngestionConfig     `json:"ingestion"`
 	Retrieval     RetrievalConfig     `json:"retrieval"`
+	LegacyOpenAI  *OpenAIConfig       `json:"openai,omitempty"`
 }
 
 type ProjectConfig struct {
@@ -35,6 +41,22 @@ type OpenAIConfig struct {
 	APIKeyEnvironmentVariable string `json:"apiKeyEnvironmentVariable"`
 	EmbeddingModel            string `json:"embeddingModel"`
 	ResponseModel             string `json:"responseModel"`
+}
+
+type ModelsConfig struct {
+	Embedding ModelSelection `json:"embedding"`
+	Answer    ModelSelection `json:"answer"`
+	Agent     ModelSelection `json:"agent"`
+}
+
+type ModelSelection struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+}
+
+type Provider struct {
+	URL                       string `json:"url"`
+	APIKeyEnvironmentVariable string `json:"apiKeyEnvironmentVariable"`
 }
 
 type CatalogConfig struct {
@@ -77,13 +99,23 @@ type RetrievalConfig struct {
 
 func Default(root string) Config {
 	return Config{
+		Version: CurrentConfigVersion,
 		Project: ProjectConfig{Name: filepath.Base(root), Root: "."},
 		Storage: StorageConfig{Driver: "sqlite", Path: filepath.Join(directoryName, "opslens.db")},
-		OpenAI: OpenAIConfig{
-			URL:                       "https://api.openai.com/v1",
-			APIKeyEnvironmentVariable: "OPENAI_API_KEY",
-			EmbeddingModel:            "text-embedding-3-small",
-			ResponseModel:             "gpt-5.6-terra",
+		Models: ModelsConfig{
+			Embedding: ModelSelection{Provider: "openai", Model: "text-embedding-3-small"},
+			Answer:    ModelSelection{Provider: "openai", Model: "gpt-5.6-terra"},
+			Agent:     ModelSelection{Provider: "openai", Model: "gpt-5.6-terra"},
+		},
+		Providers: map[string]Provider{
+			"openai": {
+				URL:                       "https://api.openai.com/v1",
+				APIKeyEnvironmentVariable: "OPENAI_API_KEY",
+			},
+			"anthropic": {
+				URL:                       "https://api.anthropic.com",
+				APIKeyEnvironmentVariable: "ANTHROPIC_API_KEY",
+			},
 		},
 		Catalog: CatalogConfig{
 			Manifest:    "opslens.catalog.json",
@@ -132,20 +164,25 @@ func Load(start string) (Config, string, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, "", fmt.Errorf("decode config: %w", err)
 	}
-	openAIDefaults := Default(root).OpenAI
-	if cfg.OpenAI.URL == "" {
-		cfg.OpenAI.URL = openAIDefaults.URL
+	if cfg.Version < 0 || cfg.Version > CurrentConfigVersion {
+		return Config{}, "", fmt.Errorf(
+			"unsupported config version %d; this binary supports up to version %d",
+			cfg.Version,
+			CurrentConfigVersion,
+		)
 	}
-	if cfg.OpenAI.APIKeyEnvironmentVariable == "" {
-		cfg.OpenAI.APIKeyEnvironmentVariable = openAIDefaults.APIKeyEnvironmentVariable
+	defaults := Default(root)
+	if cfg.Providers == nil {
+		cfg.Providers = make(map[string]Provider)
 	}
-	if cfg.OpenAI.EmbeddingModel == "" {
-		cfg.OpenAI.EmbeddingModel = openAIDefaults.EmbeddingModel
+	if cfg.Version == 0 && cfg.LegacyOpenAI != nil {
+		migrateLegacyOpenAI(&cfg)
 	}
-	if cfg.OpenAI.ResponseModel == "" {
-		cfg.OpenAI.ResponseModel = openAIDefaults.ResponseModel
-	}
-	catalogDefaults := Default(root).Catalog
+	applyModelDefaults(&cfg, defaults)
+	cfg.Version = CurrentConfigVersion
+	cfg.LegacyOpenAI = nil
+
+	catalogDefaults := defaults.Catalog
 	if cfg.Catalog.Manifest == "" {
 		cfg.Catalog.Manifest = catalogDefaults.Manifest
 	}
@@ -155,7 +192,7 @@ func Load(start string) (Config, string, error) {
 	if cfg.Catalog.ProjectID == "" {
 		cfg.Catalog.ProjectID = catalogDefaults.ProjectID
 	}
-	prometheusDefaults := Default(root).Observability.Prometheus
+	prometheusDefaults := defaults.Observability.Prometheus
 	if cfg.Observability.Prometheus.URL == "" {
 		cfg.Observability.Prometheus.URL = prometheusDefaults.URL
 	}
@@ -163,7 +200,7 @@ func Load(start string) (Config, string, error) {
 		cfg.Observability.Prometheus.BearerTokenEnvironmentVariable =
 			prometheusDefaults.BearerTokenEnvironmentVariable
 	}
-	lokiDefaults := Default(root).Observability.Loki
+	lokiDefaults := defaults.Observability.Loki
 	if cfg.Observability.Loki.URL == "" {
 		cfg.Observability.Loki.URL = lokiDefaults.URL
 	}
@@ -183,10 +220,100 @@ func Load(start string) (Config, string, error) {
 		cfg.Observability.Loki.PasswordEnvironmentVariable =
 			lokiDefaults.PasswordEnvironmentVariable
 	}
-	if cfg.Storage.Driver != "sqlite" {
-		return Config{}, "", fmt.Errorf("unsupported storage driver %q", cfg.Storage.Driver)
+	if err := validate(cfg); err != nil {
+		return Config{}, "", err
 	}
 	return cfg, root, nil
+}
+
+func migrateLegacyOpenAI(cfg *Config) {
+	legacy := cfg.LegacyOpenAI
+	if legacy == nil {
+		return
+	}
+	provider := cfg.Providers["openai"]
+	if legacy.URL != "" {
+		provider.URL = legacy.URL
+	}
+	if legacy.APIKeyEnvironmentVariable != "" {
+		provider.APIKeyEnvironmentVariable = legacy.APIKeyEnvironmentVariable
+	}
+	cfg.Providers["openai"] = provider
+	if legacy.EmbeddingModel != "" {
+		cfg.Models.Embedding = ModelSelection{
+			Provider: "openai",
+			Model:    legacy.EmbeddingModel,
+		}
+	}
+	if legacy.ResponseModel != "" {
+		selection := ModelSelection{Provider: "openai", Model: legacy.ResponseModel}
+		cfg.Models.Answer = selection
+		cfg.Models.Agent = selection
+	}
+}
+
+func applyModelDefaults(cfg *Config, defaults Config) {
+	for name, fallback := range defaults.Providers {
+		provider := cfg.Providers[name]
+		if provider.URL == "" {
+			provider.URL = fallback.URL
+		}
+		if provider.APIKeyEnvironmentVariable == "" {
+			provider.APIKeyEnvironmentVariable = fallback.APIKeyEnvironmentVariable
+		}
+		cfg.Providers[name] = provider
+	}
+	applySelectionDefault(&cfg.Models.Embedding, defaults.Models.Embedding)
+	applySelectionDefault(&cfg.Models.Answer, defaults.Models.Answer)
+	applySelectionDefault(&cfg.Models.Agent, defaults.Models.Agent)
+}
+
+func applySelectionDefault(selection *ModelSelection, fallback ModelSelection) {
+	if selection.Provider == "" {
+		selection.Provider = fallback.Provider
+	}
+	if selection.Model == "" {
+		selection.Model = fallback.Model
+	}
+}
+
+func validate(cfg Config) error {
+	if cfg.Storage.Driver != "sqlite" {
+		return fmt.Errorf("unsupported storage driver %q", cfg.Storage.Driver)
+	}
+	roles := map[string]ModelSelection{
+		"embedding": cfg.Models.Embedding,
+		"answer":    cfg.Models.Answer,
+		"agent":     cfg.Models.Agent,
+	}
+	for role, selection := range roles {
+		if selection.Provider == "" || selection.Model == "" {
+			return fmt.Errorf("%s model provider and model are required", role)
+		}
+		provider, found := cfg.Providers[selection.Provider]
+		if !found {
+			return fmt.Errorf(
+				"%s model references unconfigured provider %q",
+				role,
+				selection.Provider,
+			)
+		}
+		if provider.URL == "" || provider.APIKeyEnvironmentVariable == "" {
+			return fmt.Errorf(
+				"provider %q URL and API key environment variable are required",
+				selection.Provider,
+			)
+		}
+	}
+	return nil
+}
+
+func (c Config) Provider(name string) (Provider, error) {
+	provider, found := c.Providers[name]
+	if !found {
+		return Provider{}, fmt.Errorf("model provider %q is not configured", name)
+	}
+	return provider, nil
 }
 
 func FindRoot(start string) (string, error) {

@@ -10,8 +10,8 @@ The first release uses:
 - SQLite FTS5 for lexical search.
 - Exact cosine vector search in Go for small and medium local indexes.
 - Reciprocal-rank fusion for hybrid search.
-- OpenAI embeddings and Responses APIs for optional semantic search and cited
-  answers.
+- Provider-neutral embedding, answer, and future agent model roles. The current
+  adapter uses OpenAI embeddings and Responses APIs.
 
 The storage and retrieval interfaces are intentionally separated so a MongoDB
 backend can be added in phase two without changing the CLI or ingestion model.
@@ -67,6 +67,41 @@ Configuration is written to `.opslens/config.json`. The database defaults to
 `.opslens/opslens.db`; add `.opslens/` to the project's `.gitignore`.
 The configuration stores only the API-key environment-variable name. OpsLens
 does not write the key to disk.
+
+Model roles are independent from provider connection settings:
+
+```json
+{
+  "version": 1,
+  "models": {
+    "embedding": {"provider": "openai", "model": "text-embedding-3-small"},
+    "answer": {"provider": "openai", "model": "gpt-5.6-terra"},
+    "agent": {"provider": "openai", "model": "gpt-5.6-terra"}
+  },
+  "providers": {
+    "openai": {
+      "url": "https://api.openai.com/v1",
+      "apiKeyEnvironmentVariable": "OPENAI_API_KEY"
+    },
+    "anthropic": {
+      "url": "https://api.anthropic.com",
+      "apiKeyEnvironmentVariable": "ANTHROPIC_API_KEY"
+    }
+  }
+}
+```
+
+Existing unversioned `openai` configuration is upgraded in memory when loaded.
+OpenAI remains the implemented embedding and answer adapter. The separate agent
+role and provider-neutral turn/tool contracts are the foundation for an
+Anthropic agent adapter; configuring that role does not yet enable an agent
+command.
+
+The planned interactive investigation command is session-first, not
+incident-first. After reviewing its findings, the user will choose whether to
+keep only the session, attach or create an incident, create a remediation issue
+of a selected kind, or record both. The agent may draft these records but will
+not choose or create one without confirmation.
 
 ## Service, signal, and query catalog
 
@@ -413,13 +448,13 @@ Indexing is content-hash based. Unchanged files do not get re-chunked or
 re-embedded. The original source remains authoritative; search results retain the
 file and line range needed for citations.
 
-## OpenAI data boundary
+## Model-provider data boundary
 
 The index and source-of-truth files remain local. When embeddings are enabled,
-selected chunks are sent to the configured OpenAI embeddings endpoint. The
-`ask` command sends the retrieved evidence and question to the OpenAI Responses
-API with response storage disabled. Use `--no-embeddings` and lexical search if
-the project must remain entirely offline.
+selected chunks are sent to the configured embedding provider. The `ask` command
+sends the retrieved evidence and question to the configured answer provider.
+The currently implemented OpenAI adapter disables response storage. Use
+`--no-embeddings` and lexical search if the project must remain entirely offline.
 
 ## Data policy
 

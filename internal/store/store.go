@@ -44,6 +44,11 @@ type IncidentStore interface {
 	CloseIncident(context.Context, string, string, string, string, time.Time) (domain.Incident, error)
 }
 
+type RemediationIssueStore interface {
+	RemediationIssue(context.Context, string, string, string) (domain.RemediationIssue, bool, error)
+	RemediationIssues(context.Context, domain.RemediationIssueFilter) ([]domain.RemediationIssue, error)
+}
+
 // InvestigationStore persists generated incident answers and the exact evidence
 // references supplied to the model. It never owns raw telemetry.
 type InvestigationStore interface {
@@ -68,6 +73,7 @@ type InvestigationSessionStore interface {
 	InvestigationToolExecutions(context.Context, string, string, string) ([]domain.InvestigationToolExecution, error)
 	PutInvestigationOutcome(context.Context, domain.InvestigationOutcome) error
 	InvestigationOutcomes(context.Context, string, string, string) ([]domain.InvestigationOutcome, error)
+	ResolveInvestigationSession(context.Context, domain.InvestigationResolution) error
 }
 
 // EvidenceStore owns rebuildable lexical projections of catalog and observation
@@ -84,6 +90,7 @@ type OperationalStore interface {
 	Store
 	CatalogStore
 	IncidentStore
+	RemediationIssueStore
 	InvestigationStore
 	InvestigationSessionStore
 	ObservationStore

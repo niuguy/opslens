@@ -327,12 +327,16 @@ multi-user deployments, higher write concurrency, and larger vector corpora.
 ## Next vertical slice
 
 The bounded runner, first-turn and durable follow-up `opslens inv` execution,
-and read-only runbook/catalog/history tools are implemented.
+read-only runbook/catalog/history tools, and explicitly authorized disposition
+into session-only, incident, or typed remediation outcomes are implemented.
+SQLite commits outcome records, links, and session completion atomically.
+MongoDB maps the same resolution boundary to a transaction over the
+`investigation_sessions`, `incidents`, `remediation_issues`, and
+`investigation_outcomes` collections.
 
-1. Add an explicit user-disposition step with authorized incident and
-   remediation issue creation.
-2. Add session list/show/complete commands and a convenient latest-active
+1. Add session list/show commands and a convenient latest-active
    selector.
+2. Add remediation issue update/close and explicitly authorized external export.
 3. Add an Anthropic adapter conformance suite for the same provider-neutral agent
    contract.
 4. Add Loki, metric, and alert-query tools.

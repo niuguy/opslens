@@ -128,6 +128,24 @@ serialized histories larger than 512 KiB rather than sending an unbounded model
 request. Use `--record-only` to retain a redacted initial intake or follow-up
 without calling a model.
 
+After reviewing the findings, explicitly complete the session and choose what
+becomes durable operational work:
+
+```bash
+opslens inv resolve <session-id> --as session
+opslens inv resolve <session-id> --as incident
+opslens inv resolve <session-id> --as bug
+opslens inv resolve <session-id> --as incident --as follow-up
+```
+
+The command invocation is the authorization boundary; the agent cannot call it.
+Incident and remediation-issue creation, outcome links, and session completion
+are committed in one transaction. Titles default to the investigation title and
+summaries/descriptions default to the latest assistant finding. Remediation
+issues are typed as `bug`, `task`, `follow_up`, or `problem`, participate in
+history search, and can be inspected with `opslens issue list` and
+`opslens issue show`.
+
 ## Service, signal, and query catalog
 
 Add `opslens.catalog.json` to the project root:
@@ -436,6 +454,7 @@ opslens ingest [path]          Incrementally ingest supported files
 opslens search <query>         Run lexical, vector, or hybrid retrieval
 opslens ask <question>         Generate a cited answer through the OpenAI API
 opslens inv [symptom...]       Run a bounded, evidence-seeking investigation
+opslens inv resolve            Complete a session with explicit selected outcomes
 opslens stats                  Display index size and embedding coverage
 opslens catalog build          Reconcile the checked-in service manifest
 opslens catalog import-prometheus  Import a checked-in Prometheus rule file
@@ -444,6 +463,8 @@ opslens incident create        Create an open incident
 opslens incident list          List incidents, optionally filtered by status
 opslens incident show          Show an incident and its bounded observations
 opslens incident close         Close an incident and update its summary
+opslens issue list             List remediation issues recorded from investigations
+opslens issue show             Show a remediation issue
 opslens telemetry query-prometheus  Capture a bounded cataloged PromQL query
 opslens telemetry query-loki    Capture a bounded cataloged LogQL log query
 opslens telemetry replay       Capture a bounded JSONL observation
@@ -463,6 +484,7 @@ opslens search --mode lexical --evidence-kind observation --incident incident-12
 opslens search --mode lexical --evidence-kind incident --incident incident-123 "recovered"
 opslens inv --record-only < error.log
 opslens inv -s <session-id> "What evidence rules out DNS?"
+opslens inv resolve <session-id> --as incident,bug
 ```
 
 ## What gets indexed

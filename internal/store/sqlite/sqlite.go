@@ -337,6 +337,27 @@ CREATE INDEX idx_investigation_outcomes_target
   ON investigation_outcomes(workspace_id, project_id, kind, outcome_id);
 `,
 	},
+	{
+		Version: 4,
+		Name:    "remediation_issues",
+		Schema: `
+CREATE TABLE remediation_issues (
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  closed_at TEXT,
+  PRIMARY KEY(workspace_id, project_id, id)
+);
+CREATE INDEX idx_remediation_issues_scope_status_time
+  ON remediation_issues(workspace_id, project_id, status, updated_at);
+`,
+	},
 }
 
 func (s *Store) Migrate(ctx context.Context) error {

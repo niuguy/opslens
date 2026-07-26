@@ -15,6 +15,7 @@ const (
 	OwnerKindCatalogSource = "catalog_source"
 	OwnerKindIncident      = "incident"
 	OwnerKindObservation   = "observation"
+	OwnerKindRemediation   = "remediation_issue"
 )
 
 func Results(projection domain.EvidenceProjection) []domain.SearchResult {
@@ -195,6 +196,38 @@ func Incident(incident domain.Incident) domain.EvidenceProjection {
 		ProjectID:   incident.ProjectID,
 		OwnerKind:   OwnerKindIncident,
 		OwnerID:     incident.ID,
+		Documents:   []domain.SearchEvidence{document},
+	}
+}
+
+func RemediationIssue(issue domain.RemediationIssue) domain.EvidenceProjection {
+	title := fmt.Sprintf("%s %s: %s", issue.Kind, issue.ID, issue.Title)
+	var content strings.Builder
+	fmt.Fprintf(&content, "Remediation issue: %s\n", issue.ID)
+	fmt.Fprintf(&content, "Kind: %s\n", issue.Kind)
+	fmt.Fprintf(&content, "Status: %s\n", issue.Status)
+	fmt.Fprintf(&content, "Title: %s\n", issue.Title)
+	if issue.Description != "" {
+		fmt.Fprintf(&content, "Description: %s\n", issue.Description)
+	}
+	document := domain.SearchEvidence{
+		ID:          "evidence:remediation:" + issue.ID,
+		WorkspaceID: issue.WorkspaceID,
+		ProjectID:   issue.ProjectID,
+		OwnerKind:   OwnerKindRemediation,
+		OwnerID:     issue.ID,
+		Kind:        domain.EvidenceKindRemediation,
+		Title:       title,
+		Content:     content.String(),
+		Path:        "remediation:" + issue.ID,
+		ContentHash: hash(title + "\x00" + content.String()),
+		UpdatedAt:   issue.UpdatedAt,
+	}
+	return domain.EvidenceProjection{
+		WorkspaceID: issue.WorkspaceID,
+		ProjectID:   issue.ProjectID,
+		OwnerKind:   OwnerKindRemediation,
+		OwnerID:     issue.ID,
 		Documents:   []domain.SearchEvidence{document},
 	}
 }

@@ -11,12 +11,13 @@ const (
 	EvidenceKindQuery       EvidenceKind = "query"
 	EvidenceKindIncident    EvidenceKind = "incident"
 	EvidenceKindObservation EvidenceKind = "observation"
+	EvidenceKindRemediation EvidenceKind = "remediation_issue"
 )
 
 func (k EvidenceKind) Valid() bool {
 	switch k {
 	case EvidenceKindService, EvidenceKindSignal, EvidenceKindQuery,
-		EvidenceKindIncident, EvidenceKindObservation:
+		EvidenceKindIncident, EvidenceKindObservation, EvidenceKindRemediation:
 		return true
 	default:
 		return false

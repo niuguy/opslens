@@ -40,6 +40,7 @@ func NewReadOnlyTools(
 	historyKinds := []domain.EvidenceKind{
 		domain.EvidenceKindIncident,
 		domain.EvidenceKindObservation,
+		domain.EvidenceKindRemediation,
 	}
 	return []AgentTool{
 		&lexicalSearchTool{
@@ -65,7 +66,7 @@ func NewReadOnlyTools(
 		},
 		&lexicalSearchTool{
 			name:        "search_history",
-			description: "Search prior incident records and compact telemetry observations for similar symptoms and earlier evidence.",
+			description: "Search prior incidents, remediation issues, and compact telemetry observations for similar symptoms and earlier evidence.",
 			search: func(ctx context.Context, query string) ([]domain.SearchResult, error) {
 				return searchEvidenceKinds(
 					ctx,

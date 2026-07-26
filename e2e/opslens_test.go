@@ -236,6 +236,65 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		followUpResult.Run.ToolCalls != 1 {
 		t.Fatalf("unexpected investigation follow-up result: %+v", followUpResult)
 	}
+	resolutionJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv", "resolve", agentResult.Session.ID,
+		"--as", "incident,bug",
+		"--incident-id", "incident-agent-e2e",
+		"--issue-id", "issue-agent-e2e",
+		"--json",
+	)
+	var resolution investigation.ResolutionResult
+	if err := json.Unmarshal([]byte(resolutionJSON), &resolution); err != nil {
+		t.Fatalf("decode investigation resolution: %v\n%s", err, resolutionJSON)
+	}
+	if resolution.Session.Status != domain.InvestigationSessionCompleted ||
+		resolution.Incident == nil ||
+		resolution.Incident.ID != "incident-agent-e2e" ||
+		resolution.Issue == nil ||
+		resolution.Issue.ID != "issue-agent-e2e" ||
+		resolution.Issue.Kind != domain.RemediationIssueBug ||
+		len(resolution.Outcomes) != 2 {
+		t.Fatalf("unexpected investigation resolution: %+v", resolution)
+	}
+	remediationSearchJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "remediation_issue",
+		"--json",
+		"DNS hypothesis",
+	)
+	var remediationResults []domain.SearchResult
+	if err := json.Unmarshal([]byte(remediationSearchJSON), &remediationResults); err != nil {
+		t.Fatalf("decode remediation evidence: %v\n%s", err, remediationSearchJSON)
+	}
+	if len(remediationResults) != 1 ||
+		remediationResults[0].DocumentID != "issue-agent-e2e" {
+		t.Fatalf("unexpected remediation evidence: %+v", remediationResults)
+	}
+	issueJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"issue", "show", "issue-agent-e2e",
+		"--json",
+	)
+	var shownIssue domain.RemediationIssue
+	if err := json.Unmarshal([]byte(issueJSON), &shownIssue); err != nil {
+		t.Fatalf("decode remediation issue: %v\n%s", err, issueJSON)
+	}
+	if shownIssue.Kind != domain.RemediationIssueBug ||
+		shownIssue.Description != testutil.TestFollowUpAnswer {
+		t.Fatalf("unexpected remediation issue: %+v", shownIssue)
+	}
 	cfg, root, err := config.Load(project)
 	if err != nil {
 		t.Fatal(err)
@@ -264,6 +323,16 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		db.Close()
 		t.Fatal(err)
 	}
+	outcomes, err := db.InvestigationOutcomes(
+		t.Context(),
+		cfg.Catalog.WorkspaceID,
+		cfg.Catalog.ProjectID,
+		agentResult.Session.ID,
+	)
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -272,11 +341,13 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		executions[0].ToolName != "search_runbooks" ||
 		executions[0].Status != domain.ToolExecutionSucceeded ||
 		executions[1].ToolName != "search_history" ||
-		executions[1].Status != domain.ToolExecutionSucceeded {
+		executions[1].Status != domain.ToolExecutionSucceeded ||
+		len(outcomes) != 2 {
 		t.Fatalf(
-			"unexpected durable agent trajectory: messages=%+v executions=%+v",
+			"unexpected durable agent trajectory: messages=%+v executions=%+v outcomes=%+v",
 			messages,
 			executions,
+			outcomes,
 		)
 	}
 

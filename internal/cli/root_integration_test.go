@@ -188,6 +188,75 @@ func TestCLIIntegrationOpenAIWorkflow(t *testing.T) {
 		followUpResult.Run.ToolCalls != 1 {
 		t.Fatalf("unexpected investigation follow-up: %+v", followUpResult)
 	}
+	resolutionOutput := runCLICommand(
+		t,
+		"inv", "resolve", investigationResult.Session.ID,
+		"--as", "incident",
+		"--as", "bug",
+		"--incident-id", "incident-agent",
+		"--issue-id", "issue-agent",
+		"--json",
+	)
+	var resolution investigation.ResolutionResult
+	if err := json.Unmarshal([]byte(resolutionOutput), &resolution); err != nil {
+		t.Fatalf("decode investigation resolution: %v\n%s", err, resolutionOutput)
+	}
+	if resolution.Session.Status != domain.InvestigationSessionCompleted ||
+		resolution.Incident == nil ||
+		resolution.Incident.ID != "incident-agent" ||
+		resolution.Incident.Summary != testutil.TestFollowUpAnswer ||
+		resolution.Issue == nil ||
+		resolution.Issue.ID != "issue-agent" ||
+		resolution.Issue.Kind != domain.RemediationIssueBug ||
+		len(resolution.Outcomes) != 2 {
+		t.Fatalf("unexpected investigation resolution: %+v", resolution)
+	}
+	remediationSearch := runCLICommand(
+		t,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "remediation_issue",
+		"--json",
+		"DNS hypothesis",
+	)
+	var remediationResults []domain.SearchResult
+	if err := json.Unmarshal([]byte(remediationSearch), &remediationResults); err != nil {
+		t.Fatalf("decode remediation search: %v\n%s", err, remediationSearch)
+	}
+	if len(remediationResults) != 1 ||
+		remediationResults[0].EvidenceKind != domain.EvidenceKindRemediation ||
+		remediationResults[0].DocumentID != "issue-agent" {
+		t.Fatalf("unexpected remediation search: %+v", remediationResults)
+	}
+	issueListOutput := runCLICommand(
+		t,
+		"issue", "list",
+		"--kind", "bug",
+		"--status", "open",
+		"--json",
+	)
+	var issues []domain.RemediationIssue
+	if err := json.Unmarshal([]byte(issueListOutput), &issues); err != nil {
+		t.Fatalf("decode remediation issue list: %v\n%s", err, issueListOutput)
+	}
+	if len(issues) != 1 || issues[0].ID != "issue-agent" {
+		t.Fatalf("unexpected remediation issue list: %+v", issues)
+	}
+	issueShowOutput := runCLICommand(t, "issue", "show", "issue-agent", "--json")
+	var shownIssue domain.RemediationIssue
+	if err := json.Unmarshal([]byte(issueShowOutput), &shownIssue); err != nil {
+		t.Fatalf("decode remediation issue: %v\n%s", err, issueShowOutput)
+	}
+	if shownIssue.Description != testutil.TestFollowUpAnswer {
+		t.Fatalf("unexpected remediation issue: %+v", shownIssue)
+	}
+	if _, err := executeCLICommand(
+		"inv",
+		"--session", investigationResult.Session.ID,
+		"one more question",
+	); err == nil || !strings.Contains(err.Error(), "is not active") {
+		t.Fatalf("expected completed-session follow-up rejection, got %v", err)
+	}
 
 	counts := fakeOpenAI.Counts()
 	if counts.Models != 1 || counts.Embeddings != 4 || counts.Responses != 5 {

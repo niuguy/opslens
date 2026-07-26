@@ -79,6 +79,24 @@ call a database directly. Continuous raw telemetry remains in the observability
 backend. Durable stores receive compact observations and source links; only a
 short-retention demo/replay fallback may hold raw events.
 
+The first implemented adapter is deterministic JSONL replay:
+
+```text
+JSONL log / metric / span events
+        ↓ strict streaming validation
+explicit service + inclusive time window
+        ↓
+deduplicate logs / aggregate metric series / retain trace links
+        ↓
+align kind + signal name with the static catalog
+        ↓
+SQLite observation_windows
+```
+
+Raw JSONL lines are never inserted into documents, chunks, FTS, or vectors.
+Replaying the same file, service, and window produces the same default
+observation ID, making fixture-driven evaluation idempotent.
+
 ## Phase two: MongoDB
 
 Add `internal/store/mongodb` implementing the same narrow store capabilities as
@@ -131,9 +149,11 @@ multi-user deployments, higher write concurrency, and larger vector corpora.
 
 ## Next vertical slice
 
-1. Add JSONL observation replay with deterministic integration/E2E fixtures.
-2. Query Prometheus and Loki for bounded windows.
-3. Join observations to catalog definitions and make both retrievable.
-4. Extract checked-in Prometheus rules and explicit query definitions.
+1. Make catalog definitions and compact observations retrievable with source
+   citations.
+2. Extract checked-in Prometheus rules and explicit query definitions.
+3. Query Prometheus and Loki for bounded windows through the same
+   `TelemetrySource` contract.
+4. Add incident lifecycle commands around captured observations.
 5. Add a scenario runner with reversible command/HTTP fault controls.
 6. Evaluate retrieval against hidden scenario ground truth.

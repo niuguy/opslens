@@ -81,6 +81,7 @@ type CatalogFilter struct {
 
 type LogObservation struct {
 	Timestamp   time.Time         `json:"timestamp"`
+	Name        string            `json:"name"`
 	Severity    string            `json:"severity,omitempty"`
 	Body        string            `json:"body"`
 	Fingerprint string            `json:"fingerprint,omitempty"`
@@ -102,6 +103,7 @@ type MetricSummary struct {
 }
 
 type TraceReference struct {
+	Name    string `json:"name"`
 	TraceID string `json:"traceId"`
 	SpanID  string `json:"spanId,omitempty"`
 	URL     string `json:"url,omitempty"`

@@ -41,6 +41,11 @@ Implemented and verified:
 - Strict, versioned `opslens.catalog.json` service and signal manifests.
 - Deterministic catalog identities and source-scoped atomic reconciliation.
 - Scoped `catalog build` and `catalog list` commands with JSON output and filters.
+- Streaming, bounded JSONL log/metric/span replay into compact observation
+  windows.
+- Catalog alignment that reports captured signals without static definitions.
+- `telemetry replay` and `telemetry show` commands with deterministic fake-data
+  integration and built-binary E2E coverage.
 - Backend-neutral `store.Store` interface for the future MongoDB adapter.
 
 Current commands:
@@ -54,6 +59,8 @@ opslens ask <question>
 opslens stats
 opslens catalog build [manifest]
 opslens catalog list
+opslens telemetry replay <jsonl> --service <key> --start <time> --end <time>
+opslens telemetry show <observation-id>
 ```
 
 ## Verification baseline
@@ -76,7 +83,9 @@ At handoff, all commands passed. The smoke test performs:
 ```text
 build binary
   → initialize clean sample project
-  → ingest three files without embeddings
+  → reconcile the service/signal catalog
+  → replay a bounded JSONL telemetry fixture
+  → ingest four supported files without embeddings
   → verify document/chunk counts
   → run FTS5 search
   → assert the payment-unreachable runbook is returned
@@ -139,6 +148,8 @@ internal/retrieval/retrieval.go      retrieval modes and rank fusion
 internal/store/store.go              backend contract
 internal/store/sqlite/sqlite.go      SQLite, FTS5, and exact vector implementation
 internal/store/sqlite/operational.go catalog reconciliation and observations
+internal/telemetry/source.go         provider contract and catalog alignment
+internal/telemetry/jsonl/source.go   bounded JSONL replay and aggregation
 examples/demo/                       checkout/payment sample project
 scripts/verify-demo.sh               deterministic end-to-end smoke test
 docs/architecture.md                 architecture and MongoDB boundary
@@ -159,6 +170,10 @@ docs/architecture.md                 architecture and MongoDB boundary
   smoke test.
 - No telemetry adapters, incidents CLI, lab controller, or scenario runner yet.
 - Catalog definitions are not yet included in lexical/vector retrieval.
+- Compact observation summaries are not yet included in lexical/vector
+  retrieval.
+- Stored observations can be fetched by ID but not listed by incident, service,
+  or time range.
 - Manifest citations currently reference the complete manifest line range rather
   than the individual service or signal object.
 - No migrations table/versioning mechanism beyond idempotent schema creation.
@@ -389,10 +404,16 @@ Implementation started on 2026-07-26:
   workspace/project configuration, and whole-file source citations.
 - Added `catalog build` and `catalog list`, including JSON output, service/kind
   filters, atomic pruning, demo coverage, and built-binary E2E coverage.
+- Added a storage-independent `TelemetrySource` contract and deterministic JSONL
+  adapter requiring an explicit service and bounded RFC3339 time window.
+- Added log fingerprint grouping, metric min/max/average/p50/p95/last summaries,
+  trace-reference deduplication, and catalog alignment by signal kind/name.
+- Added `telemetry replay` and `telemetry show`; only compact observations are
+  persisted, and tests prove raw replay does not enter documents or vectors.
 
-Next executable step: add deterministic JSONL observation replay that produces
-bounded `ObservationWindow` records, persists them through `ObservationStore`,
-and never places raw events in the durable vector index.
+Next executable step: create a unified searchable evidence projection for static
+catalog definitions and compact observation summaries, retaining tenant/service/
+incident filters and source provenance for both SQLite and future MongoDB.
 
 ## Controlled incident lab
 

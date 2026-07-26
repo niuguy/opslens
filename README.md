@@ -126,10 +126,39 @@ checked-in manifest remains portable:
 }
 ```
 
+## Bounded JSONL telemetry replay
+
+JSONL replay provides deterministic incident evidence without a live
+observability backend. Each line is one `log`, `metric`, or `span` event:
+
+```json
+{"timestamp":"2026-07-26T09:00:01Z","serviceKey":"shop/payment","kind":"log","name":"payment_connection_refused","severity":"ERROR","body":"payment connection refused"}
+{"timestamp":"2026-07-26T09:00:02Z","serviceKey":"shop/payment","kind":"metric","name":"payment_request_failures_total","value":12,"unit":"requests","labels":{"status":"unavailable"}}
+{"timestamp":"2026-07-26T09:00:03Z","serviceKey":"shop/payment","kind":"span","name":"payment.process","traceId":"abc123","url":"https://traces.example/abc123"}
+```
+
+Capture an explicit inclusive time window:
+
+```bash
+opslens telemetry replay incident.jsonl \
+  --service shop/payment \
+  --start 2026-07-26T09:00:00Z \
+  --end 2026-07-26T09:10:00Z \
+  --incident incident-123
+opslens telemetry show <observation-id> --json
+```
+
+Replay streams and validates the source, filters the requested service/window,
+groups repeated logs by fingerprint, aggregates metric series, deduplicates
+trace references, and reports signals missing from the static catalog. Only the
+compact `ObservationWindow` is stored. The JSONL source is not copied into the
+document or vector index.
+
 ## Verify with the demo project
 
 The repository contains a small checkout/payment sample and a smoke test that
-builds a new binary, initializes a clean project, ingests the sample, and verifies
+builds a new binary, initializes a clean project, reconciles the service catalog,
+captures the bounded JSONL fixture, ingests supported project files, and verifies
 that FTS5 retrieves the correct runbook.
 
 ```bash
@@ -151,6 +180,8 @@ opslens ask <question>         Generate a cited answer through the OpenAI API
 opslens stats                  Display index size and embedding coverage
 opslens catalog build          Reconcile the checked-in service manifest
 opslens catalog list           List cataloged services and signals
+opslens telemetry replay       Capture a bounded JSONL observation
+opslens telemetry show         Show one stored observation
 ```
 
 Useful options:
@@ -204,8 +235,9 @@ make verify-demo
 The integration suite runs the Cobra commands in-process against SQLite and a
 deterministic fake OpenAI HTTP server. The end-to-end suite builds the real
 binary and verifies `init`, `doctor`, incremental ingestion, hybrid search, and
-cited answers through the same fake API. It also verifies catalog build/list
-without making model requests. Neither suite makes billable OpenAI requests.
+cited answers through the same fake API. It also verifies catalog build/list and
+bounded JSONL replay without making model requests. Neither suite makes billable
+OpenAI requests.
 
 See [docs/architecture.md](docs/architecture.md) for package boundaries and the
 MongoDB phase-two plan.

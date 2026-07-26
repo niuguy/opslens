@@ -1,0 +1,4 @@
+{"timestamp":"2026-07-26T09:00:01Z","serviceKey":"shop/checkout","kind":"log","name":"payment_request_failed","severity":"ERROR","body":"payment request failed: connection refused","attributes":{"service.name":"checkout","error.type":"connection_refused"}}
+{"timestamp":"2026-07-26T09:00:02Z","serviceKey":"shop/checkout","kind":"log","name":"payment_request_failed","severity":"ERROR","body":"payment request failed: connection refused","attributes":{"service.name":"checkout","error.type":"connection_refused"}}
+{"timestamp":"2026-07-26T09:00:03Z","serviceKey":"shop/checkout","kind":"metric","name":"checkout_payment_failures_total","value":3,"unit":"requests","labels":{"error.type":"connection_refused"}}
+{"timestamp":"2026-07-26T09:00:04Z","serviceKey":"shop/checkout","kind":"metric","name":"checkout_payment_failures_total","value":9,"unit":"requests","labels":{"error.type":"connection_refused"}}

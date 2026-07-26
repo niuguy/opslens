@@ -168,6 +168,78 @@ func TestCLIIntegrationCatalogWorkflow(t *testing.T) {
 	}
 }
 
+func TestCLIIntegrationTelemetryReplayWorkflow(t *testing.T) {
+	project := t.TempDir()
+	runCLICommand(t, "init", project)
+	writeCatalogManifest(t, project, `{
+  "version": 1,
+  "services": [{
+    "namespace": "shop",
+    "name": "payment",
+    "signals": [
+      {"kind": "log", "name": "payment_connection_refused"},
+      {"kind": "metric", "name": "payment_request_failures_total"},
+      {"kind": "span", "name": "payment.process"}
+    ]
+  }]
+}`)
+	writeTelemetryJSONL(t, project, strings.Join([]string{
+		`{"timestamp":"2026-07-26T09:00:01Z","serviceKey":"shop/payment","kind":"log","name":"payment_connection_refused","severity":"ERROR","body":"payment connection refused"}`,
+		`{"timestamp":"2026-07-26T09:00:02Z","serviceKey":"shop/payment","kind":"log","name":"payment_connection_refused","severity":"ERROR","body":"payment connection refused"}`,
+		`{"timestamp":"2026-07-26T09:00:03Z","serviceKey":"shop/payment","kind":"metric","name":"payment_request_failures_total","value":2,"unit":"requests"}`,
+		`{"timestamp":"2026-07-26T09:00:04Z","serviceKey":"shop/payment","kind":"metric","name":"payment_request_failures_total","value":8,"unit":"requests"}`,
+		`{"timestamp":"2026-07-26T09:00:05Z","serviceKey":"shop/payment","kind":"span","name":"payment.process","traceId":"trace-1"}`,
+		`{"timestamp":"2026-07-26T09:00:06Z","serviceKey":"shop/payment","kind":"log","name":"legacy_payment_failure","body":"legacy failure"}`,
+	}, "\n")+"\n")
+	chdirForTest(t, project)
+	runCLICommand(t, "catalog", "build")
+
+	replayOutput := runCLICommand(
+		t,
+		"telemetry", "replay", "incident.jsonl",
+		"--service", "shop/payment",
+		"--start", "2026-07-26T09:00:00Z",
+		"--end", "2026-07-26T09:01:00Z",
+		"--incident", "incident-1",
+		"--id", "capture-1",
+		"--json",
+	)
+	var captured domain.ObservationWindow
+	if err := json.Unmarshal([]byte(replayOutput), &captured); err != nil {
+		t.Fatalf("decode replay output: %v\n%s", err, replayOutput)
+	}
+	if captured.ID != "capture-1" ||
+		captured.IncidentID != "incident-1" ||
+		captured.Provider != "jsonl" ||
+		len(captured.RepresentativeLogs) != 2 ||
+		captured.RepresentativeLogs[0].Count != 2 ||
+		len(captured.MetricSummaries) != 1 ||
+		captured.MetricSummaries[0].Average != 5 ||
+		len(captured.TraceReferences) != 1 ||
+		len(captured.UnmatchedSignals) != 1 ||
+		captured.UnmatchedSignals[0] != "log:legacy_payment_failure" {
+		t.Fatalf("unexpected captured observation: %+v", captured)
+	}
+
+	showOutput := runCLICommand(t, "telemetry", "show", "capture-1", "--json")
+	var stored domain.ObservationWindow
+	if err := json.Unmarshal([]byte(showOutput), &stored); err != nil {
+		t.Fatalf("decode stored observation: %v\n%s", err, showOutput)
+	}
+	if stored.ID != captured.ID ||
+		stored.SourceQuery != captured.SourceQuery ||
+		len(stored.RepresentativeLogs) != len(captured.RepresentativeLogs) ||
+		len(stored.MetricSummaries) != len(captured.MetricSummaries) ||
+		len(stored.TraceReferences) != len(captured.TraceReferences) {
+		t.Fatalf("stored observation differs from replay output: captured=%+v stored=%+v", captured, stored)
+	}
+
+	stats := runCLICommand(t, "stats")
+	if !strings.Contains(stats, "Documents: 0\nChunks: 0\nEmbedded chunks: 0") {
+		t.Fatalf("raw replay unexpectedly entered the durable document index:\n%s", stats)
+	}
+}
+
 func newIntegrationProject(t *testing.T) string {
 	t.Helper()
 	project := t.TempDir()
@@ -213,6 +285,17 @@ func writeCatalogManifest(t *testing.T, project, content string) {
 	if err := os.WriteFile(
 		filepath.Join(project, "opslens.catalog.json"),
 		[]byte(content+"\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeTelemetryJSONL(t *testing.T, project, content string) {
+	t.Helper()
+	if err := os.WriteFile(
+		filepath.Join(project, "incident.jsonl"),
+		[]byte(content),
 		0o600,
 	); err != nil {
 		t.Fatal(err)

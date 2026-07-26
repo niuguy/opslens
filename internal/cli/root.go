@@ -18,6 +18,8 @@ import (
 	"github.com/feng/opslens/internal/retrieval"
 	storepkg "github.com/feng/opslens/internal/store"
 	storesqlite "github.com/feng/opslens/internal/store/sqlite"
+	"github.com/feng/opslens/internal/telemetry"
+	telemetryjsonl "github.com/feng/opslens/internal/telemetry/jsonl"
 	"github.com/spf13/cobra"
 )
 
@@ -41,6 +43,7 @@ func newRootCommand(version string) *cobra.Command {
 		newAskCommand(),
 		newStatsCommand(),
 		newCatalogCommand(),
+		newTelemetryCommand(),
 	)
 	return root
 }
@@ -485,6 +488,179 @@ func plural(count int, singular, plural string) string {
 		return singular
 	}
 	return plural
+}
+
+func newTelemetryCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "telemetry",
+		Short: "Capture and inspect bounded telemetry evidence",
+	}
+	cmd.AddCommand(newTelemetryReplayCommand(), newTelemetryShowCommand())
+	return cmd
+}
+
+func newTelemetryReplayCommand() *cobra.Command {
+	var serviceKey string
+	var startValue string
+	var endValue string
+	var incidentID string
+	var observationID string
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "replay <jsonl>",
+		Short: "Aggregate a bounded JSONL telemetry fixture into an observation",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(serviceKey) == "" {
+				return errors.New("--service is required")
+			}
+			start, err := parseTelemetryTime("--start", startValue)
+			if err != nil {
+				return err
+			}
+			end, err := parseTelemetryTime("--end", endValue)
+			if err != nil {
+				return err
+			}
+
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+
+			source := telemetryjsonl.New(r.root, args[0])
+			observation, err := source.CaptureWindow(
+				cmd.Context(),
+				telemetry.TimeWindow{Start: start, End: end},
+				telemetry.Filter{ServiceKey: serviceKey},
+			)
+			if err != nil {
+				return err
+			}
+			observation.WorkspaceID = r.cfg.Catalog.WorkspaceID
+			observation.ProjectID = r.cfg.Catalog.ProjectID
+			observation.IncidentID = incidentID
+			if strings.TrimSpace(observationID) != "" {
+				observation.ID = observationID
+			}
+
+			definitions, err := r.store.SignalDefinitions(cmd.Context(), domain.CatalogFilter{
+				WorkspaceID: observation.WorkspaceID,
+				ProjectID:   observation.ProjectID,
+				ServiceKey:  observation.ServiceKey,
+			})
+			if err != nil {
+				return err
+			}
+			telemetry.AlignCatalog(&observation, definitions)
+			if err := r.store.PutObservationWindow(cmd.Context(), observation); err != nil {
+				return err
+			}
+
+			if outputJSON {
+				encoder := json.NewEncoder(cmd.OutOrStdout())
+				encoder.SetIndent("", "  ")
+				return encoder.Encode(observation)
+			}
+			fmt.Fprintf(
+				cmd.OutOrStdout(),
+				"Stored observation %s for %s (%s to %s)\n%s\n",
+				observation.ID,
+				observation.ServiceKey,
+				observation.StartTime.Format(time.RFC3339Nano),
+				observation.EndTime.Format(time.RFC3339Nano),
+				observation.Summary,
+			)
+			if len(observation.UnmatchedSignals) > 0 {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"Unmatched catalog signals: %s\n",
+					strings.Join(observation.UnmatchedSignals, ", "),
+				)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&serviceKey, "service", "", "service key to capture")
+	cmd.Flags().StringVar(&startValue, "start", "", "inclusive RFC3339 window start")
+	cmd.Flags().StringVar(&endValue, "end", "", "inclusive RFC3339 window end")
+	cmd.Flags().StringVar(&incidentID, "incident", "", "optional incident ID")
+	cmd.Flags().StringVar(&observationID, "id", "", "override the deterministic observation ID")
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write the stored observation as JSON")
+	return cmd
+}
+
+func newTelemetryShowCommand() *cobra.Command {
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "show <observation-id>",
+		Short: "Show a stored bounded telemetry observation",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+
+			observation, found, err := r.store.ObservationWindow(
+				cmd.Context(),
+				r.cfg.Catalog.WorkspaceID,
+				r.cfg.Catalog.ProjectID,
+				args[0],
+			)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return fmt.Errorf("observation %q was not found in %s/%s", args[0], r.cfg.Catalog.WorkspaceID, r.cfg.Catalog.ProjectID)
+			}
+			if outputJSON {
+				encoder := json.NewEncoder(cmd.OutOrStdout())
+				encoder.SetIndent("", "  ")
+				return encoder.Encode(observation)
+			}
+			fmt.Fprintf(
+				cmd.OutOrStdout(),
+				"Observation: %s\nService: %s\nProvider: %s\nWindow: %s to %s\n%s\n",
+				observation.ID,
+				observation.ServiceKey,
+				observation.Provider,
+				observation.StartTime.Format(time.RFC3339Nano),
+				observation.EndTime.Format(time.RFC3339Nano),
+				observation.Summary,
+			)
+			fmt.Fprintf(
+				cmd.OutOrStdout(),
+				"Evidence: %d representative logs, %d metric series, %d trace references\n",
+				len(observation.RepresentativeLogs),
+				len(observation.MetricSummaries),
+				len(observation.TraceReferences),
+			)
+			if len(observation.UnmatchedSignals) > 0 {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"Unmatched catalog signals: %s\n",
+					strings.Join(observation.UnmatchedSignals, ", "),
+				)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	return cmd
+}
+
+func parseTelemetryTime(flagName, value string) (time.Time, error) {
+	if strings.TrimSpace(value) == "" {
+		return time.Time{}, fmt.Errorf("%s is required", flagName)
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("parse %s as RFC3339: %w", flagName, err)
+	}
+	return parsed, nil
 }
 
 func printModelStatus(cmd *cobra.Command, purpose, configured string, available []string) {

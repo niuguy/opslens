@@ -143,6 +143,7 @@ func TestObservationWindowRoundTripAndScopeIsolation(t *testing.T) {
 		},
 		RepresentativeLogs: []domain.LogObservation{{
 			Timestamp:   start.Add(2 * time.Minute),
+			Name:        "payment_connection_refused",
 			Severity:    "ERROR",
 			Body:        "payment connection refused",
 			Fingerprint: "payment-connection-refused",
@@ -162,6 +163,7 @@ func TestObservationWindowRoundTripAndScopeIsolation(t *testing.T) {
 			Labels:      map[string]string{"status": "unavailable"},
 		}},
 		TraceReferences: []domain.TraceReference{{
+			Name:    "payment.process",
 			TraceID: "abc123",
 			SpanID:  "def456",
 			URL:     "https://traces.example/abc123",

@@ -18,3 +18,16 @@ explicit log, metric, and span signals. Build and inspect it with:
 opslens catalog build
 opslens catalog list
 ```
+
+`incident.jsonl` is a deterministic bounded telemetry replay fixture. It contains
+duplicate checkout error logs and payment-failure metric samples. Capture only
+the compact observation:
+
+```bash
+opslens telemetry replay incident.jsonl \
+  --service shop/checkout \
+  --start 2026-07-26T09:00:00Z \
+  --end 2026-07-26T09:01:00Z \
+  --id demo-capture
+opslens telemetry show demo-capture
+```

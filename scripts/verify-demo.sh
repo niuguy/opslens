@@ -14,6 +14,13 @@ cd "$tmp_dir/project"
 "$tmp_dir/opslens" catalog build
 "$tmp_dir/opslens" catalog list --json > "$tmp_dir/catalog.json"
 grep -q 'checkout_payment_failures_total' "$tmp_dir/catalog.json"
+"$tmp_dir/opslens" telemetry replay incident.jsonl \
+  --service shop/checkout \
+  --start 2026-07-26T09:00:00Z \
+  --end 2026-07-26T09:01:00Z \
+  --id demo-capture
+"$tmp_dir/opslens" telemetry show demo-capture --json > "$tmp_dir/observation.json"
+grep -q '"sampleCount": 2' "$tmp_dir/observation.json"
 "$tmp_dir/opslens" ingest --no-embeddings
 "$tmp_dir/opslens" stats
 "$tmp_dir/opslens" search --mode lexical --json "payment service unreachable" > "$tmp_dir/results.json"

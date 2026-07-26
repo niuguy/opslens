@@ -111,6 +111,46 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 	if afterCatalog := fakeOpenAI.Counts(); afterCatalog != counts {
 		t.Fatalf("catalog commands unexpectedly called OpenAI: before=%+v after=%+v", counts, afterCatalog)
 	}
+
+	writeE2ETelemetryJSONL(t, project)
+	replayJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"telemetry", "replay", "incident.jsonl",
+		"--service", "shop/payment",
+		"--start", "2026-07-26T09:00:00Z",
+		"--end", "2026-07-26T09:01:00Z",
+		"--id", "e2e-capture",
+		"--json",
+	)
+	var observation domain.ObservationWindow
+	if err := json.Unmarshal([]byte(replayJSON), &observation); err != nil {
+		t.Fatalf("decode telemetry replay JSON: %v\n%s", err, replayJSON)
+	}
+	if observation.ID != "e2e-capture" ||
+		observation.Provider != "jsonl" ||
+		len(observation.RepresentativeLogs) != 1 ||
+		observation.RepresentativeLogs[0].Count != 2 ||
+		len(observation.MetricSummaries) != 1 ||
+		len(observation.TraceReferences) != 1 ||
+		len(observation.UnmatchedSignals) != 1 ||
+		observation.UnmatchedSignals[0] != "span:payment.process" {
+		t.Fatalf("unexpected telemetry observation: %+v", observation)
+	}
+	showJSON := runBinary(t, binary, project, environment,
+		"telemetry", "show", "e2e-capture", "--json")
+	var stored domain.ObservationWindow
+	if err := json.Unmarshal([]byte(showJSON), &stored); err != nil {
+		t.Fatalf("decode stored telemetry JSON: %v\n%s", err, showJSON)
+	}
+	if stored.ID != observation.ID || stored.SourceQuery != observation.SourceQuery {
+		t.Fatalf("stored telemetry differs from replay: captured=%+v stored=%+v", observation, stored)
+	}
+	if afterTelemetry := fakeOpenAI.Counts(); afterTelemetry != counts {
+		t.Fatalf("telemetry commands unexpectedly called OpenAI: before=%+v after=%+v", counts, afterTelemetry)
+	}
 }
 
 func repositoryRoot(t *testing.T) string {
@@ -203,6 +243,19 @@ func writeE2ECatalogManifest(t *testing.T, project string) {
 }
 `
 	if err := os.WriteFile(filepath.Join(project, "opslens.catalog.json"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeE2ETelemetryJSONL(t *testing.T, project string) {
+	t.Helper()
+	content := strings.Join([]string{
+		`{"timestamp":"2026-07-26T09:00:01Z","serviceKey":"shop/payment","kind":"log","name":"payment_connection_refused","severity":"ERROR","body":"payment connection refused"}`,
+		`{"timestamp":"2026-07-26T09:00:02Z","serviceKey":"shop/payment","kind":"log","name":"payment_connection_refused","severity":"ERROR","body":"payment connection refused"}`,
+		`{"timestamp":"2026-07-26T09:00:03Z","serviceKey":"shop/payment","kind":"metric","name":"payment_request_failures_total","value":12,"unit":"requests"}`,
+		`{"timestamp":"2026-07-26T09:00:04Z","serviceKey":"shop/payment","kind":"span","name":"payment.process","traceId":"trace-e2e"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(project, "incident.jsonl"), []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

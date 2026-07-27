@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/feng/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/domain"
 )
 
 func TestServiceUpdatesAndClosesOpenIssue(t *testing.T) {

@@ -11,13 +11,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/feng/opslens/internal/config"
-	"github.com/feng/opslens/internal/domain"
-	"github.com/feng/opslens/internal/evaluation"
-	"github.com/feng/opslens/internal/ingest"
-	"github.com/feng/opslens/internal/investigation"
-	storesqlite "github.com/feng/opslens/internal/store/sqlite"
-	"github.com/feng/opslens/internal/testutil"
+	"github.com/niuguy/opslens/internal/config"
+	"github.com/niuguy/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/evaluation"
+	"github.com/niuguy/opslens/internal/ingest"
+	"github.com/niuguy/opslens/internal/investigation"
+	storesqlite "github.com/niuguy/opslens/internal/store/sqlite"
+	"github.com/niuguy/opslens/internal/testutil"
 )
 
 func TestCLIIntegrationInvestigationEvaluation(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/feng/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/domain"
 )
 
 const timestampLayout = "2006-01-02T15:04:05.999999999Z07:00"

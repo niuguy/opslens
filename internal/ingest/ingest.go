@@ -11,9 +11,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/feng/opslens/internal/chunk"
-	"github.com/feng/opslens/internal/domain"
-	"github.com/feng/opslens/internal/store"
+	"github.com/niuguy/opslens/internal/chunk"
+	"github.com/niuguy/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/store"
 )
 
 type Embedder interface {

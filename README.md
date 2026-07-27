@@ -93,6 +93,25 @@ make build
 The resulting binary uses the CGo-free `modernc.org/sqlite` driver and does not
 require a system SQLite installation.
 
+Release archives contain the binary, README, and license for macOS, Linux, and
+Windows on amd64 and arm64, plus a shared `checksums.txt`. After downloading the
+archive for your platform from GitHub Releases:
+
+```bash
+# Linux
+grep 'linux_amd64' checksums.txt | sha256sum --check -
+tar -xzf opslens_0.1.0_linux_amd64.tar.gz
+install -m 0755 opslens /usr/local/bin/opslens
+
+# macOS
+grep 'darwin_arm64' checksums.txt | shasum -a 256 --check
+tar -xzf opslens_0.1.0_darwin_arm64.tar.gz
+install -m 0755 opslens /usr/local/bin/opslens
+```
+
+On Windows, verify the archive hash with `Get-FileHash -Algorithm SHA256`,
+expand the `.zip`, and place `opslens.exe` on `PATH`.
+
 For a fully local lexical workflow:
 
 ```bash
@@ -107,7 +126,9 @@ opslens inv --record-only < error.log
 - [Local and OpenAI data boundary](docs/data-boundary.md)
 - [Advanced catalog, telemetry, incident, and command reference](docs/reference.md)
 - [Architecture and future MongoDB boundary](docs/architecture.md)
+- [Release process](docs/releasing.md)
 - [Continuation and release plan](PLAN.md)
+- [MIT License](LICENSE)
 
 ## Development
 

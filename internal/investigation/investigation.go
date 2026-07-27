@@ -7,10 +7,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/feng/opslens/internal/domain"
-	evidencepkg "github.com/feng/opslens/internal/evidence"
-	"github.com/feng/opslens/internal/retrieval"
-	"github.com/feng/opslens/internal/store"
+	"github.com/niuguy/opslens/internal/domain"
+	evidencepkg "github.com/niuguy/opslens/internal/evidence"
+	"github.com/niuguy/opslens/internal/retrieval"
+	"github.com/niuguy/opslens/internal/store"
 )
 
 type IncidentReader interface {

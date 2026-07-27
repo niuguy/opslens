@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/feng/opslens/internal/domain"
-	"github.com/feng/opslens/internal/investigation"
-	"github.com/feng/opslens/internal/model"
+	"github.com/niuguy/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/investigation"
+	"github.com/niuguy/opslens/internal/model"
 )
 
 const (

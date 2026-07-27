@@ -7,12 +7,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/feng/opslens/internal/domain"
-	"github.com/feng/opslens/internal/telemetry"
-	telemetryjaeger "github.com/feng/opslens/internal/telemetry/jaeger"
-	telemetryloki "github.com/feng/opslens/internal/telemetry/loki"
-	telemetryprometheus "github.com/feng/opslens/internal/telemetry/prometheus"
-	telemetrytempo "github.com/feng/opslens/internal/telemetry/tempo"
+	"github.com/niuguy/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/telemetry"
+	telemetryjaeger "github.com/niuguy/opslens/internal/telemetry/jaeger"
+	telemetryloki "github.com/niuguy/opslens/internal/telemetry/loki"
+	telemetryprometheus "github.com/niuguy/opslens/internal/telemetry/prometheus"
+	telemetrytempo "github.com/niuguy/opslens/internal/telemetry/tempo"
 )
 
 type QueryCatalog interface {

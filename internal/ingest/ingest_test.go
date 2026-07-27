@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	storesqlite "github.com/feng/opslens/internal/store/sqlite"
+	storesqlite "github.com/niuguy/opslens/internal/store/sqlite"
 )
 
 type fakeEmbedder struct{}

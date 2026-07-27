@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/feng/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/domain"
 )
 
 func TestLexicalSearchToolExplainsEmptyEvidence(t *testing.T) {

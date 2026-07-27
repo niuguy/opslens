@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Check formatting
+        run: make fmt-check
+      - name: Vet
+        run: go vet ./...
+      - name: Unit, integration, and built-binary E2E tests
+        run: go test ./...
+      - name: Deterministic investigation evaluation
+        run: make eval-investigation
+      - name: Demo verification
+        run: make verify-demo
+      - name: CGo-free native build
+        run: CGO_ENABLED=0 go build -trimpath -o /tmp/opslens ./cmd/opslens
+
+  cross-build:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - darwin/amd64
+          - darwin/arm64
+          - linux/amd64
+          - linux/arm64
+          - windows/amd64
+          - windows/arm64
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Cross-compile
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          GOOS="${TARGET%/*}"
+          GOARCH="${TARGET#*/}"
+          output="/tmp/opslens"
+          if [ "$GOOS" = "windows" ]; then
+            output="${output}.exe"
+          fi
+          CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+            go build -trimpath -o "$output" ./cmd/opslens

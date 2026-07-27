@@ -17,8 +17,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/feng/opslens/internal/domain"
-	"github.com/feng/opslens/internal/telemetry"
+	"github.com/niuguy/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/telemetry"
 )
 
 const (

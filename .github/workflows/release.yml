@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify release source
+        run: |
+          make fmt-check
+          go vet ./...
+          go test ./...
+          make eval-investigation
+          make verify-demo
+      - name: Resolve release metadata
+        id: metadata
+        run: |
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "build_date=$(git show -s --format=%cI HEAD)" >> "$GITHUB_OUTPUT"
+          echo "module=github.com/${GITHUB_REPOSITORY}" >> "$GITHUB_OUTPUT"
+      - name: Build archives and checksums
+        run: |
+          go run ./scripts/release \
+            -version "${GITHUB_REF_NAME}" \
+            -commit "${{ steps.metadata.outputs.commit }}" \
+            -build-date "${{ steps.metadata.outputs.build_date }}" \
+            -module "${{ steps.metadata.outputs.module }}"
+      - name: Verify checksums and release version
+        run: |
+          (
+            cd dist/release
+            sha256sum --check checksums.txt
+          )
+          verify_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$verify_dir"' EXIT
+          version_name="${GITHUB_REF_NAME#v}"
+          tar -xzf \
+            "dist/release/opslens_${version_name}_linux_amd64.tar.gz" \
+            -C "$verify_dir"
+          version_output="$("$verify_dir/opslens" --version)"
+          case "$version_output" in
+            *"$GITHUB_REF_NAME"*"commit=${{ steps.metadata.outputs.commit }}"*) ;;
+            *)
+              echo "unexpected release version: $version_output" >&2
+              exit 1
+              ;;
+          esac
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/release/* \
+            --verify-tag \
+            --generate-notes \
+            --title "OpsLens $GITHUB_REF_NAME"

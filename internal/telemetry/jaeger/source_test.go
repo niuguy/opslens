@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/feng/opslens/internal/domain"
-	"github.com/feng/opslens/internal/telemetry"
+	"github.com/niuguy/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/telemetry"
 )
 
 func TestCaptureWindowReturnsCompactJaegerTraceReferences(t *testing.T) {

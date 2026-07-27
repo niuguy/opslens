@@ -9,10 +9,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/feng/opslens/internal/domain"
-	"github.com/feng/opslens/internal/model"
-	"github.com/feng/opslens/internal/telemetry"
-	telemetryquery "github.com/feng/opslens/internal/telemetry/query"
+	"github.com/niuguy/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/model"
+	"github.com/niuguy/opslens/internal/telemetry"
+	telemetryquery "github.com/niuguy/opslens/internal/telemetry/query"
 )
 
 const (

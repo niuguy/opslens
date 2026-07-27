@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/feng/opslens/internal/domain"
-	"github.com/feng/opslens/internal/model"
-	"github.com/feng/opslens/internal/retrieval"
+	"github.com/niuguy/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/model"
+	"github.com/niuguy/opslens/internal/retrieval"
 )
 
 const AnswerSystemPrompt = `You are OpsLens, an evidence-grounded engineering assistant.

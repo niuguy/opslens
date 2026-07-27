@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/feng/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/domain"
 	"gopkg.in/yaml.v3"
 )
 

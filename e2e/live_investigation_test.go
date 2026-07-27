@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/feng/opslens/internal/catalog"
-	"github.com/feng/opslens/internal/config"
-	"github.com/feng/opslens/internal/domain"
-	"github.com/feng/opslens/internal/investigation"
-	storesqlite "github.com/feng/opslens/internal/store/sqlite"
+	"github.com/niuguy/opslens/internal/catalog"
+	"github.com/niuguy/opslens/internal/config"
+	"github.com/niuguy/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/investigation"
+	storesqlite "github.com/niuguy/opslens/internal/store/sqlite"
 )
 
 const liveGrafanaE2EEnvironment = "OPSLENS_LIVE_GRAFANA_E2E"

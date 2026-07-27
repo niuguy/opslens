@@ -163,6 +163,16 @@ Implemented and verified:
   reference.
 - Human `init` and successful `inv` output print safe, copyable next commands.
   JSON output remains stable and contains no presentation-only guidance.
+- Build-time version, commit, and RFC3339 date metadata are injected through
+  linker flags; `opslens --version` reports all three.
+- Repository-owned release packaging validates semantic version, source commit,
+  build date, explicit public module identity, README, license, and an empty
+  output directory. It creates deterministic macOS/Linux tarballs and Windows
+  zip files for amd64/arm64 plus sorted SHA-256 checksums.
+- GitHub CI definitions cover formatting, vet, all tests, deterministic
+  investigation evaluation, demo verification, native CGo-free build, and all
+  six cross-compilation targets. A tag workflow repeats verification and
+  publishes release assets only after module and license checks pass.
 - Explicit remediation `issue update` and `issue close` lifecycles. Only open
   issues can change; creation time is immutable, update/close times cannot move
   backwards, and closed issues reject further mutation.
@@ -312,17 +322,20 @@ Complete these release milestones in order.
 
 #### 4. Public release packaging
 
-- Choose and add an open-source license.
-- Confirm the public repository/module path; there is currently no configured Git
-  remote and the module is `github.com/feng/opslens`.
-- Inject version, commit, and build date into the binary and require
+- [x] Release under the MIT License.
+- [x] Set the public repository/module path to `github.com/niuguy/opslens`.
+  The local checkout still needs an `origin` remote before the first push.
+- [x] Inject version, commit, and build date into the binary and require
   `opslens --version` to report `v0.1.0` for release artifacts.
-- Add CI for formatting, vet, unit/integration/E2E tests, deterministic
+- [x] Add CI for formatting, vet, unit/integration/E2E tests, deterministic
   investigation evaluation, demo verification, and CGo-free builds.
-- Produce macOS, Linux, and Windows artifacts for amd64 and arm64 where Go
+- [x] Produce macOS, Linux, and Windows artifacts for amd64 and arm64 where Go
   supports the target, plus checksums and concise installation instructions.
-- Run one manual real-OpenAI acceptance investigation before tagging; keep
-  deterministic fake-provider tests as the CI gate.
+  The deterministic packager and installation docs cover all six targets.
+- [x] Run one manual real-OpenAI acceptance investigation before tagging; keep
+  deterministic fake-provider tests as the CI gate. Real OpenAI investigation
+  and follow-up passed on 2026-07-26; OpenAI plus Grafana-proxied Loki passed on
+  2026-07-27 as recorded in the verification baseline.
 
 ### v0.1.0 acceptance criteria
 
@@ -355,11 +368,11 @@ release archives report v0.1.0 and have published checksums
 
 ### Release verdict
 
-The core investigation workflow is meaningful and well tested, but the repository
-is not ready to tag publicly today. The blocking gates are safe broad-directory
-ingestion, public license/repository identity, release artifact automation, and
-the focused onboarding/privacy documentation above. No hosted deployment is
-required.
+The core investigation workflow, safe ingestion, onboarding, and packaging
+automation are implemented and well tested, but the repository is not ready to
+tag publicly today. The remaining blocking gates are the legal license choice,
+confirmed public repository/module identity, and the final artifacts produced
+after those decisions. No hosted deployment is required.
 
 ## Verification baseline
 
@@ -510,10 +523,14 @@ internal/telemetry/query/service.go  reusable cataloged live-query orchestration
 eval/investigations.json             versioned golden investigation trajectories
 examples/demo/                       checkout/payment sample project
 scripts/verify-demo.sh               deterministic end-to-end smoke test
+scripts/release/                      deterministic cross-platform packager
+.github/workflows/ci.yml              release verification and cross-build CI
+.github/workflows/release.yml         guarded tag publication workflow
 docs/architecture.md                 architecture and MongoDB boundary
 docs/investigation.md                supported v0.1 investigation workflow
 docs/data-boundary.md                exact local and OpenAI request boundaries
 docs/reference.md                    optional catalog/telemetry/command reference
+docs/releasing.md                    guarded v0.1 release procedure
 ```
 
 ## Known MVP gaps
@@ -550,9 +567,10 @@ docs/reference.md                    optional catalog/telemetry/command referenc
 - The Anthropic agent adapter is intentionally deferred; OpenAI remains the only
   implemented model provider while the runner and durable trajectory stay
   provider-neutral.
-- No release automation or signed cross-platform artifacts.
-- The module path is currently `github.com/feng/opslens`; confirm it before public
-  release.
+- Release automation exists, but no public artifacts have been published; signing
+  remains intentionally deferred.
+- The public module path is `github.com/niuguy/opslens`; the local checkout still
+  needs an `origin` remote before the first push.
 
 ## Post-v0.1: v0.2 retrieval hardening
 
@@ -994,9 +1012,8 @@ When opening a new task:
 
 Suggested continuation prompt:
 
-> Continue OpsLens toward v0.1.0 from PLAN.md. Start with public release
-> packaging: choose a license, confirm the repository/module identity, add
-> version metadata, CI, cross-platform archives, checksums, and installation
-> instructions. Preserve the focused onboarding and hardened investigation
-> behavior, run the release verification baseline early, and keep signing,
-> SBOMs, package managers, MongoDB, and additional providers deferred.
+> Continue OpsLens toward v0.1.0 from PLAN.md. Configure `origin` for
+> `github.com/niuguy/opslens`, run the guarded packager, verify all six archives
+> and checksums, and only then tag. Preserve the focused onboarding and hardened
+> investigation behavior, and keep signing, SBOMs, package managers, MongoDB,
+> and additional providers deferred.

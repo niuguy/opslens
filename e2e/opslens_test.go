@@ -13,14 +13,45 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/feng/opslens/internal/config"
-	"github.com/feng/opslens/internal/domain"
-	"github.com/feng/opslens/internal/evaluation"
-	"github.com/feng/opslens/internal/ingest"
-	"github.com/feng/opslens/internal/investigation"
-	storesqlite "github.com/feng/opslens/internal/store/sqlite"
-	"github.com/feng/opslens/internal/testutil"
+	"github.com/niuguy/opslens/internal/config"
+	"github.com/niuguy/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/evaluation"
+	"github.com/niuguy/opslens/internal/ingest"
+	"github.com/niuguy/opslens/internal/investigation"
+	storesqlite "github.com/niuguy/opslens/internal/store/sqlite"
+	"github.com/niuguy/opslens/internal/testutil"
 )
+
+func TestOpsLensBinaryVersionMetadata(t *testing.T) {
+	repoRoot := repositoryRoot(t)
+	binary := filepath.Join(t.TempDir(), "opslens")
+	build := exec.Command(
+		"go",
+		"build",
+		"-trimpath",
+		"-buildvcs=false",
+		"-ldflags",
+		"-s -w -X main.version=v0.1.0 -X main.commit=abc1234 -X main.buildDate=2026-07-27T12:00:00Z",
+		"-o",
+		binary,
+		"./cmd/opslens",
+	)
+	build.Dir = repoRoot
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build versioned opslens: %v\n%s", err, output)
+	}
+	output := runBinary(
+		t,
+		binary,
+		repoRoot,
+		os.Environ(),
+		"--version",
+	)
+	want := "opslens v0.1.0 (commit=abc1234, built=2026-07-27T12:00:00Z)\n"
+	if output != want {
+		t.Fatalf("version output = %q, want %q", output, want)
+	}
+}
 
 func TestOpsLensBinaryTraceWorkflow(t *testing.T) {
 	repoRoot := repositoryRoot(t)

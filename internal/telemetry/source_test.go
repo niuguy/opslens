@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/feng/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/domain"
 )
 
 func TestAlignCatalogFindsCapturedSignalsWithoutDefinitions(t *testing.T) {

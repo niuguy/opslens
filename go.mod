@@ -1,4 +1,4 @@
-module github.com/feng/opslens
+module github.com/niuguy/opslens
 
 go 1.25.0
 

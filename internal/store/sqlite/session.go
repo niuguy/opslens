@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/feng/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/domain"
 )
 
 func (s *Store) CreateInvestigationSession(

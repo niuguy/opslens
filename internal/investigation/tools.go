@@ -6,10 +6,10 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/feng/opslens/internal/domain"
-	"github.com/feng/opslens/internal/model"
-	"github.com/feng/opslens/internal/retrieval"
-	"github.com/feng/opslens/internal/store"
+	"github.com/niuguy/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/model"
+	"github.com/niuguy/opslens/internal/retrieval"
+	"github.com/niuguy/opslens/internal/store"
 )
 
 const agentSearchLimit = 6

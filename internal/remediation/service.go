@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/feng/opslens/internal/domain"
-	"github.com/feng/opslens/internal/evidence"
+	"github.com/niuguy/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/evidence"
 )
 
 type Store interface {

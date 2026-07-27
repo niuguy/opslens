@@ -13,24 +13,24 @@ import (
 	"strings"
 	"time"
 
-	catalogpkg "github.com/feng/opslens/internal/catalog"
-	catalogprometheus "github.com/feng/opslens/internal/catalog/prometheus"
-	"github.com/feng/opslens/internal/config"
-	"github.com/feng/opslens/internal/domain"
-	"github.com/feng/opslens/internal/evaluation"
-	evidencepkg "github.com/feng/opslens/internal/evidence"
-	"github.com/feng/opslens/internal/ingest"
-	"github.com/feng/opslens/internal/investigation"
-	"github.com/feng/opslens/internal/model"
-	remediationpkg "github.com/feng/opslens/internal/remediation"
-	"github.com/feng/opslens/internal/retrieval"
-	storepkg "github.com/feng/opslens/internal/store"
-	storesqlite "github.com/feng/opslens/internal/store/sqlite"
-	"github.com/feng/opslens/internal/telemetry"
-	telemetryjsonl "github.com/feng/opslens/internal/telemetry/jsonl"
-	telemetryloki "github.com/feng/opslens/internal/telemetry/loki"
-	telemetryquery "github.com/feng/opslens/internal/telemetry/query"
-	telemetrytempo "github.com/feng/opslens/internal/telemetry/tempo"
+	catalogpkg "github.com/niuguy/opslens/internal/catalog"
+	catalogprometheus "github.com/niuguy/opslens/internal/catalog/prometheus"
+	"github.com/niuguy/opslens/internal/config"
+	"github.com/niuguy/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/evaluation"
+	evidencepkg "github.com/niuguy/opslens/internal/evidence"
+	"github.com/niuguy/opslens/internal/ingest"
+	"github.com/niuguy/opslens/internal/investigation"
+	"github.com/niuguy/opslens/internal/model"
+	remediationpkg "github.com/niuguy/opslens/internal/remediation"
+	"github.com/niuguy/opslens/internal/retrieval"
+	storepkg "github.com/niuguy/opslens/internal/store"
+	storesqlite "github.com/niuguy/opslens/internal/store/sqlite"
+	"github.com/niuguy/opslens/internal/telemetry"
+	telemetryjsonl "github.com/niuguy/opslens/internal/telemetry/jsonl"
+	telemetryloki "github.com/niuguy/opslens/internal/telemetry/loki"
+	telemetryquery "github.com/niuguy/opslens/internal/telemetry/query"
+	telemetrytempo "github.com/niuguy/opslens/internal/telemetry/tempo"
 	"github.com/spf13/cobra"
 )
 
@@ -55,6 +55,7 @@ requires an explicit "inv resolve" command before creating an incident or issue.
 		SilenceErrors: true,
 	}
 	root.Version = version
+	root.SetVersionTemplate("opslens {{.Version}}\n")
 	root.AddCommand(
 		newInitCommand(),
 		newDoctorCommand(),

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/feng/opslens/internal/domain"
-	"github.com/feng/opslens/internal/retrieval"
+	"github.com/niuguy/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/retrieval"
 )
 
 func TestAnswerServiceGeneratesAndPersistsProvenance(t *testing.T) {

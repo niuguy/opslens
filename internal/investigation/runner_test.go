@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/feng/opslens/internal/domain"
-	"github.com/feng/opslens/internal/model"
+	"github.com/niuguy/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/model"
 )
 
 func TestRunnerExecutesReadOnlyToolAndPersistsConversation(t *testing.T) {

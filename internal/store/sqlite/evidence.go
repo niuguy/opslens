@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/feng/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/domain"
 )
 
 func (s *Store) ReplaceEvidenceProjection(ctx context.Context, projection domain.EvidenceProjection) error {

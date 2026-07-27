@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/feng/opslens/internal/telemetry"
+	"github.com/niuguy/opslens/internal/telemetry"
 )
 
 func TestCaptureWindowAggregatesBoundedTelemetry(t *testing.T) {

@@ -1,0 +1,131 @@
+# Release process
+
+OpsLens v0.1 uses GitHub Actions and a repository-owned Go packaging tool.
+The public module is `github.com/niuguy/opslens`, and the project is released
+under the MIT License. Configure the local Git remote before pushing the first
+public tag:
+
+```bash
+git remote add origin git@github.com:niuguy/opslens.git
+```
+
+The packaging tool checks the confirmed module against `go.mod` and refuses to
+run without `LICENSE`.
+
+## Required preflight
+
+1. Confirm the public GitHub repository exists and the local `origin` points to
+   `github.com/niuguy/opslens`.
+2. Run the deterministic verification baseline:
+
+   ```bash
+   make fmt-check
+   go vet ./...
+   go test ./...
+   make eval-investigation
+   make verify-demo
+   ```
+
+3. Run one manual real-OpenAI investigation and record the model and outcome
+   separately from deterministic CI:
+
+   ```bash
+   export OPENAI_API_KEY="your-api-key"
+   make build
+
+   project="$(mktemp -d)"
+   cp -R examples/demo/. "$project/"
+   ./dist/opslens init "$project"
+   cd "$project"
+   /path/to/opslens/dist/opslens ingest runbooks
+   /path/to/opslens/dist/opslens inv \
+     "checkout cannot reach payment: connection refused"
+   ```
+
+The answer should cite ingested evidence, identify payment-service reachability
+or `PAYMENT_SERVICE_ADDR`, distinguish hypotheses from observations, and avoid
+creating an incident or issue without `inv resolve`.
+
+The current release record already includes a real OpenAI investigation and
+durable follow-up from 2026-07-26, plus an OpenAI/Grafana-proxied Loki
+investigation from 2026-07-27. Repeat the acceptance on the final candidate if
+model, agent, retrieval, or provider code changes after those runs.
+
+## Version metadata
+
+Release binaries inject:
+
+- Version, such as `v0.1.0`.
+- Full or abbreviated source commit.
+- RFC3339 build date, normally the commit timestamp.
+
+Verify it with:
+
+```bash
+opslens --version
+```
+
+Expected shape:
+
+```text
+opslens v0.1.0 (commit=<commit>, built=<RFC3339 timestamp>)
+```
+
+Development builds report `dev` while retaining available commit/date metadata.
+
+## Build release artifacts locally
+
+Use an empty output directory and explicitly confirm the public module:
+
+```bash
+make package-release \
+  VERSION=v0.1.0 \
+  PUBLIC_MODULE=github.com/niuguy/opslens
+```
+
+The packaging tool:
+
+- Validates semantic version, commit, RFC3339 date, module identity, README, and
+  license.
+- Refuses to overwrite a nonempty output directory.
+- Cross-compiles with `CGO_ENABLED=0` for:
+  - macOS amd64 and arm64
+  - Linux amd64 and arm64
+  - Windows amd64 and arm64
+- Creates deterministic `.tar.gz` archives for macOS/Linux and `.zip` archives
+  for Windows.
+- Includes `opslens` or `opslens.exe`, `README.md`, and `LICENSE`.
+- Writes sorted SHA-256 values to `dist/release/checksums.txt`.
+- Executes the native target and verifies version, commit, and build date.
+
+Use a different empty directory when repeating a package run:
+
+```bash
+go run ./scripts/release \
+  -version v0.1.0 \
+  -commit "$(git rev-parse HEAD)" \
+  -build-date "$(git show -s --format=%cI HEAD)" \
+  -module github.com/niuguy/opslens \
+  -output /tmp/opslens-release
+```
+
+## CI and publication
+
+`.github/workflows/ci.yml` runs formatting checks, vet, all unit/integration/E2E
+tests, deterministic investigation evaluation, demo verification, a native
+CGo-free build, and all six cross-compilation targets.
+
+`.github/workflows/release.yml` runs on a `v*` tag. It repeats the release
+verification, derives module identity from the GitHub repository, builds all
+archives, verifies checksums and the Linux binary metadata, and publishes the
+tag through GitHub Releases.
+
+After the preflight passes:
+
+```bash
+git tag -a v0.1.0 -m "OpsLens v0.1.0"
+git push origin v0.1.0
+```
+
+Release signing, SBOMs, attestations, and package-manager publication remain
+post-v0.1 work.

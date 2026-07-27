@@ -3,7 +3,7 @@ package retrieval
 import (
 	"testing"
 
-	"github.com/feng/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/domain"
 )
 
 func TestFuseRewardsResultsPresentInBothLists(t *testing.T) {

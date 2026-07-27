@@ -1,7 +1,19 @@
-.PHONY: build test test-integration test-e2e test-e2e-live check eval-investigation verify-demo
+VERSION ?= dev
+COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || printf unknown)
+BUILD_DATE ?= $(shell git show -s --format=%cI HEAD 2>/dev/null || printf unknown)
+PUBLIC_MODULE ?=
+LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildDate=$(BUILD_DATE)
+
+.PHONY: build format fmt-check test test-integration test-e2e test-e2e-live check eval-investigation verify-demo package-release
 
 build:
-	CGO_ENABLED=0 go build -trimpath -o dist/opslens ./cmd/opslens
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/opslens ./cmd/opslens
+
+format:
+	gofmt -w $$(find . -name '*.go' -not -path './vendor/*')
+
+fmt-check:
+	test -z "$$(gofmt -l .)"
 
 test:
 	go test ./...
@@ -22,6 +34,13 @@ verify-demo:
 	sh scripts/verify-demo.sh
 
 check:
-	gofmt -w $$(find . -name '*.go' -not -path './vendor/*')
+	$(MAKE) fmt-check
 	go vet ./...
 	go test ./...
+
+package-release:
+	go run ./scripts/release \
+		-version "$(VERSION)" \
+		-commit "$(COMMIT)" \
+		-build-date "$(BUILD_DATE)" \
+		-module "$(PUBLIC_MODULE)"

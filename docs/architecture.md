@@ -5,6 +5,8 @@
 ```text
 Files and source code
         ↓
+Non-overridable safety rules + .opslensignore selection
+        ↓
 Deterministic line-aware chunking
         ↓
 Configured provider batch embeddings
@@ -27,7 +29,10 @@ corpora make the exact scan too slow.
 
 ## Boundaries
 
-- `internal/ingest` owns file discovery, hashing, and chunk creation.
+- `internal/ingest` owns file discovery, non-overridable sensitive-file
+  exclusions, `.opslensignore` matching, dry-run decisions, hashing, and chunk
+  creation. The CLI and future storage adapters consume its decisions rather
+  than reimplementing selection policy.
 - `internal/model` owns provider-neutral embedding, generation, and agent-turn
   contracts. Provider wire formats remain inside adapters.
 - `internal/store` defines small document, catalog, observation, and search

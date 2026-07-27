@@ -16,6 +16,7 @@ import (
 	"github.com/feng/opslens/internal/config"
 	"github.com/feng/opslens/internal/domain"
 	"github.com/feng/opslens/internal/evaluation"
+	"github.com/feng/opslens/internal/ingest"
 	"github.com/feng/opslens/internal/investigation"
 	storesqlite "github.com/feng/opslens/internal/store/sqlite"
 	"github.com/feng/opslens/internal/testutil"
@@ -349,6 +350,57 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		fakePrometheus.URL,
 		fakeLoki.URL,
 	)
+	if err := os.WriteFile(
+		filepath.Join(project, ".opslensignore"),
+		[]byte("generated/\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(project, ".env"),
+		[]byte("TOKEN=e2e_ingest_secret_marker\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(project, "generated"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(project, "generated", "ignored.md"),
+		[]byte("e2e_generated_ignore_marker\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	dryRunJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"ingest", "--dry-run", "--json",
+	)
+	if strings.Contains(dryRunJSON, "e2e_ingest_secret_marker") {
+		t.Fatalf("dry-run exposed sensitive contents:\n%s", dryRunJSON)
+	}
+	var selection ingest.Selection
+	if err := json.Unmarshal([]byte(dryRunJSON), &selection); err != nil {
+		t.Fatalf("decode ingest dry-run: %v\n%s", err, dryRunJSON)
+	}
+	selectionStatuses := make(map[string]ingest.FileStatus, len(selection.Files))
+	for _, decision := range selection.Files {
+		selectionStatuses[decision.Path] = decision.Status
+	}
+	if selectionStatuses[".env"] != ingest.FileSensitive ||
+		selectionStatuses["generated/"] != ingest.FileIgnored {
+		t.Fatalf("unexpected ingest selection: %+v", selection.Files)
+	}
+	if counts := fakeOpenAI.Counts(); counts.Embeddings != 0 ||
+		counts.Responses != 0 ||
+		counts.Models != 0 {
+		t.Fatalf("ingest dry-run called OpenAI: %+v", counts)
+	}
 
 	doctor := runBinary(t, binary, project, environment, "doctor")
 	if !strings.Contains(doctor, "ok  openai") ||

@@ -5,10 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -34,44 +32,27 @@ type Options struct {
 }
 
 type Report struct {
-	Scanned   int `json:"scanned"`
-	Indexed   int `json:"indexed"`
-	Unchanged int `json:"unchanged"`
-	Skipped   int `json:"skipped"`
-	Chunks    int `json:"chunks"`
+	Scanned     int `json:"scanned"`
+	Indexed     int `json:"indexed"`
+	Unchanged   int `json:"unchanged"`
+	Skipped     int `json:"skipped"`
+	Sensitive   int `json:"sensitive"`
+	Ignored     int `json:"ignored"`
+	Oversized   int `json:"oversized"`
+	Unsupported int `json:"unsupported"`
+	Chunks      int `json:"chunks"`
 }
 
 func Run(ctx context.Context, s store.Store, opts Options) (Report, error) {
 	if opts.BatchSize <= 0 {
 		opts.BatchSize = 16
 	}
-	excluded := make(map[string]bool, len(opts.ExcludeDirs))
-	for _, dir := range opts.ExcludeDirs {
-		excluded[dir] = true
-	}
-	var paths []string
-	err := filepath.WalkDir(opts.Source, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			if path != opts.Source && excluded[entry.Name()] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if supported(path) {
-			paths = append(paths, path)
-		}
-		return nil
-	})
+	selection, err := Select(ctx, s, opts)
 	if err != nil {
 		return Report{}, err
 	}
-	sort.Strings(paths)
-	var report Report
-	for _, path := range paths {
-		report.Scanned++
+	report := selection.Report
+	for _, path := range selection.includedPaths {
 		indexed, chunks, err := ingestFile(ctx, s, opts, path)
 		if err != nil {
 			return report, fmt.Errorf("ingest %s: %w", path, err)

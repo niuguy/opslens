@@ -36,6 +36,12 @@ Implemented and verified:
 - Content-hash-based incremental ingestion.
 - Supported documentation, configuration, infrastructure, and source-code files.
 - Default exclusion of dependency, build, generated, and OpsLens directories.
+- Non-overridable denial of common environment, credential, private-key,
+  database, binary, archive, and high-confidence secret-bearing files.
+- Root `.opslensignore` selection with common gitignore-style patterns, plus
+  human-readable and JSON `ingest --dry-run` decisions that make sensitive,
+  ignored, unchanged, oversized, invalid, and unsupported files visible without
+  writing the index or calling a model.
 - Sample checkout/payment project.
 - Unit, SQLite integration, fake-OpenAI, and sample smoke tests.
 - In-process CLI integration and built-binary end-to-end OpenAI workflow tests.
@@ -150,7 +156,7 @@ Current commands:
 ```text
 opslens init [directory]
 opslens doctor
-opslens ingest [path]
+opslens ingest [path] [--dry-run] [--json]
 opslens search <query>
 opslens ask <question>
 opslens inv [symptom...]
@@ -247,14 +253,14 @@ Complete these release milestones in order.
 
 #### 1. Safe and predictable ingestion
 
-- Deny `.env`, private keys, credential files, databases, binaries, archives,
+- [x] Deny `.env`, private keys, credential files, databases, binaries, archives,
   and `.opslens/` by default even when the user selects a broad directory.
-- Add `.opslensignore` with gitignore-style patterns.
-- Add `opslens ingest --dry-run` so users can review included, excluded,
+- [x] Add `.opslensignore` with gitignore-style patterns.
+- [x] Add `opslens ingest --dry-run` so users can review included, excluded,
   unchanged, oversized, and sensitive-file decisions.
-- Document selected-path ingestion first; do not recommend `opslens ingest .`
+- [x] Document selected-path ingestion first; do not recommend `opslens ingest .`
   until the safe-selection tests pass.
-- Preserve content-hash incremental behavior and verify that a second ingest
+- [x] Preserve content-hash incremental behavior and verify that a second ingest
   performs no model work.
 
 #### 2. Investigation release hardening
@@ -489,8 +495,9 @@ docs/architecture.md                 architecture and MongoDB boundary
 ## Known MVP gaps
 
 - Deleted or renamed source files are not pruned from the index.
-- `.gitignore` and `.opslensignore` are not parsed; only configured directory
-  exclusions and supported extensions are applied.
+- `.gitignore` is not parsed and Git tracked/untracked state is not considered.
+  `.opslensignore` supports the common patterns documented in the README, but is
+  not intended to reproduce every Git ignore edge case.
 - Code is chunked by line size rather than language-aware symbols.
 - Exact vector search is O(number of embedded chunks × dimensions).
 - Changing the configured embedding model does not automatically invalidate and
@@ -538,15 +545,14 @@ Keep the next release narrow. Complete these in order:
   introduced.
 - Add integration tests proving FTS and vectors disappear after pruning.
 
-### 2. Ignore rules and selection visibility
+### 2. Git-aware selection
 
-- Parse `.opslensignore` with gitignore-style patterns.
-- Prefer `git ls-files` when inside a Git repository so ignored/untracked policy
-  can be explicit.
-- Add `opslens ingest --dry-run` showing include, exclude, unchanged, and oversized
-  decisions.
-- Never ingest `.env`, private keys, credentials, database files, binaries, or
-  files with detected secrets by default.
+- Optionally use `git ls-files` when inside a Git repository so tracked,
+  ignored, and untracked policy can be explicit.
+- Decide whether `.gitignore` should augment `.opslensignore`; keep the
+  non-overridable safety deny rules independent of both.
+- Extend selection diagnostics only when real repositories expose unsupported
+  ignore edge cases.
 
 ### 3. Embedding lifecycle
 
@@ -958,15 +964,16 @@ When opening a new task:
 2. Read `README.md`, `PLAN.md`, and `docs/architecture.md`.
 3. Run the verification baseline.
 4. Check `git status` before editing; preserve unrelated user changes.
-5. Complete the v0.1 release milestones in order, starting with safe and
-   inspectable ingestion.
+5. Complete the v0.1 release milestones in order, starting with investigation
+   release hardening.
 6. Re-run the demo smoke test as soon as the first change is executable.
 7. Keep the final answer explicit about what was verified with the real OpenAI
    API versus fakes.
 
 Suggested continuation prompt:
 
-> Continue OpsLens toward v0.1.0 from PLAN.md. Start with safe and inspectable
-> ingestion: sensitive-file exclusions, `.opslensignore`, and `ingest --dry-run`.
-> Preserve the current investigation behavior, run the release verification
-> baseline early, and keep telemetry, MongoDB, and additional providers deferred.
+> Continue OpsLens toward v0.1.0 from PLAN.md. Start with investigation release
+> hardening: primary-command help, built-binary workflow coverage, actionable
+> failure modes, and an explicit evidence-context budget. Preserve safe
+> ingestion, run the release verification baseline early, and keep telemetry,
+> MongoDB, and additional providers deferred.

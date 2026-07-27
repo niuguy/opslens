@@ -902,6 +902,8 @@ func newDoctorCommand() *cobra.Command {
 func newIngestCommand() *cobra.Command {
 	var noEmbeddings bool
 	var batchSize int
+	var dryRun bool
+	var outputJSON bool
 	cmd := &cobra.Command{
 		Use:   "ingest [path]",
 		Short: "Incrementally index project documents and source files",
@@ -919,31 +921,86 @@ func newIngestCommand() *cobra.Command {
 					source = filepath.Join(r.root, source)
 				}
 			}
-			var embedder ingest.Embedder
-			if !noEmbeddings {
-				embedder = r.embedder
-			}
-			report, err := ingest.Run(cmd.Context(), r.store, ingest.Options{
+			options := ingest.Options{
 				ProjectRoot: r.root, Source: source,
 				MaxFileBytes: r.cfg.Ingestion.MaxFileBytes,
 				ChunkChars:   r.cfg.Ingestion.ChunkChars,
 				OverlapLines: r.cfg.Ingestion.OverlapLines,
 				ExcludeDirs:  r.cfg.Ingestion.ExcludeDirs,
-				Embedder:     embedder, BatchSize: batchSize,
-			})
+				BatchSize:    batchSize,
+			}
+			if dryRun {
+				selection, err := ingest.Select(cmd.Context(), r.store, options)
+				if err != nil {
+					return err
+				}
+				if outputJSON {
+					encoder := json.NewEncoder(cmd.OutOrStdout())
+					encoder.SetIndent("", "  ")
+					return encoder.Encode(selection)
+				}
+				printIngestSelection(cmd, selection)
+				return nil
+			}
+			var embedder ingest.Embedder
+			if !noEmbeddings {
+				embedder = r.embedder
+			}
+			options.Embedder = embedder
+			report, err := ingest.Run(cmd.Context(), r.store, options)
 			if err != nil {
 				if !noEmbeddings {
 					return fmt.Errorf("%w (use --no-embeddings for lexical-only ingestion)", err)
 				}
 				return err
 			}
+			if outputJSON {
+				encoder := json.NewEncoder(cmd.OutOrStdout())
+				encoder.SetIndent("", "  ")
+				return encoder.Encode(report)
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Scanned %d files: %d indexed, %d unchanged, %d chunks\n", report.Scanned, report.Indexed, report.Unchanged, report.Chunks)
+			if report.Skipped > 0 {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"Skipped %d files: %d sensitive, %d ignored, %d oversized, %d unsupported\n",
+					report.Skipped,
+					report.Sensitive,
+					report.Ignored,
+					report.Oversized,
+					report.Unsupported,
+				)
+			}
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&noEmbeddings, "no-embeddings", false, "index FTS5 only without calling the embedding model")
 	cmd.Flags().IntVar(&batchSize, "batch-size", 16, "embedding request batch size")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show file selection decisions without indexing or calling a model")
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
 	return cmd
+}
+
+func printIngestSelection(cmd *cobra.Command, selection ingest.Selection) {
+	for _, file := range selection.Files {
+		fmt.Fprintf(cmd.OutOrStdout(), "%-11s %s", file.Status, file.Path)
+		if file.Reason != "" {
+			fmt.Fprintf(cmd.OutOrStdout(), " (%s)", file.Reason)
+		}
+		fmt.Fprintln(cmd.OutOrStdout())
+	}
+	report := selection.Report
+	fmt.Fprintf(
+		cmd.OutOrStdout(),
+		"Would ingest %d files; %d unchanged; %d skipped (%d sensitive, %d ignored, %d oversized, %d unsupported)\n",
+		report.Scanned-report.Unchanged,
+		report.Unchanged,
+		report.Skipped,
+		report.Sensitive,
+		report.Ignored,
+		report.Oversized,
+		report.Unsupported,
+	)
 }
 
 func newSearchCommand() *cobra.Command {

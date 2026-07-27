@@ -48,7 +48,8 @@ cd /path/to/project
 For a lexical-only first run:
 
 ```bash
-opslens ingest --no-embeddings
+opslens ingest runbooks --dry-run
+opslens ingest runbooks --no-embeddings
 opslens search --mode lexical "payment connection refused"
 opslens stats
 ```
@@ -58,9 +59,20 @@ For hybrid retrieval and answers, provide an OpenAI API key:
 ```bash
 export OPENAI_API_KEY="your-api-key"
 opslens doctor
-opslens ingest
+opslens ingest runbooks --dry-run
+opslens ingest runbooks
 opslens search "payment service unreachable"
 opslens ask "What should I inspect when checkout cannot reach payment?"
+```
+
+Replace `runbooks` with the smallest documentation or source directory that
+contains useful operational context. Review the dry-run decisions before the
+first ingest. A broad project ingest is supported, but should follow an
+`.opslensignore` review:
+
+```bash
+opslens ingest . --dry-run
+opslens ingest .
 ```
 
 Configuration is written to `.opslens/config.json`. The database defaults to
@@ -568,6 +580,8 @@ opslens telemetry show         Show one stored observation
 Useful options:
 
 ```bash
+opslens ingest runbooks --dry-run
+opslens ingest runbooks --dry-run --json
 opslens ingest --no-embeddings
 opslens search --mode lexical --json "exact error text"
 opslens search --mode vector --limit 10 "semantic description"
@@ -587,9 +601,30 @@ opslens issue close <issue-id>
 ## What gets indexed
 
 OpsLens currently accepts common documentation, configuration, infrastructure,
-and source-code extensions. It skips large or binary files and excludes common
-generated/dependency directories such as `.git`, `node_modules`, `vendor`,
-`dist`, `build`, and `target`.
+and source-code extensions. Before reading file contents, it denies common
+sensitive paths and file types including `.env*`, credential files, private
+keys, databases, binaries, and archives. It also excludes `.git`, `.opslens`,
+and configured generated/dependency directories such as `node_modules`,
+`vendor`, `dist`, `build`, and `target`. These safety exclusions cannot be
+overridden by an ignore negation.
+
+Add a root `.opslensignore` for project-specific exclusions. It supports common
+gitignore-style comments, negation, root-anchored and directory patterns,
+`*`, `**`, `?`, and character classes:
+
+```gitignore
+# Generated operational artifacts
+generated/
+tmp/**
+*.local.md
+!runbooks/known-safe.local.md
+```
+
+`opslens ingest [path] --dry-run` reports every include, unchanged, ignored,
+oversized, unsupported, sensitive, and other excluded decision without changing
+the index or calling a model. Add `--json` for automation. The built-in
+high-confidence token checks are a safety backstop, not a replacement for a
+dedicated secret scanner or a careful dry-run review.
 
 Indexing is content-hash based. Unchanged files do not get re-chunked or
 re-embedded. The original source remains authoritative; search results retain the

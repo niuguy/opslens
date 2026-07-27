@@ -14,6 +14,7 @@ import (
 	"github.com/feng/opslens/internal/config"
 	"github.com/feng/opslens/internal/domain"
 	"github.com/feng/opslens/internal/evaluation"
+	"github.com/feng/opslens/internal/ingest"
 	"github.com/feng/opslens/internal/investigation"
 	storesqlite "github.com/feng/opslens/internal/store/sqlite"
 	"github.com/feng/opslens/internal/testutil"
@@ -464,6 +465,115 @@ func TestCLIIntegrationOpenAIWorkflow(t *testing.T) {
 	counts := fakeOpenAI.Counts()
 	if counts.Models != 1 || counts.Embeddings != 4 || counts.Responses != 5 {
 		t.Fatalf("unexpected OpenAI request counts: %+v", counts)
+	}
+}
+
+func TestCLIIntegrationSafeIngestDryRun(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	project := newIntegrationProject(t)
+	runCLICommand(t, "init", project)
+	if err := os.WriteFile(
+		filepath.Join(project, ".opslensignore"),
+		[]byte("generated/\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(project, ".env"),
+		[]byte("TOKEN=environment_secret_marker\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(project, "generated"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(project, "generated", "ignored.md"),
+		[]byte("generated_ignore_marker\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(project, "safe.md"),
+		[]byte("# Safe\nsafe_ingest_marker\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	chdirForTest(t, project)
+
+	dryRunJSON := runCLICommand(t, "ingest", "--dry-run", "--json")
+	if strings.Contains(dryRunJSON, "environment_secret_marker") {
+		t.Fatalf("dry-run exposed file contents:\n%s", dryRunJSON)
+	}
+	var selection ingest.Selection
+	if err := json.Unmarshal([]byte(dryRunJSON), &selection); err != nil {
+		t.Fatalf("decode dry-run selection: %v\n%s", err, dryRunJSON)
+	}
+	statuses := make(map[string]ingest.FileStatus, len(selection.Files))
+	for _, decision := range selection.Files {
+		statuses[decision.Path] = decision.Status
+	}
+	if statuses[".env"] != ingest.FileSensitive ||
+		statuses["generated/"] != ingest.FileIgnored ||
+		statuses["safe.md"] != ingest.FileIncluded {
+		t.Fatalf("unexpected selection decisions: %+v", selection.Files)
+	}
+	statsBefore := runCLICommand(t, "stats")
+	if !strings.Contains(statsBefore, "Documents: 0\nChunks: 0") {
+		t.Fatalf("dry-run modified the index:\n%s", statsBefore)
+	}
+
+	reportJSON := runCLICommand(
+		t,
+		"ingest",
+		"--no-embeddings",
+		"--json",
+	)
+	var report ingest.Report
+	if err := json.Unmarshal([]byte(reportJSON), &report); err != nil {
+		t.Fatalf("decode ingestion report: %v\n%s", err, reportJSON)
+	}
+	if report.Indexed != 3 ||
+		report.Sensitive < 2 ||
+		report.Ignored != 1 {
+		t.Fatalf("unexpected ingestion report: %+v", report)
+	}
+	safeResultsJSON := runCLICommand(
+		t,
+		"search",
+		"--mode", "lexical",
+		"--json",
+		"safe_ingest_marker",
+	)
+	var safeResults []domain.SearchResult
+	if err := json.Unmarshal([]byte(safeResultsJSON), &safeResults); err != nil {
+		t.Fatalf("decode safe search: %v\n%s", err, safeResultsJSON)
+	}
+	if len(safeResults) != 1 || safeResults[0].Path != "safe.md" {
+		t.Fatalf("safe document not indexed: %+v", safeResults)
+	}
+	for _, query := range []string{
+		"environment_secret_marker",
+		"generated_ignore_marker",
+	} {
+		output := runCLICommand(
+			t,
+			"search",
+			"--mode", "lexical",
+			"--json",
+			query,
+		)
+		var results []domain.SearchResult
+		if err := json.Unmarshal([]byte(output), &results); err != nil {
+			t.Fatalf("decode excluded search for %q: %v\n%s", query, err, output)
+		}
+		if len(results) != 0 {
+			t.Fatalf("excluded content %q was indexed: %+v", query, results)
+		}
 	}
 }
 

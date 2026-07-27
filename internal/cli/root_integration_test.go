@@ -797,6 +797,238 @@ func TestCLIIntegrationPrometheusTelemetryWorkflow(t *testing.T) {
 	}
 }
 
+func TestCLIIntegrationInvestigationAgentQueriesLiveObservability(t *testing.T) {
+	fakeOpenAI := testutil.NewOpenAIServer()
+	defer fakeOpenAI.Close()
+	t.Setenv("OPENAI_API_KEY", testutil.TestAPIKey)
+	t.Setenv("LOKI_BEARER_TOKEN", "integration-loki-token")
+	t.Setenv("LOKI_TENANT_ID", "")
+	t.Setenv("LOKI_USERNAME", "")
+	t.Setenv("LOKI_PASSWORD", "")
+
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(
+		writer http.ResponseWriter,
+		request *http.Request,
+	) {
+		requests++
+		query := request.URL.Query()
+		if request.Method != http.MethodGet ||
+			request.URL.Path != "/loki/api/v1/query_range" ||
+			request.Header.Get("Authorization") != "Bearer integration-loki-token" ||
+			query.Get("query") != `{service_name="payment"} |= "connection refused"` ||
+			query.Get("direction") != "forward" ||
+			query.Get("limit") != "1000" {
+			t.Errorf(
+				"unexpected agent Loki request: %s %s auth=%q query=%v",
+				request.Method,
+				request.URL.Path,
+				request.Header.Get("Authorization"),
+				query,
+			)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(writer, `{
+  "status": "success",
+  "data": {
+    "resultType": "streams",
+    "result": [{
+      "stream": {
+        "service_name": "payment",
+        "signal": "payment_connection_refused",
+        "level": "error"
+      },
+      "values": [
+        ["1785056400000000000", "payment connection refused"],
+        ["1785056430000000000", "payment connection refused"]
+      ]
+    }]
+  }
+}`)
+	}))
+	defer server.Close()
+	prometheusRequests := 0
+	prometheusServer := httptest.NewServer(http.HandlerFunc(func(
+		writer http.ResponseWriter,
+		request *http.Request,
+	) {
+		prometheusRequests++
+		if err := request.ParseForm(); err != nil {
+			t.Error(err)
+		}
+		if request.Method != http.MethodPost ||
+			request.URL.Path != "/api/v1/query_range" ||
+			request.Form.Get("query") != "sum(rate(payment_request_failures_total[5m]))" ||
+			request.Form.Get("step") != "30" {
+			t.Errorf(
+				"unexpected agent Prometheus request: %s %s form=%v",
+				request.Method,
+				request.URL.Path,
+				request.Form,
+			)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(writer, `{
+  "status": "success",
+  "data": {
+    "resultType": "matrix",
+    "result": [{
+      "metric": {"__name__": "payment_request_failures_total"},
+      "values": [[1785056400, "3"], [1785056430, "9"], [1785056460, "6"]]
+    }]
+  }
+}`)
+	}))
+	defer prometheusServer.Close()
+
+	project := t.TempDir()
+	runCLICommand(t, "init", project)
+	configureTestOpenAI(t, project, fakeOpenAI.URL())
+	configureLoki(t, project, server.URL)
+	configurePrometheus(t, project, prometheusServer.URL)
+	writeCatalogManifest(t, project, `{
+  "version": 1,
+  "services": [{
+    "namespace": "shop",
+    "name": "payment",
+    "signals": [
+      {
+        "kind": "log",
+        "name": "payment_connection_refused"
+      },
+      {
+        "kind": "metric",
+        "name": "payment_request_failures_total"
+      }
+    ],
+    "queries": [
+      {
+        "name": "payment connection errors",
+        "language": "logql",
+        "provider": "loki",
+        "purpose": "incident",
+        "query": "{service_name=\"payment\"} |= \"connection refused\""
+      },
+      {
+        "name": "payment failure rate",
+        "language": "promql",
+        "provider": "prometheus",
+        "purpose": "incident",
+        "query": "sum(rate(payment_request_failures_total[5m]))"
+      }
+    ]
+  }]
+}`)
+	chdirForTest(t, project)
+	runCLICommand(t, "catalog", "build")
+
+	output := runCLICommand(
+		t,
+		"inv",
+		"--json",
+		"Query live Loki for the payment errors now.",
+	)
+	var result struct {
+		Session domain.InvestigationSession `json:"session"`
+		Run     investigation.RunResult     `json:"run"`
+	}
+	if err := json.Unmarshal([]byte(output), &result); err != nil {
+		t.Fatalf("decode live investigation: %v\n%s", err, output)
+	}
+	if requests != 1 ||
+		result.Run.Text != testutil.TestLiveTelemetryAnswer ||
+		result.Run.Turns != 2 ||
+		result.Run.ToolCalls != 1 {
+		t.Fatalf("unexpected live investigation: requests=%d result=%+v", requests, result)
+	}
+
+	detailJSON := runCLICommand(t, "inv", "show", result.Session.ID, "--json")
+	var detail investigationDetail
+	if err := json.Unmarshal([]byte(detailJSON), &detail); err != nil {
+		t.Fatalf("decode live investigation detail: %v\n%s", err, detailJSON)
+	}
+	if len(detail.ToolExecutions) != 1 ||
+		detail.ToolExecutions[0].ToolName != "query_loki" ||
+		detail.ToolExecutions[0].Status != domain.ToolExecutionSucceeded ||
+		!strings.Contains(
+			string(detail.ToolExecutions[0].Result),
+			"payment_connection_refused",
+		) {
+		t.Fatalf("unexpected live tool audit: %+v", detail.ToolExecutions)
+	}
+
+	prometheusOutput := runCLICommand(
+		t,
+		"inv",
+		"--json",
+		"Query live Prometheus for payment failures now.",
+	)
+	var prometheusResult struct {
+		Session domain.InvestigationSession `json:"session"`
+		Run     investigation.RunResult     `json:"run"`
+	}
+	if err := json.Unmarshal([]byte(prometheusOutput), &prometheusResult); err != nil {
+		t.Fatalf("decode live Prometheus investigation: %v\n%s", err, prometheusOutput)
+	}
+	if prometheusRequests != 1 ||
+		prometheusResult.Run.Text != testutil.TestLiveMetricsAnswer ||
+		prometheusResult.Run.Turns != 2 ||
+		prometheusResult.Run.ToolCalls != 1 {
+		t.Fatalf(
+			"unexpected live Prometheus investigation: requests=%d result=%+v",
+			prometheusRequests,
+			prometheusResult,
+		)
+	}
+	prometheusDetailJSON := runCLICommand(
+		t,
+		"inv", "show", prometheusResult.Session.ID,
+		"--json",
+	)
+	if err := json.Unmarshal([]byte(prometheusDetailJSON), &detail); err != nil {
+		t.Fatalf(
+			"decode live Prometheus detail: %v\n%s",
+			err,
+			prometheusDetailJSON,
+		)
+	}
+	if len(detail.ToolExecutions) != 1 ||
+		detail.ToolExecutions[0].ToolName != "query_prometheus" ||
+		detail.ToolExecutions[0].Status != domain.ToolExecutionSucceeded ||
+		!strings.Contains(
+			string(detail.ToolExecutions[0].Result),
+			"payment_request_failures_total",
+		) {
+		t.Fatalf("unexpected Prometheus tool audit: %+v", detail.ToolExecutions)
+	}
+
+	cfg, root, err := config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := storesqlite.Open(config.DatabasePath(root, cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	observations, err := db.ObservationWindows(t.Context(), domain.ObservationFilter{
+		WorkspaceID: cfg.Catalog.WorkspaceID,
+		ProjectID:   cfg.Catalog.ProjectID,
+	})
+	if closeErr := db.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(observations) != 0 {
+		t.Fatalf("live agent query unexpectedly persisted observations: %+v", observations)
+	}
+	counts := fakeOpenAI.Counts()
+	if counts.Responses != 4 || counts.Embeddings != 0 {
+		t.Fatalf("unexpected OpenAI calls: %+v", counts)
+	}
+}
+
 func TestCLIIntegrationLokiTelemetryWorkflow(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {

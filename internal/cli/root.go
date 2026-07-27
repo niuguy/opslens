@@ -28,7 +28,7 @@ import (
 	"github.com/feng/opslens/internal/telemetry"
 	telemetryjsonl "github.com/feng/opslens/internal/telemetry/jsonl"
 	telemetryloki "github.com/feng/opslens/internal/telemetry/loki"
-	telemetryprometheus "github.com/feng/opslens/internal/telemetry/prometheus"
+	telemetryquery "github.com/feng/opslens/internal/telemetry/query"
 	"github.com/spf13/cobra"
 )
 
@@ -227,6 +227,15 @@ func newInvestigationCommand() *cobra.Command {
 					r.store,
 					r.cfg.Catalog.WorkspaceID,
 					r.cfg.Catalog.ProjectID,
+				)
+				tools = append(
+					tools,
+					investigation.NewObservabilityTools(
+						newLiveQueryService(r),
+						r.store,
+						r.cfg.Catalog.WorkspaceID,
+						r.cfg.Catalog.ProjectID,
+					)...,
 				)
 				runner := investigation.NewRunner(
 					r.agent,
@@ -2138,34 +2147,14 @@ func newTelemetryPrometheusCommand() *cobra.Command {
 				return err
 			}
 			defer r.close()
-			queries, err := r.store.QueryDefinitions(cmd.Context(), domain.QueryFilter{
-				WorkspaceID: r.cfg.Catalog.WorkspaceID,
-				ProjectID:   r.cfg.Catalog.ProjectID,
-				ServiceKey:  serviceKey,
-				Language:    domain.QueryLanguagePromQL,
-			})
-			if err != nil {
-				return err
-			}
-			query, err := selectCatalogQuery(
-				queries,
-				queryName,
-				domain.QueryLanguagePromQL,
-			)
-			if err != nil {
-				return err
-			}
-			prometheusConfig := r.cfg.Observability.Prometheus
-			source := telemetryprometheus.New(
-				prometheusConfig.URL,
-				os.Getenv(prometheusConfig.BearerTokenEnvironmentVariable),
-				query,
-				step,
-			)
-			observation, err := source.CaptureWindow(
+			observation, err := newLiveQueryService(r).Prometheus(
 				cmd.Context(),
-				telemetry.TimeWindow{Start: start, End: end},
-				telemetry.Filter{ServiceKey: serviceKey},
+				telemetryquery.LiveQueryRequest{
+					QueryName:  queryName,
+					ServiceKey: serviceKey,
+					Window:     telemetry.TimeWindow{Start: start, End: end},
+					Step:       step,
+				},
 			)
 			if err != nil {
 				return err
@@ -2227,39 +2216,14 @@ func newTelemetryLokiCommand() *cobra.Command {
 				return err
 			}
 			defer r.close()
-			queries, err := r.store.QueryDefinitions(cmd.Context(), domain.QueryFilter{
-				WorkspaceID: r.cfg.Catalog.WorkspaceID,
-				ProjectID:   r.cfg.Catalog.ProjectID,
-				ServiceKey:  serviceKey,
-				Language:    domain.QueryLanguageLogQL,
-			})
-			if err != nil {
-				return err
-			}
-			query, err := selectCatalogQuery(
-				queries,
-				queryName,
-				domain.QueryLanguageLogQL,
-			)
-			if err != nil {
-				return err
-			}
-			lokiConfig := r.cfg.Observability.Loki
-			source := telemetryloki.New(
-				lokiConfig.URL,
-				telemetryloki.Authentication{
-					BearerToken: os.Getenv(lokiConfig.BearerTokenEnvironmentVariable),
-					TenantID:    os.Getenv(lokiConfig.TenantIDEnvironmentVariable),
-					Username:    os.Getenv(lokiConfig.UsernameEnvironmentVariable),
-					Password:    os.Getenv(lokiConfig.PasswordEnvironmentVariable),
-				},
-				query,
-				limit,
-			)
-			observation, err := source.CaptureWindow(
+			observation, err := newLiveQueryService(r).Loki(
 				cmd.Context(),
-				telemetry.TimeWindow{Start: start, End: end},
-				telemetry.Filter{ServiceKey: serviceKey},
+				telemetryquery.LiveQueryRequest{
+					QueryName:  queryName,
+					ServiceKey: serviceKey,
+					Window:     telemetry.TimeWindow{Start: start, End: end},
+					Limit:      limit,
+				},
 			)
 			if err != nil {
 				return err
@@ -2288,52 +2252,25 @@ func newTelemetryLokiCommand() *cobra.Command {
 	return cmd
 }
 
-func selectCatalogQuery(
-	queries []domain.QueryDefinition,
-	name string,
-	language domain.QueryLanguage,
-) (domain.QueryDefinition, error) {
-	var matches []domain.QueryDefinition
-	for _, query := range queries {
-		if query.ID == name {
-			return query, nil
-		}
-		if query.Name == name {
-			matches = append(matches, query)
-		}
-	}
-	switch len(matches) {
-	case 0:
-		return domain.QueryDefinition{}, fmt.Errorf(
-			"%s query %q was not found for the selected service",
-			languageDisplayName(language),
-			name,
-		)
-	case 1:
-		return matches[0], nil
-	default:
-		ids := make([]string, 0, len(matches))
-		for _, match := range matches {
-			ids = append(ids, match.ID)
-		}
-		return domain.QueryDefinition{}, fmt.Errorf(
-			"%s query name %q is ambiguous; pass one matching ID to --query: %s",
-			languageDisplayName(language),
-			name,
-			strings.Join(ids, ", "),
-		)
-	}
-}
-
-func languageDisplayName(language domain.QueryLanguage) string {
-	switch language {
-	case domain.QueryLanguagePromQL:
-		return "PromQL"
-	case domain.QueryLanguageLogQL:
-		return "LogQL"
-	default:
-		return string(language)
-	}
+func newLiveQueryService(r *runtime) *telemetryquery.LiveQueryService {
+	prometheusConfig := r.cfg.Observability.Prometheus
+	lokiConfig := r.cfg.Observability.Loki
+	return telemetryquery.NewLiveQueryService(
+		r.store,
+		telemetryquery.LiveQueryConfig{
+			WorkspaceID:     r.cfg.Catalog.WorkspaceID,
+			ProjectID:       r.cfg.Catalog.ProjectID,
+			PrometheusURL:   prometheusConfig.URL,
+			PrometheusToken: os.Getenv(prometheusConfig.BearerTokenEnvironmentVariable),
+			LokiURL:         lokiConfig.URL,
+			LokiAuth: telemetryloki.Authentication{
+				BearerToken: os.Getenv(lokiConfig.BearerTokenEnvironmentVariable),
+				TenantID:    os.Getenv(lokiConfig.TenantIDEnvironmentVariable),
+				Username:    os.Getenv(lokiConfig.UsernameEnvironmentVariable),
+				Password:    os.Getenv(lokiConfig.PasswordEnvironmentVariable),
+			},
+		},
+	)
 }
 
 func persistObservation(

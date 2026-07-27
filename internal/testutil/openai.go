@@ -9,12 +9,14 @@ import (
 )
 
 const (
-	TestAPIKey         = "test-openai-key"
-	TestEmbeddingModel = "test-embedding-model"
-	TestResponseModel  = "test-response-model"
-	TestAnswer         = "Inspect payment-service reachability and PAYMENT_SERVICE_ADDR [1]."
-	TestAgentAnswer    = "The runbook points to payment-service reachability and PAYMENT_SERVICE_ADDR [1]. Verify the configured address first, then decide whether to record an incident or remediation issue."
-	TestFollowUpAnswer = "DNS remains a hypothesis; the historical search adds no observed DNS failure. Verify name resolution and compare it with PAYMENT_SERVICE_ADDR before recording a cause."
+	TestAPIKey              = "test-openai-key"
+	TestEmbeddingModel      = "test-embedding-model"
+	TestResponseModel       = "test-response-model"
+	TestAnswer              = "Inspect payment-service reachability and PAYMENT_SERVICE_ADDR [1]."
+	TestAgentAnswer         = "The runbook points to payment-service reachability and PAYMENT_SERVICE_ADDR [1]. Verify the configured address first, then decide whether to record an incident or remediation issue."
+	TestFollowUpAnswer      = "DNS remains a hypothesis; the historical search adds no observed DNS failure. Verify name resolution and compare it with PAYMENT_SERVICE_ADDR before recording a cause."
+	TestLiveTelemetryAnswer = "The bounded Loki window confirms repeated payment_connection_refused errors. Verify payment-service reachability and PAYMENT_SERVICE_ADDR; keep the live result in this investigation unless you explicitly promote it to durable incident evidence."
+	TestLiveMetricsAnswer   = "The bounded Prometheus window confirms elevated payment_request_failures_total values. Correlate the metric window with payment-service reachability and logs before recording a cause."
 )
 
 type OpenAIServer struct {
@@ -199,11 +201,23 @@ func (f *OpenAIServer) serveAgentResponse(w http.ResponseWriter, input json.RawM
 		return
 	}
 	followUp := false
+	liveLoki := false
+	livePrometheus := false
 	hasInitialToolOutput := false
 	hasFollowUpToolOutput := false
+	hasLiveLokiOutput := false
+	hasLivePrometheusOutput := false
 	for _, item := range items {
 		if item.Role == "user" && strings.Contains(strings.ToLower(item.Content), "could dns") {
 			followUp = true
+		}
+		if item.Role == "user" &&
+			strings.Contains(strings.ToLower(item.Content), "query live loki") {
+			liveLoki = true
+		}
+		if item.Role == "user" &&
+			strings.Contains(strings.ToLower(item.Content), "query live prometheus") {
+			livePrometheus = true
 		}
 		if item.Type == "function_call_output" {
 			switch item.CallID {
@@ -211,8 +225,48 @@ func (f *OpenAIServer) serveAgentResponse(w http.ResponseWriter, input json.RawM
 				hasInitialToolOutput = true
 			case "call_search_history":
 				hasFollowUpToolOutput = true
+			case "call_query_loki":
+				hasLiveLokiOutput = true
+			case "call_query_prometheus":
+				hasLivePrometheusOutput = true
 			}
 		}
+	}
+	if hasLivePrometheusOutput {
+		f.writeAgentText(
+			w,
+			"resp_agent_live_prometheus_complete",
+			TestLiveMetricsAnswer,
+		)
+		return
+	}
+	if livePrometheus {
+		f.writeAgentToolCall(
+			w,
+			"resp_agent_live_prometheus_tool",
+			"call_query_prometheus",
+			"query_prometheus",
+			`{"service":"shop/payment","query":"payment failure rate","start":"2026-07-26T09:00:00Z","end":"2026-07-26T09:01:00Z"}`,
+		)
+		return
+	}
+	if hasLiveLokiOutput {
+		f.writeAgentText(
+			w,
+			"resp_agent_live_telemetry_complete",
+			TestLiveTelemetryAnswer,
+		)
+		return
+	}
+	if liveLoki {
+		f.writeAgentToolCall(
+			w,
+			"resp_agent_live_telemetry_tool",
+			"call_query_loki",
+			"query_loki",
+			`{"service":"shop/payment","query":"payment connection errors","start":"2026-07-26T09:00:00Z","end":"2026-07-26T09:01:00Z"}`,
+		)
+		return
 	}
 	if hasFollowUpToolOutput {
 		f.writeAgentText(w, "resp_agent_follow_up_complete", TestFollowUpAnswer)

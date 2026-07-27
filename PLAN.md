@@ -1,6 +1,6 @@
 # OpsLens Continuation Plan
 
-Last updated: 2026-07-26
+Last updated: 2026-07-27
 
 This file is the handoff context for continuing OpsLens in a new Codex task or a
 fresh development session. Start by reading `README.md`, this file, and
@@ -88,6 +88,15 @@ Implemented and verified:
   limits, a 512 KiB serialized-history ceiling, and audited execution state.
 - Read-only runbook, catalog, and incident/observation history tools with bounded
   lexical results.
+- Read-only investigation tools for checked-in PromQL and LogQL definitions plus
+  exact stored-observation inspection. Agent live queries require an explicit
+  service and RFC3339 window of at most one hour, reuse the same provider
+  application service as the telemetry CLI, and return compact results without
+  automatically attaching or persisting an observation.
+- Strict tool schemas, fixed 30-second Prometheus resolution and 1,000-entry Loki
+  limits, 60 KiB result compaction, durable execution audits, fake-provider
+  integration coverage for both live providers, and built-binary Loki agent E2E
+  coverage.
 - `opslens inv` first-turn execution through the agent runner, plus
   `--record-only` for redacted offline intake. Fake-OpenAI integration and
   built-binary E2E tests cover the two-turn tool loop and durable trajectory.
@@ -273,6 +282,7 @@ internal/store/sqlite/evidence.go    scoped operational evidence FTS projection
 internal/evidence/project.go         operational search rendering
 internal/telemetry/source.go         provider contract and catalog alignment
 internal/telemetry/jsonl/source.go   bounded JSONL replay and aggregation
+internal/telemetry/query/service.go  reusable cataloged live-query orchestration
 examples/demo/                       checkout/payment sample project
 scripts/verify-demo.sh               deterministic end-to-end smoke test
 docs/architecture.md                 architecture and MongoDB boundary
@@ -307,9 +317,12 @@ docs/architecture.md                 architecture and MongoDB boundary
   yet.
 - Long sessions are rejected at the 512 KiB serialized-history ceiling; no
   evidence-aware conversation summarization or compaction exists yet.
-- Investigation tools are read-only and lexical-only; live bounded Loki,
-  Prometheus, alert, and observation-inspection tools are not registered yet.
-- The Anthropic agent adapter is not implemented yet.
+- Investigation live tools do not query traces yet, and an agent result remains
+  session evidence until a user explicitly promotes it into an observation or
+  selected incident/issue outcome.
+- The Anthropic agent adapter is intentionally deferred; OpenAI remains the only
+  implemented model provider while the runner and durable trajectory stay
+  provider-neutral.
 - No release automation or signed cross-platform artifacts.
 - The module path is currently `github.com/feng/opslens`; confirm it before public
   release.
@@ -598,10 +611,16 @@ Implementation started on 2026-07-26:
   behind a reusable application service with deterministic unit coverage,
   including vector-fallback warning behavior.
 
-Next executable step: add the Anthropic adapter against the same
-provider-neutral agent conformance suite before registering live Loki/metric
-tools. External issue tracker export remains a separate explicitly authorized
-adapter; local disposition never silently contacts a third-party system.
+The agent now has registered read-only catalog/history/runbook,
+stored-observation, bounded Loki, and bounded Prometheus/alert-query tools. Live
+tool results are stored in the audited session trajectory but are not
+automatically promoted into `observation_windows` or attached to an incident.
+The next executable step is trajectory evaluation: add deterministic scenarios
+that score tool choice, bounded query arguments, evidence use, unsupported
+claims, and disposition restraint before adding traces, fault scenarios, or
+MongoDB. The Anthropic adapter is explicitly deferred. External issue tracker
+export remains a separate explicitly authorized adapter; local disposition never
+silently contacts a third-party system.
 
 ## Controlled incident lab
 
@@ -727,7 +746,7 @@ When opening a new task:
 2. Read `README.md`, `PLAN.md`, and `docs/architecture.md`.
 3. Run the verification baseline.
 4. Check `git status` before editing; preserve unrelated user changes.
-5. Continue with a bounded Tempo/Jaeger trace-reference adapter; keep v0.2
+5. Continue with deterministic investigation trajectory evaluation; keep v0.2
    retrieval hardening as a parallel prerequisite before production use.
 6. Re-run the demo smoke test as soon as the first change is executable.
 7. Keep the final answer explicit about what was verified with the real OpenAI
@@ -735,7 +754,7 @@ When opening a new task:
 
 Suggested continuation prompt:
 
-> Continue OpsLens from PLAN.md. Add a bounded Tempo/Jaeger trace-reference
-> adapter that stores only compact summaries and source links, attaches through
-> incidents, runs integration/E2E tests early, and preserves identical
-> SQLite/MongoDB domain and store boundaries.
+> Continue OpsLens from PLAN.md. Add deterministic investigation trajectory
+> evaluation for tool choice, query bounds, evidence use, unsupported claims,
+> and disposition restraint. Run integration/E2E tests early and preserve
+> identical SQLite/MongoDB domain and store boundaries.

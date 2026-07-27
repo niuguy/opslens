@@ -94,7 +94,7 @@ Model roles are independent from provider connection settings:
 Existing unversioned `openai` configuration is upgraded in memory when loaded.
 OpenAI remains the implemented embedding, answer, and agent adapter. The
 separate agent role and provider-neutral turn/tool contracts are the foundation
-for an Anthropic agent adapter.
+for other provider adapters. An Anthropic adapter is intentionally deferred.
 
 The investigation command is session-first, not incident-first. After reviewing
 its findings, the user will choose whether to keep only the session, attach or
@@ -111,11 +111,20 @@ kubectl logs deployment/checkout | opslens inv
 
 It accepts up to 256 KiB of UTF-8 input, normalizes line endings, redacts common
 tokens, passwords, and private keys, and atomically stores an active session
-plus its initial user message. A bounded OpenAI Responses loop can then call
-three read-only tools: indexed runbook search, catalog search, and historical
-incident/observation search. It stores provider-neutral assistant/tool messages
-and an audited execution record for every tool call before returning cited
-findings. Resume the same durable context with:
+plus its initial user message. A bounded OpenAI Responses loop can then call six
+read-only tools: indexed runbook search, catalog search, historical
+incident/observation search, stored-observation inspection, cataloged Prometheus,
+and cataloged Loki. It stores provider-neutral assistant/tool messages and an
+audited execution record for every tool call before returning cited findings.
+
+Live agent queries must select an exact checked-in query name or ID, service key,
+and RFC3339 window of at most one hour. Prometheus uses a fixed 30-second step;
+Loki uses a fixed 1,000-entry cap. The compact result is retained in the audited
+tool trajectory but is not automatically stored as an `ObservationWindow` or
+attached to an incident. Use the explicit telemetry commands when the result
+should become durable incident evidence.
+
+Resume the same durable context with:
 
 ```bash
 opslens inv -s <session-id> "Could DNS be involved?"
@@ -556,9 +565,9 @@ The integration suite runs the Cobra commands in-process against SQLite and a
 deterministic fake OpenAI HTTP server. The end-to-end suite builds the real
 binary and verifies `init`, `doctor`, incremental ingestion, hybrid search, and
 cited answers through the same fake API. It also verifies catalog build/list,
-Prometheus rule import, query search, bounded Prometheus/Loki HTTP capture, and
-JSONL replay without making model requests. Neither suite makes billable OpenAI
-requests or contacts a real observability backend.
+Prometheus rule import, query search, bounded Prometheus/Loki HTTP capture,
+JSONL replay, and a live-query agent trajectory. Neither suite makes billable
+OpenAI requests or contacts a real observability backend.
 
 See [docs/architecture.md](docs/architecture.md) for package boundaries and the
 MongoDB phase-two plan.

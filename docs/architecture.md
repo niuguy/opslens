@@ -245,8 +245,13 @@ queries are read-only. The agent may propose a record type and draft its
 essential fields, but the user selects the disposition, issue kind, and target
 system. Creating or updating an incident or remediation issue requires explicit
 confirmation. Telemetry adapters continue to return `ObservationWindow` values
-and never write storage directly; an application service validates and records
-tool outcomes.
+and never write storage directly. The shared live-query application service
+selects an exact checked-in query by service/name or ID, validates the explicit
+window, invokes the provider, scopes the result, and aligns it to the catalog.
+Agent queries impose a one-hour maximum, fixed provider limits, and compact
+results. The result is durably audited in the session tool execution but is not
+automatically inserted into `observation_windows`; promotion to reusable incident
+evidence remains an explicit user workflow.
 
 Investigation sessions are therefore not children of incidents. A session can
 link to zero or more typed outcomes. Incidents retain the operational timeline
@@ -299,6 +304,13 @@ executions, investigation outcome links, and evaluations. Maintain a rebuildable
 for unified lexical and semantic retrieval. Every shared record and search query
 is scoped by workspace and project; tenant filters are applied before ranking.
 
+Live agent queries preserve the same boundary in MongoDB. The provider adapter
+still queries Prometheus or Loki directly, while MongoDB stores the bounded
+arguments and compact result in `tool_executions`. Only an explicit promotion
+creates an `observation_windows` record and its `search_documents` projection.
+This avoids turning the shared database into a duplicate telemetry backend while
+keeping the investigation reproducible for collaborators.
+
 The first MongoDB adapter should use normal collections for durable operational
 records, MongoDB Search for lexical retrieval, and MongoDB Vector Search for
 semantic retrieval. Keep reciprocal-rank fusion in Go initially for SQLite parity.
@@ -327,8 +339,9 @@ multi-user deployments, higher write concurrency, and larger vector corpora.
 ## Next vertical slice
 
 The bounded runner, first-turn and durable follow-up `opslens inv` execution,
-read-only runbook/catalog/history tools, and explicitly authorized disposition
-into session-only, incident, or typed remediation outcomes are implemented.
+read-only runbook/catalog/history/stored-observation tools, bounded cataloged
+Prometheus/Loki tools, and explicitly authorized disposition into session-only,
+incident, or typed remediation outcomes are implemented.
 SQLite commits outcome records, links, and session completion atomically.
 MongoDB maps the same resolution boundary to a transaction over the
 `investigation_sessions`, `incidents`, `remediation_issues`, and
@@ -338,9 +351,9 @@ latest-active selector are also implemented.
 Remediation issue update/close is implemented with transactional outcome-kind
 synchronization and rebuildable search projection refresh.
 
-1. Add an Anthropic adapter conformance suite for the same provider-neutral agent
-   contract.
-2. Add Loki, metric, and alert-query tools.
-3. Add trajectory evaluation before traces, fault scenarios, or MongoDB.
+1. Add trajectory evaluation for tool choice, query bounds, evidence use,
+   unsupported claims, and disposition restraint.
+2. Add bounded trace-reference tools after evaluation is stable.
+3. Keep the Anthropic adapter deferred until another provider is required.
 4. Add explicitly authorized external issue export when a target adapter is
    selected.

@@ -863,6 +863,146 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 	}
 }
 
+func TestOpsLensBinaryInvestigationQueriesLiveLoki(t *testing.T) {
+	repoRoot := repositoryRoot(t)
+	binary := filepath.Join(t.TempDir(), "opslens")
+	build := exec.Command("go", "build", "-trimpath", "-o", binary, "./cmd/opslens")
+	build.Dir = repoRoot
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build opslens: %v\n%s", err, output)
+	}
+
+	fakeOpenAI := testutil.NewOpenAIServer()
+	defer fakeOpenAI.Close()
+	lokiRequests := 0
+	fakeLoki := httptest.NewServer(http.HandlerFunc(func(
+		writer http.ResponseWriter,
+		request *http.Request,
+	) {
+		lokiRequests++
+		query := request.URL.Query()
+		if request.Method != http.MethodGet ||
+			request.URL.Path != "/loki/api/v1/query_range" ||
+			request.Header.Get("Authorization") != "Bearer e2e-loki-token" ||
+			query.Get("query") != `{service_name="payment"} |= "connection refused"` ||
+			query.Get("limit") != "1000" {
+			t.Errorf(
+				"unexpected agent Loki request: %s %s auth=%q query=%v",
+				request.Method,
+				request.URL.Path,
+				request.Header.Get("Authorization"),
+				query,
+			)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(writer, `{
+  "status": "success",
+  "data": {
+    "resultType": "streams",
+    "result": [{
+      "stream": {
+        "service_name": "payment",
+        "signal": "payment_connection_refused",
+        "level": "error"
+      },
+      "values": [
+        ["1785056400000000000", "payment connection refused"],
+        ["1785056430000000000", "payment connection refused"]
+      ]
+    }]
+  }
+}`)
+	}))
+	defer fakeLoki.Close()
+
+	environment := environmentWith("OPENAI_API_KEY", testutil.TestAPIKey)
+	environment = setEnvironment(environment, "LOKI_BEARER_TOKEN", "e2e-loki-token")
+	environment = setEnvironment(environment, "LOKI_TENANT_ID", "")
+	environment = setEnvironment(environment, "LOKI_USERNAME", "")
+	environment = setEnvironment(environment, "LOKI_PASSWORD", "")
+	project := createE2EProject(t)
+	runBinary(t, binary, repoRoot, environment, "init", project)
+	configureE2EProviders(t, project, fakeOpenAI.URL(), "", fakeLoki.URL)
+	writeE2ECatalogManifest(t, project)
+	runBinary(t, binary, project, environment, "catalog", "build")
+
+	output := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv",
+		"--json",
+		"Query live Loki for the payment errors now.",
+	)
+	var result struct {
+		Session domain.InvestigationSession `json:"session"`
+		Run     investigation.RunResult     `json:"run"`
+	}
+	if err := json.Unmarshal([]byte(output), &result); err != nil {
+		t.Fatalf("decode live investigation: %v\n%s", err, output)
+	}
+	if lokiRequests != 1 ||
+		result.Run.Text != testutil.TestLiveTelemetryAnswer ||
+		result.Run.Turns != 2 ||
+		result.Run.ToolCalls != 1 {
+		t.Fatalf(
+			"unexpected live investigation: requests=%d result=%+v",
+			lokiRequests,
+			result,
+		)
+	}
+
+	detailJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv", "show", result.Session.ID,
+		"--json",
+	)
+	var detail struct {
+		ToolExecutions []domain.InvestigationToolExecution `json:"toolExecutions"`
+	}
+	if err := json.Unmarshal([]byte(detailJSON), &detail); err != nil {
+		t.Fatalf("decode live investigation detail: %v\n%s", err, detailJSON)
+	}
+	if len(detail.ToolExecutions) != 1 ||
+		detail.ToolExecutions[0].ToolName != "query_loki" ||
+		detail.ToolExecutions[0].Status != domain.ToolExecutionSucceeded ||
+		!strings.Contains(
+			string(detail.ToolExecutions[0].Result),
+			"payment_connection_refused",
+		) {
+		t.Fatalf("unexpected live tool audit: %+v", detail.ToolExecutions)
+	}
+
+	cfg, root, err := config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := storesqlite.Open(config.DatabasePath(root, cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	observations, err := db.ObservationWindows(t.Context(), domain.ObservationFilter{
+		WorkspaceID: cfg.Catalog.WorkspaceID,
+		ProjectID:   cfg.Catalog.ProjectID,
+	})
+	if closeErr := db.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(observations) != 0 {
+		t.Fatalf("live query unexpectedly persisted observations: %+v", observations)
+	}
+	if counts := fakeOpenAI.Counts(); counts.Responses != 2 || counts.Embeddings != 0 {
+		t.Fatalf("unexpected OpenAI calls: %+v", counts)
+	}
+}
+
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
 	_, filename, _, ok := runtime.Caller(0)

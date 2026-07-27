@@ -68,6 +68,8 @@ type CatalogConfig struct {
 type ObservabilityConfig struct {
 	Prometheus PrometheusConfig `json:"prometheus"`
 	Loki       LokiConfig       `json:"loki"`
+	Tempo      TempoConfig      `json:"tempo"`
+	Jaeger     JaegerConfig     `json:"jaeger"`
 }
 
 type PrometheusConfig struct {
@@ -81,6 +83,17 @@ type LokiConfig struct {
 	TenantIDEnvironmentVariable    string `json:"tenantIdEnvironmentVariable"`
 	UsernameEnvironmentVariable    string `json:"usernameEnvironmentVariable"`
 	PasswordEnvironmentVariable    string `json:"passwordEnvironmentVariable"`
+}
+
+type TempoConfig struct {
+	URL                            string `json:"url"`
+	BearerTokenEnvironmentVariable string `json:"bearerTokenEnvironmentVariable"`
+	TenantIDEnvironmentVariable    string `json:"tenantIdEnvironmentVariable"`
+}
+
+type JaegerConfig struct {
+	URL                            string `json:"url"`
+	BearerTokenEnvironmentVariable string `json:"bearerTokenEnvironmentVariable"`
 }
 
 type IngestionConfig struct {
@@ -133,6 +146,15 @@ func Default(root string) Config {
 				TenantIDEnvironmentVariable:    "LOKI_TENANT_ID",
 				UsernameEnvironmentVariable:    "LOKI_USERNAME",
 				PasswordEnvironmentVariable:    "LOKI_PASSWORD",
+			},
+			Tempo: TempoConfig{
+				URL:                            "http://localhost:3200",
+				BearerTokenEnvironmentVariable: "TEMPO_BEARER_TOKEN",
+				TenantIDEnvironmentVariable:    "TEMPO_TENANT_ID",
+			},
+			Jaeger: JaegerConfig{
+				URL:                            "http://localhost:16686",
+				BearerTokenEnvironmentVariable: "JAEGER_BEARER_TOKEN",
 			},
 		},
 		Ingestion: IngestionConfig{
@@ -219,6 +241,26 @@ func Load(start string) (Config, string, error) {
 	if cfg.Observability.Loki.PasswordEnvironmentVariable == "" {
 		cfg.Observability.Loki.PasswordEnvironmentVariable =
 			lokiDefaults.PasswordEnvironmentVariable
+	}
+	tempoDefaults := defaults.Observability.Tempo
+	if cfg.Observability.Tempo.URL == "" {
+		cfg.Observability.Tempo.URL = tempoDefaults.URL
+	}
+	if cfg.Observability.Tempo.BearerTokenEnvironmentVariable == "" {
+		cfg.Observability.Tempo.BearerTokenEnvironmentVariable =
+			tempoDefaults.BearerTokenEnvironmentVariable
+	}
+	if cfg.Observability.Tempo.TenantIDEnvironmentVariable == "" {
+		cfg.Observability.Tempo.TenantIDEnvironmentVariable =
+			tempoDefaults.TenantIDEnvironmentVariable
+	}
+	jaegerDefaults := defaults.Observability.Jaeger
+	if cfg.Observability.Jaeger.URL == "" {
+		cfg.Observability.Jaeger.URL = jaegerDefaults.URL
+	}
+	if cfg.Observability.Jaeger.BearerTokenEnvironmentVariable == "" {
+		cfg.Observability.Jaeger.BearerTokenEnvironmentVariable =
+			jaegerDefaults.BearerTokenEnvironmentVariable
 	}
 	if err := validate(cfg); err != nil {
 		return Config{}, "", err

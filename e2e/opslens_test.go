@@ -21,6 +21,186 @@ import (
 	"github.com/feng/opslens/internal/testutil"
 )
 
+func TestOpsLensBinaryTraceWorkflow(t *testing.T) {
+	repoRoot := repositoryRoot(t)
+	binary := filepath.Join(t.TempDir(), "opslens")
+	build := exec.Command("go", "build", "-trimpath", "-o", binary, "./cmd/opslens")
+	build.Dir = repoRoot
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build opslens: %v\n%s", err, output)
+	}
+	fakeOpenAI := testutil.NewOpenAIServer()
+	defer fakeOpenAI.Close()
+	tempoRequests := 0
+	fakeTempo := httptest.NewServer(http.HandlerFunc(func(
+		writer http.ResponseWriter,
+		request *http.Request,
+	) {
+		tempoRequests++
+		if request.Method != http.MethodGet ||
+			request.URL.Path != "/api/search" ||
+			request.URL.Query().Get("q") != `{ status = error }` {
+			t.Errorf("unexpected Tempo request: %s %s %v",
+				request.Method,
+				request.URL.Path,
+				request.URL.Query(),
+			)
+		}
+		fmt.Fprint(writer, `{"traces":[{
+		  "traceID":"0123456789abcdef0123456789abcdef",
+		  "rootServiceName":"payment",
+		  "rootTraceName":"POST /charge",
+		  "durationMs":80
+		}]}`)
+	}))
+	defer fakeTempo.Close()
+	jaegerRequests := 0
+	fakeJaeger := httptest.NewServer(http.HandlerFunc(func(
+		writer http.ResponseWriter,
+		request *http.Request,
+	) {
+		jaegerRequests++
+		if request.Method != http.MethodPost ||
+			request.URL.Path != "/api/v3/trace-summaries" {
+			t.Errorf("unexpected Jaeger request: %s %s", request.Method, request.URL.Path)
+		}
+		fmt.Fprint(writer, `{"result":{"summaries":[{
+		  "traceId":"fedcba9876543210fedcba9876543210",
+		  "rootServiceName":"payment",
+		  "rootOperationName":"POST /charge",
+		  "spanCount":6,
+		  "errorSpanCount":1
+		}]}}`)
+	}))
+	defer fakeJaeger.Close()
+	environment := environmentWith("OPENAI_API_KEY", testutil.TestAPIKey)
+	project := t.TempDir()
+	runBinary(t, binary, repoRoot, environment, "init", project)
+
+	cfg, root, err := config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Providers["openai"] = config.Provider{
+		URL:                       fakeOpenAI.URL(),
+		APIKeyEnvironmentVariable: "OPENAI_API_KEY",
+	}
+	cfg.Models.Agent = config.ModelSelection{
+		Provider: "openai",
+		Model:    testutil.TestResponseModel,
+	}
+	cfg.Observability.Tempo.URL = fakeTempo.URL
+	cfg.Observability.Jaeger.URL = fakeJaeger.URL
+	encoded, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded = append(encoded, '\n')
+	if err := os.WriteFile(config.ConfigPath(root), encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{
+  "version": 1,
+  "services": [{
+    "namespace": "shop",
+    "name": "payment",
+    "signals": [{"kind":"span","name":"POST /charge"}],
+    "queries": [
+      {
+        "name":"failed payment traces",
+        "language":"traceql",
+        "provider":"tempo",
+        "purpose":"incident",
+        "query":"{ status = error }"
+      },
+      {
+        "name":"failed payment summaries",
+        "language":"jaeger",
+        "provider":"jaeger",
+        "purpose":"incident",
+        "query":"{\"serviceName\":\"payment\",\"attributes\":{\"error\":\"true\"}}"
+      }
+    ]
+  }]
+}`
+	if err := os.WriteFile(
+		filepath.Join(project, "opslens.catalog.json"),
+		[]byte(manifest+"\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	runBinary(t, binary, project, environment, "catalog", "build")
+
+	for _, capture := range []struct {
+		command  string
+		query    string
+		id       string
+		provider string
+	}{
+		{
+			command:  "query-tempo",
+			query:    "failed payment traces",
+			id:       "tempo-e2e",
+			provider: "tempo",
+		},
+		{
+			command:  "query-jaeger",
+			query:    "failed payment summaries",
+			id:       "jaeger-e2e",
+			provider: "jaeger",
+		},
+	} {
+		output := runBinary(
+			t,
+			binary,
+			project,
+			environment,
+			"telemetry", capture.command,
+			"--query", capture.query,
+			"--service", "shop/payment",
+			"--start", "2026-07-26T09:00:00Z",
+			"--end", "2026-07-26T09:01:00Z",
+			"--id", capture.id,
+			"--json",
+		)
+		var observation domain.ObservationWindow
+		if err := json.Unmarshal([]byte(output), &observation); err != nil {
+			t.Fatalf("decode %s E2E observation: %v\n%s", capture.provider, err, output)
+		}
+		if observation.Provider != capture.provider ||
+			len(observation.TraceReferences) != 1 ||
+			len(observation.UnmatchedSignals) != 0 {
+			t.Fatalf("unexpected %s E2E observation: %+v", capture.provider, observation)
+		}
+	}
+	agentJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv", "--json",
+		"Query live Tempo for failed payment traces now.",
+	)
+	var agentResult struct {
+		Run investigation.RunResult `json:"run"`
+	}
+	if err := json.Unmarshal([]byte(agentJSON), &agentResult); err != nil {
+		t.Fatalf("decode trace agent E2E: %v\n%s", err, agentJSON)
+	}
+	if agentResult.Run.Text != testutil.TestLiveTracesAnswer ||
+		agentResult.Run.ToolCalls != 1 ||
+		tempoRequests != 2 ||
+		jaegerRequests != 1 {
+		t.Fatalf(
+			"unexpected trace E2E: tempo=%d jaeger=%d run=%+v",
+			tempoRequests,
+			jaegerRequests,
+			agentResult.Run,
+		)
+	}
+}
+
 func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 	repoRoot := repositoryRoot(t)
 	binary := filepath.Join(t.TempDir(), "opslens")

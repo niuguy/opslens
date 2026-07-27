@@ -64,14 +64,14 @@ definition per rule while preserving its YAML line range. Reprocessing either
 source reconciles only records attributed to that source. `catalog list` always
 queries within the configured scope.
 
-PromQL and LogQL expressions are stored in backend-neutral `QueryDefinition`
-records. This makes the query provenance searchable now without coupling catalog
-storage to the later Prometheus and Loki HTTP adapters.
+PromQL, LogQL, TraceQL, and structured Jaeger searches are stored in
+backend-neutral `QueryDefinition` records. This makes query provenance searchable
+without coupling catalog storage to any HTTP adapter.
 
 Live providers remain separate:
 
 ```text
-Prometheus / Loki / Tempo / JSONL replay
+Prometheus / Loki / Tempo / Jaeger / JSONL replay
         ↓ bounded provider query
 ObservationWindow
   ├── provider, query, filters, and time range
@@ -142,6 +142,25 @@ labels and structured metadata are retained only on representative records.
 Raw returned streams disappear after grouping. LogQL metric matrices are rejected
 until they can share an explicit metric-summary path rather than being confused
 with log evidence.
+
+Tempo and Jaeger follow the same boundary for trace evidence:
+
+```text
+QueryDefinition(traceql or jaeger)
+        ↓ exact name/ID + service + start/end + trace limit
+GET Tempo /api/search or POST Jaeger /api/v3/trace-summaries
+        ↓ bounded trace summaries
+trace/span IDs + root operation + compact provider link
+        ↓
+optional observation_windows persistence
+```
+
+Tempo accepts exact checked-in TraceQL. Jaeger catalog entries use a strict JSON
+object containing `serviceName`, optional `operationName`, and optional string
+attributes, which the adapter maps to the stable v3 trace-summary request.
+Neither adapter downloads or persists full traces or spans. Agent calls use the
+same application service with a one-hour window and 50-reference limit; an
+explicit CLI capture is required to create durable observation evidence.
 
 ## Searchable evidence projection
 
@@ -221,6 +240,7 @@ symptom / error / log dump / alert / follow-up
                ├── retrieve knowledge/history
                ├── query bounded Loki windows
                ├── query bounded metric windows
+               ├── search bounded Tempo/Jaeger traces
                ├── inspect observations
                └── draft possible outcome records
                          ↓
@@ -287,9 +307,9 @@ versioned golden scenario
 It validates the runner and audit path, tool ordering and success, exact bounded
 live-query arguments, evidence-backed citations, unsupported-claim exclusions,
 user-controlled disposition, and trajectory limits. Fixtures deliberately do
-not contact OpenAI, Prometheus, or Loki, so CI results are reproducible. A future
-live-model mode can reuse the expectation schema while reporting model/provider
-metadata and variance separately.
+not contact OpenAI or any telemetry provider, so CI results are reproducible. A
+future live-model mode can reuse the expectation schema while reporting
+model/provider metadata and variance separately.
 
 The source fixture remains authoritative in Git. SQLite does not persist these
 ephemeral conformance runs. In a shared deployment, MongoDB may store selected
@@ -334,9 +354,10 @@ for unified lexical and semantic retrieval. Every shared record and search query
 is scoped by workspace and project; tenant filters are applied before ranking.
 
 Live agent queries preserve the same boundary in MongoDB. The provider adapter
-still queries Prometheus or Loki directly, while MongoDB stores the bounded
-arguments and compact result in `tool_executions`. Only an explicit promotion
-creates an `observation_windows` record and its `search_documents` projection.
+still queries Prometheus, Loki, Tempo, or Jaeger directly, while MongoDB stores
+the bounded arguments and compact result in `tool_executions`. Only an explicit
+promotion creates an `observation_windows` record and its `search_documents`
+projection.
 This avoids turning the shared database into a duplicate telemetry backend while
 keeping the investigation reproducible for collaborators.
 
@@ -369,8 +390,8 @@ multi-user deployments, higher write concurrency, and larger vector corpora.
 
 The bounded runner, first-turn and durable follow-up `opslens inv` execution,
 read-only runbook/catalog/history/stored-observation tools, bounded cataloged
-Prometheus/Loki tools, and explicitly authorized disposition into session-only,
-incident, or typed remediation outcomes are implemented.
+Prometheus/Loki/Tempo/Jaeger tools, and explicitly authorized disposition into
+session-only, incident, or typed remediation outcomes are implemented.
 SQLite commits outcome records, links, and session completion atomically.
 MongoDB maps the same resolution boundary to a transaction over the
 `investigation_sessions`, `incidents`, `remediation_issues`, and
@@ -383,7 +404,8 @@ synchronization and rebuildable search projection refresh.
 Deterministic golden-trajectory evaluation is also implemented with stable JSON,
 CI failure exits, and no model or observability network dependency.
 
-1. Add bounded Tempo/Jaeger trace-reference tools.
+1. Add incident capture orchestration for a small catalog-selected log, metric,
+   and trace evidence bundle with explicit persistence.
 2. Add an optional live-model evaluation mode after the corpus expands.
 3. Keep the Anthropic adapter deferred until another provider is required.
 4. Add explicitly authorized external issue export when a target adapter is

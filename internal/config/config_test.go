@@ -46,6 +46,17 @@ func TestDefaultUsesProviderNeutralModelsWithoutStoringKeys(t *testing.T) {
 		cfg.Observability.Loki.PasswordEnvironmentVariable != "LOKI_PASSWORD" {
 		t.Fatalf("unexpected Loki defaults: %+v", cfg.Observability.Loki)
 	}
+	if cfg.Observability.Tempo.URL != "http://localhost:3200" ||
+		cfg.Observability.Tempo.BearerTokenEnvironmentVariable !=
+			"TEMPO_BEARER_TOKEN" ||
+		cfg.Observability.Tempo.TenantIDEnvironmentVariable != "TEMPO_TENANT_ID" {
+		t.Fatalf("unexpected Tempo defaults: %+v", cfg.Observability.Tempo)
+	}
+	if cfg.Observability.Jaeger.URL != "http://localhost:16686" ||
+		cfg.Observability.Jaeger.BearerTokenEnvironmentVariable !=
+			"JAEGER_BEARER_TOKEN" {
+		t.Fatalf("unexpected Jaeger defaults: %+v", cfg.Observability.Jaeger)
+	}
 	encoded, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -84,6 +95,15 @@ func TestDefaultUsesProviderNeutralModelsWithoutStoringKeys(t *testing.T) {
 	for _, secret := range []string{"bearerToken", "username", "password", "tenantId"} {
 		if _, storesSecret := lokiFields[secret]; storesSecret {
 			t.Fatalf("config stores Loki secret %q: %s", secret, encoded)
+		}
+	}
+	for _, provider := range []string{"tempo", "jaeger"} {
+		var providerFields map[string]json.RawMessage
+		if err := json.Unmarshal(observabilityFields[provider], &providerFields); err != nil {
+			t.Fatal(err)
+		}
+		if _, storesToken := providerFields["bearerToken"]; storesToken {
+			t.Fatalf("config stores a %s bearer token: %s", provider, encoded)
 		}
 	}
 }

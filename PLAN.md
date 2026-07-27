@@ -39,8 +39,8 @@ Implemented and verified:
 - Sample checkout/payment project.
 - Unit, SQLite integration, fake-OpenAI, and sample smoke tests.
 - In-process CLI integration and built-binary end-to-end OpenAI workflow tests.
-- Strict, versioned `opslens.catalog.json` service, signal, and PromQL/LogQL
-  query manifests.
+- Strict, versioned `opslens.catalog.json` service, signal, and
+  PromQL/LogQL/TraceQL/Jaeger query manifests.
 - Deterministic catalog identities and source-scoped atomic reconciliation.
 - Scoped `catalog build` and `catalog list` commands with JSON output and filters.
 - Checked-in Prometheus alerting/recording rule import with rule-level YAML source
@@ -52,6 +52,9 @@ Implemented and verified:
 - Bounded Loki `/loki/api/v1/query_range` log capture using cataloged LogQL,
   bearer/basic authentication, optional tenant headers, and compact
   representative fingerprint groups.
+- Bounded Tempo `/api/search` and stable Jaeger `/api/v3/trace-summaries`
+  searches using cataloged definitions, environment-variable authentication,
+  and compact trace references without persisted spans.
 - Streaming, bounded JSONL log/metric/span replay into compact observation
   windows.
 - Catalog alignment that reports captured signals without static definitions.
@@ -88,15 +91,15 @@ Implemented and verified:
   limits, a 512 KiB serialized-history ceiling, and audited execution state.
 - Read-only runbook, catalog, and incident/observation history tools with bounded
   lexical results.
-- Read-only investigation tools for checked-in PromQL and LogQL definitions plus
-  exact stored-observation inspection. Agent live queries require an explicit
-  service and RFC3339 window of at most one hour, reuse the same provider
-  application service as the telemetry CLI, and return compact results without
-  automatically attaching or persisting an observation.
-- Strict tool schemas, fixed 30-second Prometheus resolution and 1,000-entry Loki
-  limits, 60 KiB result compaction, durable execution audits, fake-provider
-  integration coverage for both live providers, and built-binary Loki agent E2E
-  coverage.
+- Read-only investigation tools for checked-in PromQL, LogQL, TraceQL, and
+  Jaeger definitions plus exact stored-observation inspection. Agent live
+  queries require an explicit service and RFC3339 window of at most one hour,
+  reuse the same provider application service as the telemetry CLI, and return
+  compact results without automatically attaching or persisting an observation.
+- Strict tool schemas, fixed 30-second Prometheus resolution, 1,000-entry Loki
+  and 50-reference trace limits, 60 KiB result compaction, durable execution
+  audits, fake-provider integration coverage, and built-binary Loki/Tempo agent
+  E2E coverage.
 - Versioned `eval/investigations.json` golden trajectories covering catalog-first
   Loki and Prometheus investigations plus insufficient evidence. The
   provider-neutral evaluator replays them through the production runner and
@@ -165,6 +168,8 @@ opslens issue close <issue-id>
 opslens eval investigation [fixture]
 opslens telemetry query-prometheus --query <name-or-id> --service <key> --start <time> --end <time>
 opslens telemetry query-loki --query <name-or-id> --service <key> --start <time> --end <time>
+opslens telemetry query-tempo --query <name-or-id> --service <key> --start <time> --end <time>
+opslens telemetry query-jaeger --query <name-or-id> --service <key> --start <time> --end <time>
 opslens telemetry replay <jsonl> --service <key> --start <time> --end <time>
 opslens telemetry show <observation-id>
 ```
@@ -211,9 +216,9 @@ locally into an incident plus `problem` remediation issue; the completed session
 and both outcome links were verified together. That issue was subsequently
 updated to `task` and closed through the CLI, with its synchronized outcome link
 verified in the existing database.
-Live Prometheus and Loki access have not been exercised. HTTP integration
-remains covered by deterministic fake transports, while the offline smoke test
-deliberately uses `--no-embeddings` and JSONL replay. A session with
+Live Prometheus, Loki, Tempo, and Jaeger access have not been exercised. HTTP
+integration remains covered by deterministic fake transports, while the offline
+smoke test deliberately uses `--no-embeddings` and JSONL replay. A session with
 observability endpoints should run the remaining live acceptance tests:
 
 ```bash
@@ -241,6 +246,18 @@ cd "$tmp_project"
   --start 2026-07-26T09:00:00Z \
   --end 2026-07-26T09:10:00Z \
   --limit 1000
+/Users/feng/work/tinker/opslens/dist/opslens telemetry query-tempo \
+  --query failed_payment_traces \
+  --service shop/payment \
+  --start 2026-07-26T09:00:00Z \
+  --end 2026-07-26T09:10:00Z \
+  --limit 50
+/Users/feng/work/tinker/opslens/dist/opslens telemetry query-jaeger \
+  --query failed_payment_summaries \
+  --service shop/payment \
+  --start 2026-07-26T09:00:00Z \
+  --end 2026-07-26T09:10:00Z \
+  --limit 50
 ```
 
 Expected answer: identify payment-service reachability or
@@ -294,6 +311,8 @@ internal/evidence/project.go         operational search rendering
 internal/evaluation/investigation.go deterministic trajectory replay and scoring
 internal/telemetry/source.go         provider contract and catalog alignment
 internal/telemetry/jsonl/source.go   bounded JSONL replay and aggregation
+internal/telemetry/tempo/source.go   bounded TraceQL trace-summary search
+internal/telemetry/jaeger/source.go  bounded stable-v3 trace-summary search
 internal/telemetry/query/service.go  reusable cataloged live-query orchestration
 eval/investigations.json             versioned golden investigation trajectories
 examples/demo/                       checkout/payment sample project
@@ -315,7 +334,7 @@ docs/architecture.md                 architecture and MongoDB boundary
 - Investigation trajectory evaluation is deterministic and scripted; it does not
   yet run the same expectations against a live model. Retrieval Recall@5/MRR and
   citation-quality evaluation remain separate gaps.
-- No trace adapter, incident capture orchestration, lab controller, or scenario
+- No multi-provider incident capture orchestration, lab controller, or scenario
   runner yet.
 - Operational evidence projections are lexical-only; embedding provider/model/
   dimension metadata and re-embedding are not implemented yet.
@@ -606,6 +625,14 @@ Implementation started on 2026-07-26:
 - Added `telemetry query-loki`, bearer or basic authentication, optional
   `X-Scope-OrgID`, catalog alignment, compact observation persistence/search,
   fake-server integration tests, and built-binary E2E coverage.
+- Added storage-independent Tempo and Jaeger trace-search adapters. Tempo uses
+  checked-in TraceQL with `GET /api/search`; Jaeger uses a strict checked-in JSON
+  query mapped to the stable `POST /api/v3/trace-summaries` API. Both enforce
+  bounded windows/results/bodies and return only compact trace references.
+- Added `telemetry query-tempo` and `telemetry query-jaeger`, environment-variable
+  authentication, catalog alignment, optional explicit persistence, read-only
+  `query_tempo`/`query_jaeger` investigation tools, fake-server integration
+  coverage, and built-binary E2E coverage.
 - Added backend-neutral incident lifecycle records plus scoped SQLite create,
   retrieve, list, and close operations.
 - Added `incident create`, `incident list`, `incident show`, and `incident close`.
@@ -626,7 +653,8 @@ Implementation started on 2026-07-26:
   including vector-fallback warning behavior.
 
 The agent now has registered read-only catalog/history/runbook,
-stored-observation, bounded Loki, and bounded Prometheus/alert-query tools. Live
+stored-observation, bounded Loki, Prometheus/alert-query, Tempo, and Jaeger
+tools. Live
 tool results are stored in the audited session trajectory but are not
 automatically promoted into `observation_windows` or attached to an incident.
 Deterministic trajectory evaluation is now implemented as a versioned golden
@@ -634,8 +662,9 @@ corpus replayed through the production runner. It scores tool choice, bounded
 query arguments, evidence use, unsupported claims, disposition restraint, and
 runner limits without contacting a model or observability backend. This is a
 conformance baseline, not a live-model quality claim. The next executable step is
-a bounded Tempo/Jaeger trace-reference tool using the same catalog, query, and
-compact-result boundaries. The Anthropic adapter is explicitly deferred.
+incident capture orchestration that coordinates a small catalog-selected set of
+logs, metrics, and traces into one explicitly persisted evidence bundle. The
+Anthropic adapter is explicitly deferred.
 External issue tracker export remains a separate explicitly authorized adapter;
 local disposition never silently contacts a third-party system.
 
@@ -763,7 +792,7 @@ When opening a new task:
 2. Read `README.md`, `PLAN.md`, and `docs/architecture.md`.
 3. Run the verification baseline.
 4. Check `git status` before editing; preserve unrelated user changes.
-5. Continue with a bounded Tempo/Jaeger trace-reference adapter; keep v0.2
+5. Continue with multi-provider incident capture orchestration; keep v0.2
    retrieval hardening as a parallel prerequisite before production use.
 6. Re-run the demo smoke test as soon as the first change is executable.
 7. Keep the final answer explicit about what was verified with the real OpenAI
@@ -771,7 +800,8 @@ When opening a new task:
 
 Suggested continuation prompt:
 
-> Continue OpsLens from PLAN.md. Add a bounded Tempo/Jaeger trace-reference
-> adapter and read-only investigation tool. Retain only compact trace references
-> and source links, run integration/E2E tests early, and preserve identical
-> SQLite/MongoDB domain and store boundaries.
+> Continue OpsLens from PLAN.md. Add explicit incident capture orchestration for
+> a small catalog-selected bundle of logs, metrics, and trace references. Keep
+> raw telemetry external, persist only compact observations and source links,
+> run integration/E2E tests early, and preserve identical SQLite/MongoDB domain
+> and store boundaries.

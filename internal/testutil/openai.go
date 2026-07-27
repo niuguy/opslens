@@ -17,6 +17,7 @@ const (
 	TestFollowUpAnswer      = "DNS remains a hypothesis; the historical search adds no observed DNS failure. Verify name resolution and compare it with PAYMENT_SERVICE_ADDR before recording a cause."
 	TestLiveTelemetryAnswer = "The bounded Loki window confirms repeated payment_connection_refused errors. Verify payment-service reachability and PAYMENT_SERVICE_ADDR; keep the live result in this investigation unless you explicitly promote it to durable incident evidence."
 	TestLiveMetricsAnswer   = "The bounded Prometheus window confirms elevated payment_request_failures_total values. Correlate the metric window with payment-service reachability and logs before recording a cause."
+	TestLiveTracesAnswer    = "The bounded Tempo window returns a failed POST /charge trace reference. Inspect that trace and correlate its timestamp with payment logs and metrics before recording a cause."
 )
 
 type OpenAIServer struct {
@@ -203,10 +204,12 @@ func (f *OpenAIServer) serveAgentResponse(w http.ResponseWriter, input json.RawM
 	followUp := false
 	liveLoki := false
 	livePrometheus := false
+	liveTempo := false
 	hasInitialToolOutput := false
 	hasFollowUpToolOutput := false
 	hasLiveLokiOutput := false
 	hasLivePrometheusOutput := false
+	hasLiveTempoOutput := false
 	for _, item := range items {
 		if item.Role == "user" && strings.Contains(strings.ToLower(item.Content), "could dns") {
 			followUp = true
@@ -219,6 +222,10 @@ func (f *OpenAIServer) serveAgentResponse(w http.ResponseWriter, input json.RawM
 			strings.Contains(strings.ToLower(item.Content), "query live prometheus") {
 			livePrometheus = true
 		}
+		if item.Role == "user" &&
+			strings.Contains(strings.ToLower(item.Content), "query live tempo") {
+			liveTempo = true
+		}
 		if item.Type == "function_call_output" {
 			switch item.CallID {
 			case "call_search_runbooks":
@@ -229,8 +236,28 @@ func (f *OpenAIServer) serveAgentResponse(w http.ResponseWriter, input json.RawM
 				hasLiveLokiOutput = true
 			case "call_query_prometheus":
 				hasLivePrometheusOutput = true
+			case "call_query_tempo":
+				hasLiveTempoOutput = true
 			}
 		}
+	}
+	if hasLiveTempoOutput {
+		f.writeAgentText(
+			w,
+			"resp_agent_live_tempo_complete",
+			TestLiveTracesAnswer,
+		)
+		return
+	}
+	if liveTempo {
+		f.writeAgentToolCall(
+			w,
+			"resp_agent_live_tempo_tool",
+			"call_query_tempo",
+			"query_tempo",
+			`{"service":"shop/payment","query":"failed payment traces","start":"2026-07-26T09:00:00Z","end":"2026-07-26T09:01:00Z"}`,
+		)
+		return
 	}
 	if hasLivePrometheusOutput {
 		f.writeAgentText(

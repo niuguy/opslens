@@ -28,7 +28,7 @@ func TestLiveTelemetryToolRunsBoundedCatalogQuery(t *testing.T) {
 		"workspace-a",
 		"checkout",
 	)
-	result, err := tools[1].Execute(
+	result, err := observabilityTool(t, tools, "query_loki").Execute(
 		context.Background(),
 		json.RawMessage(`{
   "service": "shop/payment",
@@ -61,7 +61,7 @@ func TestLiveTelemetryToolRunsBoundedCatalogQuery(t *testing.T) {
 func TestLiveTelemetryToolRejectsWindowOverOneHour(t *testing.T) {
 	live := &stubLiveTelemetryQuery{}
 	tools := NewObservabilityTools(live, nil, "workspace-a", "checkout")
-	_, err := tools[0].Execute(
+	_, err := observabilityTool(t, tools, "query_prometheus").Execute(
 		context.Background(),
 		json.RawMessage(`{
   "service": "shop/payment",
@@ -78,6 +78,51 @@ func TestLiveTelemetryToolRejectsWindowOverOneHour(t *testing.T) {
 	}
 }
 
+func TestLiveTraceToolsUseCompactReferenceLimit(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		run  func(*stubLiveTelemetryQuery) int
+	}{
+		{name: "query_tempo", run: func(q *stubLiveTelemetryQuery) int { return q.tempoCalls }},
+		{name: "query_jaeger", run: func(q *stubLiveTelemetryQuery) int { return q.jaegerCalls }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			live := &stubLiveTelemetryQuery{
+				observation: domain.ObservationWindow{
+					Provider:        strings.TrimPrefix(test.name, "query_"),
+					TraceReferences: []domain.TraceReference{{TraceID: "0123456789abcdef"}},
+				},
+			}
+			tool := observabilityTool(
+				t,
+				NewObservabilityTools(live, nil, "workspace-a", "checkout"),
+				test.name,
+			)
+			result, err := tool.Execute(
+				context.Background(),
+				json.RawMessage(`{
+  "service": "shop/payment",
+  "query": "failed traces",
+  "start": "2026-07-26T09:00:00Z",
+  "end": "2026-07-26T09:01:00Z"
+}`),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.run(live) != 1 ||
+				live.request.Limit != agentTraceLimit ||
+				!strings.Contains(string(result), "0123456789abcdef") {
+				t.Fatalf("unexpected trace tool result: calls=%d request=%+v result=%s",
+					test.run(live),
+					live.request,
+					result,
+				)
+			}
+		})
+	}
+}
+
 func TestObservationToolLoadsStoredCompactEvidence(t *testing.T) {
 	reader := &stubObservationReader{
 		observation: domain.ObservationWindow{
@@ -90,7 +135,7 @@ func TestObservationToolLoadsStoredCompactEvidence(t *testing.T) {
 		found: true,
 	}
 	tools := NewObservabilityTools(nil, reader, "workspace-a", "checkout")
-	result, err := tools[2].Execute(
+	result, err := observabilityTool(t, tools, "inspect_observation").Execute(
 		context.Background(),
 		json.RawMessage(`{"id":"observation-1"}`),
 	)
@@ -173,6 +218,8 @@ type stubLiveTelemetryQuery struct {
 	err             error
 	prometheusCalls int
 	lokiCalls       int
+	tempoCalls      int
+	jaegerCalls     int
 }
 
 func (q *stubLiveTelemetryQuery) Prometheus(
@@ -191,6 +238,39 @@ func (q *stubLiveTelemetryQuery) Loki(
 	q.lokiCalls++
 	q.request = request
 	return q.observation, q.err
+}
+
+func (q *stubLiveTelemetryQuery) Tempo(
+	_ context.Context,
+	request query.LiveQueryRequest,
+) (domain.ObservationWindow, error) {
+	q.tempoCalls++
+	q.request = request
+	return q.observation, q.err
+}
+
+func (q *stubLiveTelemetryQuery) Jaeger(
+	_ context.Context,
+	request query.LiveQueryRequest,
+) (domain.ObservationWindow, error) {
+	q.jaegerCalls++
+	q.request = request
+	return q.observation, q.err
+}
+
+func observabilityTool(
+	t *testing.T,
+	tools []AgentTool,
+	name string,
+) AgentTool {
+	t.Helper()
+	for _, tool := range tools {
+		if tool.Definition().Name == name {
+			return tool
+		}
+	}
+	t.Fatalf("tool %q not found", name)
+	return nil
 }
 
 type stubObservationReader struct {

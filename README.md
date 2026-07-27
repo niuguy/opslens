@@ -402,6 +402,44 @@ associated signal therefore provides a portable fallback. Metric-producing
 LogQL queries return a matrix and are rejected for now rather than being
 interpreted as log lines.
 
+## Bounded trace search
+
+Tempo and Jaeger searches use checked-in catalog definitions and retain compact
+trace references rather than copying spans into OpsLens:
+
+```bash
+export TEMPO_BEARER_TOKEN="optional-token"
+export TEMPO_TENANT_ID="optional-tenant"
+opslens telemetry query-tempo \
+  --query failed_payment_traces \
+  --service shop/payment \
+  --start 2026-07-26T09:00:00Z \
+  --end 2026-07-26T09:10:00Z \
+  --limit 50
+
+export JAEGER_BEARER_TOKEN="optional-token"
+opslens telemetry query-jaeger \
+  --query failed_payment_summaries \
+  --service shop/payment \
+  --start 2026-07-26T09:00:00Z \
+  --end 2026-07-26T09:10:00Z \
+  --limit 50
+```
+
+A Tempo query definition contains exact TraceQL. A Jaeger query definition uses
+a strict JSON object such as
+`{"serviceName":"payment","operationName":"POST /charge","attributes":{"error":"true"}}`.
+The adapters call Tempo `GET /api/search` and Jaeger
+`POST /api/v3/trace-summaries`, enforce a 24-hour window, return at most 100
+references, and bound query and response sizes. Persisted observations contain
+only trace/span IDs, root operation names, compact summaries, source queries,
+and provider links. Full traces remain in Tempo or Jaeger.
+
+The investigation agent exposes the same providers as `query_tempo` and
+`query_jaeger` read-only tools with a stricter one-hour window and 50-reference
+limit. Tool results are audited in the session but are not promoted to reusable
+incident evidence unless the user explicitly runs a telemetry capture command.
+
 ## Bounded JSONL telemetry replay
 
 JSONL replay provides deterministic incident evidence without a live
@@ -520,6 +558,8 @@ opslens issue close            Close an open remediation issue
 opslens eval investigation     Replay and score golden agent trajectories
 opslens telemetry query-prometheus  Capture a bounded cataloged PromQL query
 opslens telemetry query-loki    Capture a bounded cataloged LogQL log query
+opslens telemetry query-tempo   Capture a bounded cataloged TraceQL trace query
+opslens telemetry query-jaeger  Capture a bounded cataloged Jaeger trace query
 opslens telemetry replay       Capture a bounded JSONL observation
 opslens telemetry show         Show one stored observation
 ```
@@ -587,10 +627,10 @@ The integration suite runs the Cobra commands in-process against SQLite and a
 deterministic fake OpenAI HTTP server. The end-to-end suite builds the real
 binary and verifies `init`, `doctor`, incremental ingestion, hybrid search, and
 cited answers through the same fake API. It also verifies catalog build/list,
-Prometheus rule import, query search, bounded Prometheus/Loki HTTP capture,
-JSONL replay, a live-query agent trajectory, and deterministic trajectory
-evaluation. Neither suite makes billable OpenAI requests or contacts a real
-observability backend.
+Prometheus rule import, query search, bounded Prometheus/Loki/Tempo/Jaeger HTTP
+capture, JSONL replay, live-query agent trajectories, and deterministic
+trajectory evaluation. Neither suite makes billable OpenAI requests or contacts
+a real observability backend.
 
 See [docs/architecture.md](docs/architecture.md) for package boundaries and the
 MongoDB phase-two plan.

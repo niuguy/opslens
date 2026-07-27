@@ -62,12 +62,17 @@ type SignalDefinition struct {
 type QueryLanguage string
 
 const (
-	QueryLanguagePromQL QueryLanguage = "promql"
-	QueryLanguageLogQL  QueryLanguage = "logql"
+	QueryLanguagePromQL  QueryLanguage = "promql"
+	QueryLanguageLogQL   QueryLanguage = "logql"
+	QueryLanguageTraceQL QueryLanguage = "traceql"
+	QueryLanguageJaeger  QueryLanguage = "jaeger"
 )
 
 func (language QueryLanguage) Valid() bool {
-	return language == QueryLanguagePromQL || language == QueryLanguageLogQL
+	return language == QueryLanguagePromQL ||
+		language == QueryLanguageLogQL ||
+		language == QueryLanguageTraceQL ||
+		language == QueryLanguageJaeger
 }
 
 type QueryDefinition struct {

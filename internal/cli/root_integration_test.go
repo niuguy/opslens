@@ -860,6 +860,198 @@ func TestCLIIntegrationPrometheusTelemetryWorkflow(t *testing.T) {
 	}
 }
 
+func TestCLIIntegrationTraceTelemetryAndAgentWorkflow(t *testing.T) {
+	tempoRequests := 0
+	tempoServer := httptest.NewServer(http.HandlerFunc(func(
+		writer http.ResponseWriter,
+		request *http.Request,
+	) {
+		tempoRequests++
+		if request.Method != http.MethodGet ||
+			request.URL.Path != "/api/search" ||
+			request.URL.Query().Get("q") != `{ status = error }` {
+			t.Errorf("unexpected Tempo request: %s %s %v",
+				request.Method,
+				request.URL.Path,
+				request.URL.Query(),
+			)
+		}
+		fmt.Fprint(writer, `{"traces":[{
+		  "traceID":"0123456789abcdef0123456789abcdef",
+		  "rootServiceName":"payment",
+		  "rootTraceName":"POST /charge",
+		  "durationMs":125,
+		  "spanSets":[{"matched":1,"spans":[{"spanID":"0123456789abcdef"}]}]
+		}]}`)
+	}))
+	defer tempoServer.Close()
+	jaegerRequests := 0
+	jaegerServer := httptest.NewServer(http.HandlerFunc(func(
+		writer http.ResponseWriter,
+		request *http.Request,
+	) {
+		jaegerRequests++
+		if request.Method != http.MethodPost ||
+			request.URL.Path != "/api/v3/trace-summaries" {
+			t.Errorf("unexpected Jaeger request: %s %s", request.Method, request.URL.Path)
+		}
+		fmt.Fprint(writer, `{"result":{"summaries":[{
+		  "traceId":"fedcba9876543210fedcba9876543210",
+		  "rootServiceName":"payment",
+		  "rootOperationName":"POST /charge",
+		  "spanCount":8,
+		  "errorSpanCount":1
+		}]}}`)
+	}))
+	defer jaegerServer.Close()
+	fakeOpenAI := testutil.NewOpenAIServer()
+	defer fakeOpenAI.Close()
+	t.Setenv("OPENAI_API_KEY", testutil.TestAPIKey)
+
+	project := t.TempDir()
+	runCLICommand(t, "init", project)
+	configureTestOpenAI(t, project, fakeOpenAI.URL())
+	configureTempo(t, project, tempoServer.URL)
+	configureJaeger(t, project, jaegerServer.URL)
+	writeCatalogManifest(t, project, `{
+  "version": 1,
+  "services": [{
+    "namespace": "shop",
+    "name": "payment",
+    "signals": [{"kind":"span","name":"POST /charge"}],
+    "queries": [
+      {
+        "name": "failed payment traces",
+        "language": "traceql",
+        "provider": "tempo",
+        "purpose": "incident",
+        "query": "{ status = error }"
+      },
+      {
+        "name": "failed payment summaries",
+        "language": "jaeger",
+        "provider": "jaeger",
+        "purpose": "incident",
+        "query": "{\"serviceName\":\"payment\",\"attributes\":{\"error\":\"true\"}}"
+      }
+    ]
+  }]
+}`)
+	chdirForTest(t, project)
+	runCLICommand(t, "catalog", "build")
+
+	for _, capture := range []struct {
+		command  string
+		query    string
+		id       string
+		provider string
+		traceID  string
+	}{
+		{
+			command:  "query-tempo",
+			query:    "failed payment traces",
+			id:       "tempo-capture",
+			provider: "tempo",
+			traceID:  "0123456789abcdef0123456789abcdef",
+		},
+		{
+			command:  "query-jaeger",
+			query:    "failed payment summaries",
+			id:       "jaeger-capture",
+			provider: "jaeger",
+			traceID:  "fedcba9876543210fedcba9876543210",
+		},
+	} {
+		output := runCLICommand(
+			t,
+			"telemetry", capture.command,
+			"--query", capture.query,
+			"--service", "shop/payment",
+			"--start", "2026-07-26T09:00:00Z",
+			"--end", "2026-07-26T09:01:00Z",
+			"--limit", "25",
+			"--id", capture.id,
+			"--json",
+		)
+		var observation domain.ObservationWindow
+		if err := json.Unmarshal([]byte(output), &observation); err != nil {
+			t.Fatalf("decode %s observation: %v\n%s", capture.provider, err, output)
+		}
+		if observation.ID != capture.id ||
+			observation.Provider != capture.provider ||
+			len(observation.TraceReferences) != 1 ||
+			observation.TraceReferences[0].TraceID != capture.traceID ||
+			len(observation.UnmatchedSignals) != 0 {
+			t.Fatalf("unexpected %s observation: %+v", capture.provider, observation)
+		}
+	}
+
+	agentOutput := runCLICommand(
+		t,
+		"inv",
+		"--json",
+		"Query live Tempo for failed payment traces now.",
+	)
+	var agentResult struct {
+		Session domain.InvestigationSession `json:"session"`
+		Run     investigation.RunResult     `json:"run"`
+	}
+	if err := json.Unmarshal([]byte(agentOutput), &agentResult); err != nil {
+		t.Fatalf("decode Tempo investigation: %v\n%s", err, agentOutput)
+	}
+	if agentResult.Run.Text != testutil.TestLiveTracesAnswer ||
+		agentResult.Run.ToolCalls != 1 ||
+		tempoRequests != 2 ||
+		jaegerRequests != 1 {
+		t.Fatalf(
+			"unexpected trace workflow: tempo=%d jaeger=%d result=%+v",
+			tempoRequests,
+			jaegerRequests,
+			agentResult,
+		)
+	}
+	detailJSON := runCLICommand(
+		t,
+		"inv", "show", agentResult.Session.ID,
+		"--json",
+	)
+	var detail investigationDetail
+	if err := json.Unmarshal([]byte(detailJSON), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.ToolExecutions) != 1 ||
+		detail.ToolExecutions[0].ToolName != "query_tempo" ||
+		detail.ToolExecutions[0].Status != domain.ToolExecutionSucceeded ||
+		!strings.Contains(
+			string(detail.ToolExecutions[0].Result),
+			"0123456789abcdef0123456789abcdef",
+		) {
+		t.Fatalf("unexpected Tempo tool audit: %+v", detail.ToolExecutions)
+	}
+
+	cfg, root, err := config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := storesqlite.Open(config.DatabasePath(root, cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	observations, err := db.ObservationWindows(t.Context(), domain.ObservationFilter{
+		WorkspaceID: cfg.Catalog.WorkspaceID,
+		ProjectID:   cfg.Catalog.ProjectID,
+	})
+	if closeErr := db.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(observations) != 2 {
+		t.Fatalf("agent live trace query was unexpectedly persisted: %+v", observations)
+	}
+}
+
 func TestCLIIntegrationInvestigationAgentQueriesLiveObservability(t *testing.T) {
 	fakeOpenAI := testutil.NewOpenAIServer()
 	defer fakeOpenAI.Close()
@@ -1518,6 +1710,40 @@ func configureLoki(t *testing.T, project, url string) {
 		t.Fatal(err)
 	}
 	cfg.Observability.Loki.URL = url
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, '\n')
+	if err := os.WriteFile(config.ConfigPath(project), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func configureTempo(t *testing.T, project, url string) {
+	t.Helper()
+	cfg, _, err := config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Observability.Tempo.URL = url
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, '\n')
+	if err := os.WriteFile(config.ConfigPath(project), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func configureJaeger(t *testing.T, project, url string) {
+	t.Helper()
+	cfg, _, err := config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Observability.Jaeger.URL = url
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		t.Fatal(err)

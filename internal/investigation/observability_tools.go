@@ -19,12 +19,15 @@ const (
 	maxAgentTelemetryWindow = time.Hour
 	agentPrometheusStep     = 30 * time.Second
 	agentLokiLimit          = 1000
+	agentTraceLimit         = 50
 	maxAgentObservationJSON = 60 * 1024
 )
 
 type LiveTelemetryQuery interface {
 	Prometheus(context.Context, telemetryquery.LiveQueryRequest) (domain.ObservationWindow, error)
 	Loki(context.Context, telemetryquery.LiveQueryRequest) (domain.ObservationWindow, error)
+	Tempo(context.Context, telemetryquery.LiveQueryRequest) (domain.ObservationWindow, error)
+	Jaeger(context.Context, telemetryquery.LiveQueryRequest) (domain.ObservationWindow, error)
 }
 
 type ObservationReader interface {
@@ -53,6 +56,18 @@ func NewObservabilityTools(
 			name:        "query_loki",
 			description: "Run one checked-in cataloged LogQL query over an explicit window of at most one hour. Returns compact representative log groups and does not attach or persist them as incident evidence.",
 			provider:    "loki",
+			queries:     queries,
+		},
+		&liveTelemetryTool{
+			name:        "query_tempo",
+			description: "Run one checked-in cataloged TraceQL query over an explicit window of at most one hour. Returns compact trace references and does not attach or persist them as incident evidence.",
+			provider:    "tempo",
+			queries:     queries,
+		},
+		&liveTelemetryTool{
+			name:        "query_jaeger",
+			description: "Run one checked-in cataloged Jaeger trace query over an explicit window of at most one hour. Returns compact trace references and does not attach or persist them as incident evidence.",
+			provider:    "jaeger",
 			queries:     queries,
 		},
 		&observationTool{
@@ -158,6 +173,12 @@ func (t *liveTelemetryTool) Execute(
 	case "loki":
 		request.Limit = agentLokiLimit
 		observation, err = t.queries.Loki(ctx, request)
+	case "tempo":
+		request.Limit = agentTraceLimit
+		observation, err = t.queries.Tempo(ctx, request)
+	case "jaeger":
+		request.Limit = agentTraceLimit
+		observation, err = t.queries.Jaeger(ctx, request)
 	default:
 		return nil, fmt.Errorf("unsupported live telemetry provider %q", t.provider)
 	}

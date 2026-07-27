@@ -315,7 +315,9 @@ func telemetryBounds(
 ) (bool, string) {
 	for _, execution := range executions {
 		if execution.ToolName != "query_loki" &&
-			execution.ToolName != "query_prometheus" {
+			execution.ToolName != "query_prometheus" &&
+			execution.ToolName != "query_tempo" &&
+			execution.ToolName != "query_jaeger" {
 			continue
 		}
 		var arguments map[string]any

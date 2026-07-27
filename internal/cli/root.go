@@ -30,6 +30,7 @@ import (
 	telemetryjsonl "github.com/feng/opslens/internal/telemetry/jsonl"
 	telemetryloki "github.com/feng/opslens/internal/telemetry/loki"
 	telemetryquery "github.com/feng/opslens/internal/telemetry/query"
+	telemetrytempo "github.com/feng/opslens/internal/telemetry/tempo"
 	"github.com/spf13/cobra"
 )
 
@@ -1375,7 +1376,10 @@ func newCatalogListCommand() *cobra.Command {
 			}
 			language := domain.QueryLanguage(languageName)
 			if language != "" && !language.Valid() {
-				return fmt.Errorf("invalid query language %q; expected promql or logql", languageName)
+				return fmt.Errorf(
+					"invalid query language %q; expected promql, logql, traceql, or jaeger",
+					languageName,
+				)
 			}
 			filter := domain.CatalogFilter{
 				WorkspaceID: r.cfg.Catalog.WorkspaceID,
@@ -1471,7 +1475,12 @@ func newCatalogListCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
 	cmd.Flags().StringVar(&serviceKey, "service", "", "filter by service key")
 	cmd.Flags().StringVar(&kindName, "kind", "", "filter signals by kind: log, metric, span, or alert")
-	cmd.Flags().StringVar(&languageName, "language", "", "filter queries by language: promql or logql")
+	cmd.Flags().StringVar(
+		&languageName,
+		"language",
+		"",
+		"filter queries by language: promql, logql, traceql, or jaeger",
+	)
 	return cmd
 }
 
@@ -2094,10 +2103,12 @@ func newTelemetryCommand() *cobra.Command {
 		Short: "Capture and inspect bounded telemetry evidence",
 	}
 	cmd.AddCommand(
+		newTelemetryJaegerCommand(),
 		newTelemetryLokiCommand(),
 		newTelemetryPrometheusCommand(),
 		newTelemetryReplayCommand(),
 		newTelemetryShowCommand(),
+		newTelemetryTempoCommand(),
 	)
 	return cmd
 }
@@ -2307,9 +2318,120 @@ func newTelemetryLokiCommand() *cobra.Command {
 	return cmd
 }
 
+func newTelemetryTempoCommand() *cobra.Command {
+	return newTelemetryTraceCommand(
+		"query-tempo",
+		"Capture a cataloged TraceQL query over a bounded time window",
+		"exact cataloged TraceQL query name or ID",
+		func(
+			ctx context.Context,
+			service *telemetryquery.LiveQueryService,
+			request telemetryquery.LiveQueryRequest,
+		) (domain.ObservationWindow, error) {
+			return service.Tempo(ctx, request)
+		},
+	)
+}
+
+func newTelemetryJaegerCommand() *cobra.Command {
+	return newTelemetryTraceCommand(
+		"query-jaeger",
+		"Capture a cataloged Jaeger trace query over a bounded time window",
+		"exact cataloged Jaeger query name or ID",
+		func(
+			ctx context.Context,
+			service *telemetryquery.LiveQueryService,
+			request telemetryquery.LiveQueryRequest,
+		) (domain.ObservationWindow, error) {
+			return service.Jaeger(ctx, request)
+		},
+	)
+}
+
+func newTelemetryTraceCommand(
+	use string,
+	short string,
+	queryUsage string,
+	run func(
+		context.Context,
+		*telemetryquery.LiveQueryService,
+		telemetryquery.LiveQueryRequest,
+	) (domain.ObservationWindow, error),
+) *cobra.Command {
+	var queryName string
+	var serviceKey string
+	var startValue string
+	var endValue string
+	var limit int
+	var incidentID string
+	var observationID string
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   use,
+		Short: short,
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if strings.TrimSpace(queryName) == "" {
+				return errors.New("--query is required")
+			}
+			if strings.TrimSpace(serviceKey) == "" {
+				return errors.New("--service is required")
+			}
+			start, err := parseTelemetryTime("--start", startValue)
+			if err != nil {
+				return err
+			}
+			end, err := parseTelemetryTime("--end", endValue)
+			if err != nil {
+				return err
+			}
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			observation, err := run(
+				cmd.Context(),
+				newLiveQueryService(r),
+				telemetryquery.LiveQueryRequest{
+					QueryName:  queryName,
+					ServiceKey: serviceKey,
+					Window:     telemetry.TimeWindow{Start: start, End: end},
+					Limit:      limit,
+				},
+			)
+			if err != nil {
+				return err
+			}
+			observation, err = persistObservation(
+				cmd.Context(),
+				r,
+				observation,
+				incidentID,
+				observationID,
+			)
+			if err != nil {
+				return err
+			}
+			return writeStoredObservation(cmd, observation, outputJSON)
+		},
+	}
+	cmd.Flags().StringVar(&queryName, "query", "", queryUsage)
+	cmd.Flags().StringVar(&serviceKey, "service", "", "service key to capture")
+	cmd.Flags().StringVar(&startValue, "start", "", "inclusive RFC3339 window start")
+	cmd.Flags().StringVar(&endValue, "end", "", "inclusive RFC3339 window end")
+	cmd.Flags().IntVar(&limit, "limit", 50, "maximum compact trace references to return")
+	cmd.Flags().StringVar(&incidentID, "incident", "", "optional incident ID")
+	cmd.Flags().StringVar(&observationID, "id", "", "override the deterministic observation ID")
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write the stored observation as JSON")
+	return cmd
+}
+
 func newLiveQueryService(r *runtime) *telemetryquery.LiveQueryService {
 	prometheusConfig := r.cfg.Observability.Prometheus
 	lokiConfig := r.cfg.Observability.Loki
+	tempoConfig := r.cfg.Observability.Tempo
+	jaegerConfig := r.cfg.Observability.Jaeger
 	return telemetryquery.NewLiveQueryService(
 		r.store,
 		telemetryquery.LiveQueryConfig{
@@ -2324,6 +2446,13 @@ func newLiveQueryService(r *runtime) *telemetryquery.LiveQueryService {
 				Username:    os.Getenv(lokiConfig.UsernameEnvironmentVariable),
 				Password:    os.Getenv(lokiConfig.PasswordEnvironmentVariable),
 			},
+			TempoURL: tempoConfig.URL,
+			TempoAuth: telemetrytempo.Authentication{
+				BearerToken: os.Getenv(tempoConfig.BearerTokenEnvironmentVariable),
+				TenantID:    os.Getenv(tempoConfig.TenantIDEnvironmentVariable),
+			},
+			JaegerURL:   jaegerConfig.URL,
+			JaegerToken: os.Getenv(jaegerConfig.BearerTokenEnvironmentVariable),
 		},
 	)
 }

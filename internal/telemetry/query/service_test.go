@@ -85,6 +85,113 @@ func TestLiveQueryServiceLokiUsesCatalogAndAlignsScope(t *testing.T) {
 	}
 }
 
+func TestLiveQueryServiceTempoUsesCatalogedTraceQL(t *testing.T) {
+	start := time.Date(2026, 7, 27, 9, 0, 0, 0, time.UTC)
+	server := httptest.NewServer(http.HandlerFunc(func(
+		writer http.ResponseWriter,
+		request *http.Request,
+	) {
+		if request.URL.Path != "/api/search" ||
+			request.URL.Query().Get("q") != `{ status = error }` ||
+			request.URL.Query().Get("limit") != "25" {
+			t.Errorf("unexpected Tempo request: %s %v", request.URL.Path, request.URL.Query())
+		}
+		fmt.Fprint(writer, `{"traces":[{
+		  "traceID":"0123456789abcdef",
+		  "rootTraceName":"POST /charge",
+		  "durationMs":15
+		}]}`)
+	}))
+	defer server.Close()
+	catalog := &stubQueryCatalog{
+		queries: []domain.QueryDefinition{{
+			ID:         "query-trace-1",
+			ServiceKey: "shop/payment",
+			Name:       "failed traces",
+			Language:   domain.QueryLanguageTraceQL,
+			Query:      `{ status = error }`,
+		}},
+		signals: []domain.SignalDefinition{{
+			ServiceKey: "shop/payment",
+			Kind:       domain.SignalKindSpan,
+			Name:       "POST /charge",
+		}},
+	}
+	service := NewLiveQueryService(catalog, LiveQueryConfig{
+		WorkspaceID: "workspace-a",
+		ProjectID:   "checkout",
+		TempoURL:    server.URL,
+	})
+	got, err := service.Tempo(context.Background(), LiveQueryRequest{
+		QueryName:  "failed traces",
+		ServiceKey: "shop/payment",
+		Window: telemetry.TimeWindow{
+			Start: start,
+			End:   start.Add(time.Minute),
+		},
+		Limit: 25,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Provider != "tempo" ||
+		len(got.TraceReferences) != 1 ||
+		len(got.UnmatchedSignals) != 0 ||
+		catalog.queryFilter.Language != domain.QueryLanguageTraceQL {
+		t.Fatalf("unexpected observation/filter: %+v %+v", got, catalog.queryFilter)
+	}
+}
+
+func TestLiveQueryServiceJaegerUsesStructuredCatalogQuery(t *testing.T) {
+	start := time.Date(2026, 7, 27, 9, 0, 0, 0, time.UTC)
+	server := httptest.NewServer(http.HandlerFunc(func(
+		writer http.ResponseWriter,
+		request *http.Request,
+	) {
+		if request.URL.Path != "/api/v3/trace-summaries" {
+			t.Errorf("unexpected Jaeger request: %s", request.URL.Path)
+		}
+		fmt.Fprint(writer, `{"result":{"summaries":[{
+		  "traceId":"0123456789abcdef",
+		  "rootOperationName":"POST /charge",
+		  "spanCount":4,
+		  "errorSpanCount":1
+		}]}}`)
+	}))
+	defer server.Close()
+	catalog := &stubQueryCatalog{
+		queries: []domain.QueryDefinition{{
+			ID:         "query-jaeger-1",
+			ServiceKey: "shop/payment",
+			Name:       "failed traces",
+			Language:   domain.QueryLanguageJaeger,
+			Query:      `{"serviceName":"payment"}`,
+		}},
+	}
+	service := NewLiveQueryService(catalog, LiveQueryConfig{
+		WorkspaceID: "workspace-a",
+		ProjectID:   "checkout",
+		JaegerURL:   server.URL,
+	})
+	got, err := service.Jaeger(context.Background(), LiveQueryRequest{
+		QueryName:  "failed traces",
+		ServiceKey: "shop/payment",
+		Window: telemetry.TimeWindow{
+			Start: start,
+			End:   start.Add(time.Minute),
+		},
+		Limit: 25,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Provider != "jaeger" ||
+		len(got.TraceReferences) != 1 ||
+		catalog.queryFilter.Language != domain.QueryLanguageJaeger {
+		t.Fatalf("unexpected observation/filter: %+v %+v", got, catalog.queryFilter)
+	}
+}
+
 func TestSelectCatalogQuerySupportsIDAndRejectsAmbiguousName(t *testing.T) {
 	queries := []domain.QueryDefinition{
 		{ID: "query-1", Name: "errors"},

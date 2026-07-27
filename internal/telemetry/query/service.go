@@ -9,8 +9,10 @@ import (
 
 	"github.com/feng/opslens/internal/domain"
 	"github.com/feng/opslens/internal/telemetry"
+	telemetryjaeger "github.com/feng/opslens/internal/telemetry/jaeger"
 	telemetryloki "github.com/feng/opslens/internal/telemetry/loki"
 	telemetryprometheus "github.com/feng/opslens/internal/telemetry/prometheus"
+	telemetrytempo "github.com/feng/opslens/internal/telemetry/tempo"
 )
 
 type QueryCatalog interface {
@@ -25,6 +27,10 @@ type LiveQueryConfig struct {
 	PrometheusToken string
 	LokiURL         string
 	LokiAuth        telemetryloki.Authentication
+	TempoURL        string
+	TempoAuth       telemetrytempo.Authentication
+	JaegerURL       string
+	JaegerToken     string
 }
 
 type LiveQueryRequest struct {
@@ -75,6 +81,40 @@ func (s *LiveQueryService) Loki(
 	source := telemetryloki.New(
 		s.config.LokiURL,
 		s.config.LokiAuth,
+		query,
+		request.Limit,
+	)
+	return s.capture(ctx, source, request)
+}
+
+func (s *LiveQueryService) Tempo(
+	ctx context.Context,
+	request LiveQueryRequest,
+) (domain.ObservationWindow, error) {
+	query, err := s.query(ctx, request, domain.QueryLanguageTraceQL)
+	if err != nil {
+		return domain.ObservationWindow{}, err
+	}
+	source := telemetrytempo.New(
+		s.config.TempoURL,
+		s.config.TempoAuth,
+		query,
+		request.Limit,
+	)
+	return s.capture(ctx, source, request)
+}
+
+func (s *LiveQueryService) Jaeger(
+	ctx context.Context,
+	request LiveQueryRequest,
+) (domain.ObservationWindow, error) {
+	query, err := s.query(ctx, request, domain.QueryLanguageJaeger)
+	if err != nil {
+		return domain.ObservationWindow{}, err
+	}
+	source := telemetryjaeger.New(
+		s.config.JaegerURL,
+		s.config.JaegerToken,
 		query,
 		request.Limit,
 	)
@@ -186,6 +226,10 @@ func queryLanguageName(language domain.QueryLanguage) string {
 		return "PromQL"
 	case domain.QueryLanguageLogQL:
 		return "LogQL"
+	case domain.QueryLanguageTraceQL:
+		return "TraceQL"
+	case domain.QueryLanguageJaeger:
+		return "Jaeger"
 	default:
 		return string(language)
 	}

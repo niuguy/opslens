@@ -127,9 +127,21 @@ func (t *lexicalSearchTool) Execute(
 	if results == nil {
 		results = []domain.SearchResult{}
 	}
+	notice := ""
+	if len(results) == 0 {
+		switch t.name {
+		case "search_runbooks":
+			notice = "No indexed project documents matched. Review selection with `opslens ingest <path> --dry-run`, then ingest the relevant runbooks or source."
+		case "search_catalog":
+			notice = "No catalog evidence matched. Continue with runbooks and history, or build an optional catalog before retrying."
+		case "search_history":
+			notice = "No prior incidents, remediation issues, or stored observations matched. Continue with current project evidence."
+		}
+	}
 	return json.Marshal(struct {
 		Results []domain.SearchResult `json:"results"`
-	}{Results: results})
+		Notice  string                `json:"notice,omitempty"`
+	}{Results: results, Notice: notice})
 }
 
 func searchEvidenceKinds(

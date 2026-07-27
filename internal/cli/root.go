@@ -40,8 +40,17 @@ func Execute(version string) error {
 
 func newRootCommand(version string) *cobra.Command {
 	root := &cobra.Command{
-		Use:           "opslens",
-		Short:         "Local-first operational knowledge and incident retrieval",
+		Use:   "opslens",
+		Short: "Investigate operational failures from local project evidence",
+		Long: `OpsLens is a local-first operational investigation assistant.
+
+Start with "opslens inv" and a symptom, exact error, alert, or piped log dump.
+The agent uses read-only evidence tools, preserves an auditable session, and
+requires an explicit "inv resolve" command before creating an incident or issue.`,
+		Example: `  opslens inv "payment connection refused"
+  kubectl logs deployment/checkout | opslens inv
+  opslens inv -s latest "What remains unproven?"
+  opslens inv show latest`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -197,7 +206,16 @@ func newInvestigationCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "inv [symptom...]",
 		Short: "Start an investigation from a symptom, error, or log dump",
-		Args:  cobra.ArbitraryArgs,
+		Long: `Start or resume an evidence-grounded investigation.
+
+Input may be a short symptom, an exact error, a pasted alert, or UTF-8 text
+piped through stdin. Agent tools are read-only. Use "inv resolve" separately
+when you decide to create an incident or remediation issue.`,
+		Example: `  opslens inv "payment connection refused"
+  kubectl logs deployment/checkout | opslens inv
+  opslens inv -s latest "Could DNS be involved?"
+  opslens inv --record-only < error.log`,
+		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var raw string
 			if len(args) > 0 {
@@ -220,6 +238,11 @@ func newInvestigationCommand() *cobra.Command {
 				return err
 			}
 			defer r.close()
+			if !recordOnly {
+				if err := validateInvestigationAgent(r); err != nil {
+					return err
+				}
+			}
 			var result investigation.SessionInputResult
 			if strings.TrimSpace(sessionID) == "" {
 				service := investigation.NewSessionStartService(
@@ -272,12 +295,6 @@ func newInvestigationCommand() *cobra.Command {
 				SessionInputResult: result,
 			}
 			if !recordOnly {
-				if r.agent == nil {
-					return fmt.Errorf(
-						"investigation agent provider %q is not supported yet",
-						r.cfg.Models.Agent.Provider,
-					)
-				}
 				tools := investigation.NewReadOnlyTools(
 					r.store,
 					r.store,
@@ -305,9 +322,10 @@ func newInvestigationCommand() *cobra.Command {
 				run, err := runner.Run(cmd.Context(), result.Session)
 				if err != nil {
 					return fmt.Errorf(
-						"investigation session %s: %w",
+						"investigation session %s agent failed: %w; the redacted intake is saved—run `opslens doctor`, then retry with `opslens inv -s %s \"Continue the investigation\"`",
 						result.Session.ID,
 						err,
+						result.Session.ID,
 					)
 				}
 				commandResult.Run = &run
@@ -364,6 +382,29 @@ func newInvestigationCommand() *cobra.Command {
 		newInvestigationResolveCommand(),
 	)
 	return cmd
+}
+
+func validateInvestigationAgent(r *runtime) error {
+	if r.agent == nil {
+		return fmt.Errorf(
+			"investigation agent provider %q is not supported; use OpenAI for v0.1 or add --record-only to save the intake without a model",
+			r.cfg.Models.Agent.Provider,
+		)
+	}
+	provider, err := r.cfg.Provider(r.cfg.Models.Agent.Provider)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(os.Getenv(provider.APIKeyEnvironmentVariable)) == "" {
+		return fmt.Errorf(
+			"investigation requires %s for %s/%s; export %s and run `opslens doctor`, or add --record-only to save the intake without calling a model",
+			provider.APIKeyEnvironmentVariable,
+			r.cfg.Models.Agent.Provider,
+			r.cfg.Models.Agent.Model,
+			provider.APIKeyEnvironmentVariable,
+		)
+	}
+	return nil
 }
 
 func newInvestigationListCommand() *cobra.Command {
@@ -1100,12 +1141,13 @@ func newAskCommand() *cobra.Command {
 					r.store,
 					r.generator,
 					investigation.AnswerServiceConfig{
-						WorkspaceID: r.cfg.Catalog.WorkspaceID,
-						ProjectID:   r.cfg.Catalog.ProjectID,
-						Provider:    r.cfg.Models.Answer.Provider,
-						Model:       r.cfg.Models.Answer.Model,
-						Now:         time.Now,
-						NewRecordID: newRecordID,
+						WorkspaceID:     r.cfg.Catalog.WorkspaceID,
+						ProjectID:       r.cfg.Catalog.ProjectID,
+						Provider:        r.cfg.Models.Answer.Provider,
+						Model:           r.cfg.Models.Answer.Model,
+						MaxContextBytes: investigation.DefaultMaxAnswerContextBytes,
+						Now:             time.Now,
+						NewRecordID:     newRecordID,
 					},
 				)
 				outcome, answerErr := service.Answer(

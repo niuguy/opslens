@@ -222,6 +222,12 @@ inspectable through `incident show --json` and gives SQLite and MongoDB the same
 conformance boundary. Raw provider responses remain outside both the prompt
 provenance record and durable storage.
 
+Before generation, the answer service renders the complete request and enforces
+a 256 KiB context ceiling across instructions, question, guaranteed incident
+evidence, and selected static evidence. An oversized context fails before any
+model call or provenance write. This check belongs above storage, so SQLite and
+future MongoDB assemblies have the same provider boundary.
+
 ## Agent-driven investigation
 
 The interactive path is optimized for incident pressure and will be exposed as

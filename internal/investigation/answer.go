@@ -17,6 +17,8 @@ Answer only from the supplied evidence. Cite supporting evidence with [1], [2], 
 Do not invent causes, commands, or system behavior. If evidence is insufficient, say so explicitly.
 Prefer a concise diagnosis followed by concrete verification steps.`
 
+const DefaultMaxAnswerContextBytes = 256 * 1024
+
 type EvidenceAssembler interface {
 	Assemble(context.Context, string, string, string, int) (Bundle, error)
 }
@@ -28,12 +30,13 @@ type AnswerWriter interface {
 type RecordIDGenerator func(string, time.Time) (string, error)
 
 type AnswerServiceConfig struct {
-	WorkspaceID string
-	ProjectID   string
-	Provider    string
-	Model       string
-	Now         func() time.Time
-	NewRecordID RecordIDGenerator
+	WorkspaceID     string
+	ProjectID       string
+	Provider        string
+	Model           string
+	MaxContextBytes int
+	Now             func() time.Time
+	NewRecordID     RecordIDGenerator
 }
 
 type AnswerService struct {
@@ -62,6 +65,9 @@ func NewAnswerService(
 	generator model.Generator,
 	config AnswerServiceConfig,
 ) *AnswerService {
+	if config.MaxContextBytes <= 0 {
+		config.MaxContextBytes = DefaultMaxAnswerContextBytes
+	}
 	return &AnswerService{
 		assembler: assembler,
 		answers:   answers,
@@ -108,10 +114,19 @@ func (s *AnswerService) Answer(
 		)
 	}
 
+	prompt := AnswerPrompt(request.Question, bundle.Evidence)
+	contextBytes := len(AnswerSystemPrompt) + len(prompt)
+	if contextBytes > s.config.MaxContextBytes {
+		return AnswerResult{}, fmt.Errorf(
+			"incident evidence context requires %d bytes, exceeding the %d-byte limit; retry with a smaller --limit or investigate a narrower set of compact observations",
+			contextBytes,
+			s.config.MaxContextBytes,
+		)
+	}
 	generated, err := s.generator.Generate(
 		ctx,
 		AnswerSystemPrompt,
-		AnswerPrompt(request.Question, bundle.Evidence),
+		prompt,
 	)
 	if err != nil {
 		return AnswerResult{}, err

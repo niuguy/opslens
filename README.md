@@ -4,6 +4,9 @@ OpsLens is a local-first CLI that turns project documentation and selected sourc
 files into searchable operational evidence. The MVP ships as one Go binary and
 stores its index in a project-local SQLite database.
 
+The primary workflow is `opslens inv`: give it a symptom, exact error, alert, or
+log dump, then follow up against the same auditable investigation session.
+
 The first release uses:
 
 - SQLite for documents, chunks, incidents, and telemetry summaries.
@@ -61,8 +64,7 @@ export OPENAI_API_KEY="your-api-key"
 opslens doctor
 opslens ingest runbooks --dry-run
 opslens ingest runbooks
-opslens search "payment service unreachable"
-opslens ask "What should I inspect when checkout cannot reach payment?"
+opslens inv "payment service unreachable"
 ```
 
 Replace `runbooks` with the smallest documentation or source directory that
@@ -148,8 +150,17 @@ The follow-up is normalized and redacted, atomically appended at the next
 message sequence, and sent with the complete provider-neutral history. Active
 sessions retain their original provider/model audit identity. The runner rejects
 serialized histories larger than 512 KiB rather than sending an unbounded model
-request. Use `--record-only` to retain a redacted initial intake or follow-up
-without calling a model.
+request. Turn, tool-call, and output-token limits return recovery-oriented
+guidance for a focused follow-up or new summarized session. Use `--record-only`
+to retain a redacted initial intake or follow-up without calling a model.
+
+Before recording a model-backed intake, `inv` checks that the configured agent
+credential exists and points to `opslens doctor` when it does not. If the
+provider or model fails after intake, the redacted session remains active and
+the error includes a resume command. Empty evidence searches return next-step
+guidance to the agent. Failure of an optional Prometheus, Loki, Tempo, or Jaeger
+backend is retained as a failed read-only tool audit so the agent can continue
+from local evidence.
 
 Use `opslens inv list` to find recent sessions and `opslens inv show
 <session-id>` to inspect the complete provider-neutral message/tool trajectory
@@ -353,6 +364,12 @@ and observation IDs. This provenance is local in SQLite now and maps directly to
 the future shared MongoDB backend. Creating and closing an incident also
 refreshes searchable incident evidence, while the original observation
 projections remain independently citable.
+
+Incident answer assembly has a 256 KiB context ceiling covering instructions,
+the question, incident lifecycle, compact observations, and selected static
+evidence. OpsLens rejects an oversized request before calling the model or
+recording answer provenance, with guidance to reduce `--limit` or narrow the
+observation set.
 
 ## Bounded Prometheus telemetry
 

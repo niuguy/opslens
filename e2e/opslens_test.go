@@ -1120,6 +1120,223 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 	}
 }
 
+func TestOpsLensBinaryInvestigationReleaseWorkflow(t *testing.T) {
+	repoRoot := repositoryRoot(t)
+	binary := filepath.Join(t.TempDir(), "opslens")
+	build := exec.Command("go", "build", "-trimpath", "-o", binary, "./cmd/opslens")
+	build.Dir = repoRoot
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build opslens: %v\n%s", err, output)
+	}
+	environment := environmentWith("OPENAI_API_KEY", "")
+	help := runBinary(t, binary, repoRoot, environment, "--help")
+	for _, expected := range []string{
+		"opslens inv",
+		"read-only evidence tools",
+		"inv resolve",
+	} {
+		if !strings.Contains(help, expected) {
+			t.Fatalf("release help missing %q:\n%s", expected, help)
+		}
+	}
+
+	project := t.TempDir()
+	runBinary(t, binary, repoRoot, environment, "init", project)
+	_, missingKeyError := runBinaryFailure(
+		t,
+		binary,
+		project,
+		environment,
+		"inv",
+		"payment unavailable",
+	)
+	for _, expected := range []string{
+		"OPENAI_API_KEY",
+		"opslens doctor",
+		"--record-only",
+	} {
+		if !strings.Contains(missingKeyError, expected) {
+			t.Fatalf("missing-key error lacks %q:\n%s", expected, missingKeyError)
+		}
+	}
+	activeJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv", "list",
+		"--status", "active",
+		"--json",
+	)
+	var active []domain.InvestigationSession
+	if err := json.Unmarshal([]byte(activeJSON), &active); err != nil {
+		t.Fatalf("decode active sessions: %v\n%s", err, activeJSON)
+	}
+	if len(active) != 0 {
+		t.Fatalf("missing-key preflight created sessions: %+v", active)
+	}
+
+	stdinJSON := runBinaryWithInput(
+		t,
+		binary,
+		project,
+		environment,
+		"checkout log: payment unavailable\ntoken=release-secret\n",
+		"inv",
+		"--record-only",
+		"--json",
+	)
+	var stdinStart investigation.SessionStartResult
+	if err := json.Unmarshal([]byte(stdinJSON), &stdinStart); err != nil {
+		t.Fatalf("decode stdin investigation: %v\n%s", err, stdinJSON)
+	}
+	if stdinStart.Intake.Redactions != 1 ||
+		strings.Contains(stdinStart.Intake.Text, "release-secret") {
+		t.Fatalf("stdin intake was not safely redacted: %+v", stdinStart)
+	}
+	stdinDetailJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv", "show", stdinStart.Session.ID,
+		"--json",
+	)
+	var stdinDetail struct {
+		Messages       []domain.InvestigationMessage       `json:"messages"`
+		ToolExecutions []domain.InvestigationToolExecution `json:"toolExecutions"`
+	}
+	if err := json.Unmarshal([]byte(stdinDetailJSON), &stdinDetail); err != nil {
+		t.Fatalf("decode stdin investigation detail: %v\n%s", err, stdinDetailJSON)
+	}
+	if len(stdinDetail.Messages) != 1 || len(stdinDetail.ToolExecutions) != 0 {
+		t.Fatalf("unexpected record-only audit: %+v", stdinDetail)
+	}
+
+	type outcomeCase struct {
+		choice    string
+		wantIssue domain.RemediationIssueKind
+		incident  bool
+		sessionID string
+	}
+	cases := []outcomeCase{
+		{choice: "session", sessionID: stdinStart.Session.ID},
+		{choice: "incident", incident: true},
+		{choice: "bug", wantIssue: domain.RemediationIssueBug},
+		{choice: "task", wantIssue: domain.RemediationIssueTask},
+		{choice: "follow-up", wantIssue: domain.RemediationIssueFollowUp},
+		{choice: "problem", wantIssue: domain.RemediationIssueProblem},
+	}
+	for index := range cases {
+		testCase := &cases[index]
+		if testCase.sessionID == "" {
+			startJSON := runBinary(
+				t,
+				binary,
+				project,
+				environment,
+				"inv",
+				"--record-only",
+				"--json",
+				"release outcome "+testCase.choice,
+			)
+			var started investigation.SessionStartResult
+			if err := json.Unmarshal([]byte(startJSON), &started); err != nil {
+				t.Fatalf("decode %s intake: %v\n%s", testCase.choice, err, startJSON)
+			}
+			testCase.sessionID = started.Session.ID
+		}
+		resolvedJSON := runBinary(
+			t,
+			binary,
+			project,
+			environment,
+			"inv", "resolve", testCase.sessionID,
+			"--as", testCase.choice,
+			"--json",
+		)
+		var resolved investigation.ResolutionResult
+		if err := json.Unmarshal([]byte(resolvedJSON), &resolved); err != nil {
+			t.Fatalf("decode %s resolution: %v\n%s", testCase.choice, err, resolvedJSON)
+		}
+		if resolved.Session.Status != domain.InvestigationSessionCompleted {
+			t.Fatalf("%s did not complete the session: %+v", testCase.choice, resolved)
+		}
+		switch {
+		case testCase.choice == "session":
+			if resolved.Incident != nil ||
+				resolved.Issue != nil ||
+				len(resolved.Outcomes) != 0 {
+				t.Fatalf("unexpected session-only outcome: %+v", resolved)
+			}
+		case testCase.incident:
+			if resolved.Incident == nil ||
+				resolved.Issue != nil ||
+				len(resolved.Outcomes) != 1 {
+				t.Fatalf("unexpected incident outcome: %+v", resolved)
+			}
+		default:
+			if resolved.Incident != nil ||
+				resolved.Issue == nil ||
+				resolved.Issue.Kind != testCase.wantIssue ||
+				len(resolved.Outcomes) != 1 {
+				t.Fatalf("unexpected %s outcome: %+v", testCase.choice, resolved)
+			}
+		}
+	}
+
+	inaccessibleModel := httptest.NewServer(http.HandlerFunc(func(
+		writer http.ResponseWriter,
+		_ *http.Request,
+	) {
+		http.Error(
+			writer,
+			`{"error":{"message":"configured model is not accessible"}}`,
+			http.StatusNotFound,
+		)
+	}))
+	defer inaccessibleModel.Close()
+	configureE2EProviders(t, project, inaccessibleModel.URL, "", "")
+	providerEnvironment := setEnvironment(
+		environment,
+		"OPENAI_API_KEY",
+		testutil.TestAPIKey,
+	)
+	_, providerError := runBinaryFailure(
+		t,
+		binary,
+		project,
+		providerEnvironment,
+		"inv",
+		"provider failure should be resumable",
+	)
+	for _, expected := range []string{
+		"agent failed",
+		"configured model is not accessible",
+		"opslens doctor",
+		"opslens inv -s",
+	} {
+		if !strings.Contains(providerError, expected) {
+			t.Fatalf("provider error lacks %q:\n%s", expected, providerError)
+		}
+	}
+	activeJSON = runBinary(
+		t,
+		binary,
+		project,
+		providerEnvironment,
+		"inv", "list",
+		"--status", "active",
+		"--json",
+	)
+	if err := json.Unmarshal([]byte(activeJSON), &active); err != nil {
+		t.Fatalf("decode provider-failure session: %v\n%s", err, activeJSON)
+	}
+	if len(active) != 1 {
+		t.Fatalf("provider failure was not retained for resume: %+v", active)
+	}
+}
+
 func TestOpsLensBinaryInvestigationQueriesLiveLoki(t *testing.T) {
 	repoRoot := repositoryRoot(t)
 	binary := filepath.Join(t.TempDir(), "opslens")
@@ -1255,7 +1472,62 @@ func TestOpsLensBinaryInvestigationQueriesLiveLoki(t *testing.T) {
 	if len(observations) != 0 {
 		t.Fatalf("live query unexpectedly persisted observations: %+v", observations)
 	}
-	if counts := fakeOpenAI.Counts(); counts.Responses != 2 || counts.Embeddings != 0 {
+	configureE2EProviders(
+		t,
+		project,
+		fakeOpenAI.URL(),
+		"",
+		"http://127.0.0.1:1",
+	)
+	unavailableJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv",
+		"--json",
+		"Query live Loki for the payment errors now.",
+	)
+	if err := json.Unmarshal([]byte(unavailableJSON), &result); err != nil {
+		t.Fatalf(
+			"decode unavailable-telemetry investigation: %v\n%s",
+			err,
+			unavailableJSON,
+		)
+	}
+	unavailableDetailJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv", "show", result.Session.ID,
+		"--json",
+	)
+	if err := json.Unmarshal([]byte(unavailableDetailJSON), &detail); err != nil {
+		t.Fatalf(
+			"decode unavailable-telemetry audit: %v\n%s",
+			err,
+			unavailableDetailJSON,
+		)
+	}
+	if lokiRequests != 1 ||
+		len(detail.ToolExecutions) != 1 ||
+		detail.ToolExecutions[0].Status != domain.ToolExecutionFailed ||
+		!strings.Contains(
+			detail.ToolExecutions[0].Error,
+			"loki telemetry is unavailable",
+		) ||
+		!strings.Contains(
+			detail.ToolExecutions[0].Error,
+			"continue with indexed evidence",
+		) {
+		t.Fatalf(
+			"unavailable optional telemetry was not actionable: requests=%d audit=%+v",
+			lokiRequests,
+			detail.ToolExecutions,
+		)
+	}
+	if counts := fakeOpenAI.Counts(); counts.Responses != 4 || counts.Embeddings != 0 {
 		t.Fatalf("unexpected OpenAI calls: %+v", counts)
 	}
 }
@@ -1462,6 +1734,68 @@ func runBinary(t *testing.T, binary, directory string, environment []string, arg
 		t.Fatalf("opslens %s wrote unexpected stderr:\n%s", strings.Join(args, " "), stderr.String())
 	}
 	return string(stdout)
+}
+
+func runBinaryWithInput(
+	t *testing.T,
+	binary string,
+	directory string,
+	environment []string,
+	input string,
+	args ...string,
+) string {
+	t.Helper()
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	cmd := exec.Command(binary, args...)
+	cmd.Dir = directory
+	cmd.Env = environment
+	cmd.Stdin = strings.NewReader(input)
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf(
+			"opslens %s: %v\nstdout:\n%s\nstderr:\n%s",
+			strings.Join(args, " "),
+			err,
+			stdout.String(),
+			stderr.String(),
+		)
+	}
+	if stderr.Len() > 0 {
+		t.Fatalf(
+			"opslens %s wrote unexpected stderr:\n%s",
+			strings.Join(args, " "),
+			stderr.String(),
+		)
+	}
+	return stdout.String()
+}
+
+func runBinaryFailure(
+	t *testing.T,
+	binary string,
+	directory string,
+	environment []string,
+	args ...string,
+) (string, string) {
+	t.Helper()
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	cmd := exec.Command(binary, args...)
+	cmd.Dir = directory
+	cmd.Env = environment
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err == nil {
+		t.Fatalf(
+			"opslens %s unexpectedly succeeded\nstdout:\n%s\nstderr:\n%s",
+			strings.Join(args, " "),
+			stdout.String(),
+			stderr.String(),
+		)
+	}
+	return stdout.String(), stderr.String()
 }
 
 func environmentWith(name, value string) []string {

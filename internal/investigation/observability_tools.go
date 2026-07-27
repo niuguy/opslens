@@ -183,7 +183,12 @@ func (t *liveTelemetryTool) Execute(
 		return nil, fmt.Errorf("unsupported live telemetry provider %q", t.provider)
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf(
+			"%s telemetry is unavailable: %w; continue with indexed evidence, or configure and verify the optional %s backend before retrying",
+			t.provider,
+			err,
+			t.provider,
+		)
 	}
 	return compactObservationJSON(observation)
 }

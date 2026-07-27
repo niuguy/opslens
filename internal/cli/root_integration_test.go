@@ -153,6 +153,82 @@ func TestCLIIntegrationInvestigationIntakeWorkflow(t *testing.T) {
 	}
 }
 
+func TestCLIIntegrationInvestigationFailureGuidance(t *testing.T) {
+	t.Run("missing API key does not create a session", func(t *testing.T) {
+		t.Setenv("OPENAI_API_KEY", "")
+		project := newIntegrationProject(t)
+		runCLICommand(t, "init", project)
+		chdirForTest(t, project)
+
+		_, err := executeCLICommand("inv", "payment unavailable")
+		if err == nil ||
+			!strings.Contains(err.Error(), "OPENAI_API_KEY") ||
+			!strings.Contains(err.Error(), "opslens doctor") ||
+			!strings.Contains(err.Error(), "--record-only") {
+			t.Fatalf("unexpected missing-key error: %v", err)
+		}
+		output := runCLICommand(t, "inv", "list", "--json")
+		var sessions []domain.InvestigationSession
+		if err := json.Unmarshal([]byte(output), &sessions); err != nil {
+			t.Fatalf("decode sessions: %v\n%s", err, output)
+		}
+		if len(sessions) != 0 {
+			t.Fatalf("missing-key preflight created sessions: %+v", sessions)
+		}
+	})
+
+	t.Run("provider failure retains a resumable session", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(
+			writer http.ResponseWriter,
+			_ *http.Request,
+		) {
+			http.Error(writer, `{"error":{"message":"model is not accessible"}}`, http.StatusNotFound)
+		}))
+		defer server.Close()
+		t.Setenv("OPENAI_API_KEY", testutil.TestAPIKey)
+		project := newIntegrationProject(t)
+		runCLICommand(t, "init", project)
+		configureTestOpenAI(t, project, server.URL)
+		chdirForTest(t, project)
+
+		_, err := executeCLICommand("inv", "payment unavailable")
+		if err == nil ||
+			!strings.Contains(err.Error(), "agent failed") ||
+			!strings.Contains(err.Error(), "model is not accessible") ||
+			!strings.Contains(err.Error(), "opslens doctor") ||
+			!strings.Contains(err.Error(), "opslens inv -s") {
+			t.Fatalf("unexpected provider failure: %v", err)
+		}
+		output := runCLICommand(
+			t,
+			"inv", "list",
+			"--status", "active",
+			"--json",
+		)
+		var sessions []domain.InvestigationSession
+		if err := json.Unmarshal([]byte(output), &sessions); err != nil {
+			t.Fatalf("decode sessions: %v\n%s", err, output)
+		}
+		if len(sessions) != 1 {
+			t.Fatalf("provider failure did not retain one session: %+v", sessions)
+		}
+	})
+}
+
+func TestRootHelpLeadsWithInvestigationWorkflow(t *testing.T) {
+	output := runCLICommand(t, "--help")
+	for _, expected := range []string{
+		"opslens inv",
+		"symptom, exact error, alert, or piped log dump",
+		"read-only evidence tools",
+		"inv resolve",
+	} {
+		if !strings.Contains(output, expected) {
+			t.Fatalf("root help missing %q:\n%s", expected, output)
+		}
+	}
+}
+
 func TestCLIIntegrationOpenAIWorkflow(t *testing.T) {
 	fakeOpenAI := testutil.NewOpenAIServer()
 	defer fakeOpenAI.Close()

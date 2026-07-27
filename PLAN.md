@@ -142,6 +142,20 @@ Implemented and verified:
 - The `latest` selector resolves the most recently updated active session for
   follow-up, show, and disposition commands. Storage enforces scope, status,
   deterministic update ordering, and bounded list limits.
+- Root and `inv` help lead with the time-critical investigation workflow.
+  Model-backed intake preflights credentials before creating a session; later
+  provider/model failures retain the redacted session and return doctor/resume
+  commands.
+- Empty local evidence searches return actionable guidance inside the tool
+  result. Optional telemetry failures remain failed read-only tool audits, and
+  exhausted turn, tool-call, output-token, and history bounds explain how to
+  continue safely.
+- Incident answer generation enforces a 256 KiB rendered-context ceiling before
+  the model call or provenance write.
+- Built-binary E2E coverage verifies stdin log intake and redaction, cited
+  findings, durable follow-up and audit display, session-only and incident
+  outcomes, every remediation issue kind, combined outcomes, credential/model
+  failures, and unavailable optional telemetry.
 - Explicit remediation `issue update` and `issue close` lifecycles. Only open
   issues can change; creation time is immutable, update/close times cannot move
   backwards, and closed issues reject further mutation.
@@ -265,15 +279,15 @@ Complete these release milestones in order.
 
 #### 2. Investigation release hardening
 
-- Treat `opslens inv` as the primary product path in help and documentation.
-- Verify fresh intake, stdin/log dumps, redaction, bounded tool use, cited
+- [x] Treat `opslens inv` as the primary product path in help and documentation.
+- [x] Verify fresh intake, stdin/log dumps, redaction, bounded tool use, cited
   findings, durable follow-up, `latest`, audit display, and every supported
   resolution outcome in built-binary E2E tests.
-- Keep all agent tools read-only. Incident and issue creation remains an explicit
+- [x] Keep all agent tools read-only. Incident and issue creation remains an explicit
   `inv resolve` authorization boundary.
-- Make missing API keys, inaccessible models, empty indexes, unavailable optional
+- [x] Make missing API keys, inaccessible models, empty indexes, unavailable optional
   telemetry, and exhausted turn/token/history limits produce actionable errors.
-- Add an explicit prompt/context budget for incident evidence assembly rather
+- [x] Add an explicit prompt/context budget for incident evidence assembly rather
   than relying only on the serialized-history ceiling.
 
 #### 3. Onboarding, privacy, and support boundaries
@@ -511,8 +525,6 @@ docs/architecture.md                 architecture and MongoDB boundary
   runner yet.
 - Operational evidence projections are lexical-only; embedding provider/model/
   dimension metadata and re-embedding are not implemented yet.
-- Incident assembly has no explicit prompt-size/token budget yet; a large number
-  of compact observations can produce an oversized model request.
 - Stored observations can be fetched by ID and listed by incident, service, or
   provider, but not yet by arbitrary time range.
 - Manifest citations currently reference the complete manifest line range rather
@@ -964,16 +976,17 @@ When opening a new task:
 2. Read `README.md`, `PLAN.md`, and `docs/architecture.md`.
 3. Run the verification baseline.
 4. Check `git status` before editing; preserve unrelated user changes.
-5. Complete the v0.1 release milestones in order, starting with investigation
-   release hardening.
+5. Complete the v0.1 release milestones in order, starting with onboarding,
+   privacy, and support boundaries.
 6. Re-run the demo smoke test as soon as the first change is executable.
 7. Keep the final answer explicit about what was verified with the real OpenAI
    API versus fakes.
 
 Suggested continuation prompt:
 
-> Continue OpsLens toward v0.1.0 from PLAN.md. Start with investigation release
-> hardening: primary-command help, built-binary workflow coverage, actionable
-> failure modes, and an explicit evidence-context budget. Preserve safe
-> ingestion, run the release verification baseline early, and keep telemetry,
-> MongoDB, and additional providers deferred.
+> Continue OpsLens toward v0.1.0 from PLAN.md. Start with onboarding, privacy,
+> and support boundaries: a three-command investigation quickstart, a focused
+> investigation guide, exact local/OpenAI data boundaries, documented v0.1
+> limits, and concise next-step command output. Preserve the hardened
+> investigation behavior, run the release verification baseline early, and keep
+> telemetry, MongoDB, and additional providers deferred.

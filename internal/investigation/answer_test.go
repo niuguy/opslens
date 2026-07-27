@@ -140,6 +140,50 @@ func TestAnswerServiceDoesNotGenerateWithoutEvidence(t *testing.T) {
 	}
 }
 
+func TestAnswerServiceRejectsEvidenceBeyondContextBudget(t *testing.T) {
+	writer := &recordingAnswerWriter{}
+	generator := &recordingGenerator{answer: "should not be used"}
+	service := NewAnswerService(
+		&stubEvidenceAssembler{bundle: Bundle{Evidence: []domain.SearchResult{{
+			ChunkID: "observation-large",
+			Path:    "observation:large",
+			Content: strings.Repeat("bounded observation ", 100),
+		}}}},
+		writer,
+		generator,
+		AnswerServiceConfig{
+			WorkspaceID:     "workspace",
+			ProjectID:       "project",
+			Provider:        "openai",
+			Model:           "test-model",
+			MaxContextBytes: 256,
+			Now:             time.Now,
+			NewRecordID: func(string, time.Time) (string, error) {
+				return "answer-1", nil
+			},
+		},
+	)
+
+	_, err := service.Answer(context.Background(), AnswerRequest{
+		IncidentID:    "incident-1",
+		Question:      "What failed?",
+		RetrievalMode: "lexical",
+	})
+	if err == nil ||
+		!strings.Contains(err.Error(), "incident evidence context") ||
+		!strings.Contains(err.Error(), "256-byte limit") ||
+		!strings.Contains(err.Error(), "smaller --limit") {
+		t.Fatalf("unexpected context-budget error: %v", err)
+	}
+	if generator.calls != 0 || len(writer.answers) != 0 {
+		t.Fatalf(
+			"oversized context had side effects: generator=%d answers=%d",
+			generator.calls,
+			len(writer.answers),
+		)
+	}
+}
+
 func TestAnswerServiceHasNilWarningWhenAssemblySucceeds(t *testing.T) {
 	service := NewAnswerService(
 		&stubEvidenceAssembler{bundle: Bundle{Evidence: []domain.SearchResult{

@@ -121,8 +121,9 @@ func (r *Runner) Run(
 		}
 		if len(encodedMessages) > r.config.MaxHistoryBytes {
 			return RunResult{}, fmt.Errorf(
-				"agent history exceeds the %d-byte limit; start a new session or compact the existing history",
+				"agent history exceeds the %d-byte limit; inspect it with `opslens inv show %s`, then start a new session with a concise summary",
 				r.config.MaxHistoryBytes,
+				session.ID,
 			)
 		}
 		response, err := r.agent.Turn(ctx, model.AgentRequest{
@@ -165,7 +166,7 @@ func (r *Runner) Run(
 			}
 			if result.ToolCalls+len(calls) > r.config.MaxToolCalls {
 				return RunResult{}, fmt.Errorf(
-					"agent exceeded the %d tool-call limit",
+					"agent exceeded the %d tool-call limit; resume with a narrower follow-up that names the evidence or service to inspect",
 					r.config.MaxToolCalls,
 				)
 			}
@@ -184,12 +185,17 @@ func (r *Runner) Run(
 			messages = append(messages, toolMessage)
 			continuation = response.Continuation
 		case model.StopLength:
-			return RunResult{}, errors.New("agent response exceeded its output-token limit")
+			return RunResult{}, errors.New(
+				"agent response exceeded its output-token limit; resume with a narrower question or request a concise finding",
+			)
 		default:
 			return RunResult{}, fmt.Errorf("unsupported agent stop reason %q", response.StopReason)
 		}
 	}
-	return RunResult{}, fmt.Errorf("agent exceeded the %d-turn limit", r.config.MaxTurns)
+	return RunResult{}, fmt.Errorf(
+		"agent exceeded the %d-turn limit; resume the saved session with a focused follow-up",
+		r.config.MaxTurns,
+	)
 }
 
 func (r *Runner) persistModelMessage(

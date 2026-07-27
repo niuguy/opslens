@@ -124,7 +124,9 @@ func TestRunnerRejectsToolCallsBeyondBound(t *testing.T) {
 	})
 
 	_, err := runner.Run(t.Context(), session)
-	if err == nil || !strings.Contains(err.Error(), "1 tool-call limit") {
+	if err == nil ||
+		!strings.Contains(err.Error(), "1 tool-call limit") ||
+		!strings.Contains(err.Error(), "narrower follow-up") {
 		t.Fatalf("expected tool-call limit error, got %v", err)
 	}
 	if len(runStore.executions) != 0 {
@@ -147,12 +149,77 @@ func TestRunnerRejectsOversizedDurableHistory(t *testing.T) {
 	})
 
 	_, err := runner.Run(t.Context(), session)
-	if err == nil || !strings.Contains(err.Error(), "100-byte limit") {
+	if err == nil ||
+		!strings.Contains(err.Error(), "100-byte limit") ||
+		!strings.Contains(err.Error(), "opslens inv show session-1") {
 		t.Fatalf("expected history limit error, got %v", err)
 	}
 	if len(agent.requests) != 0 {
 		t.Fatalf("agent received oversized history: %+v", agent.requests)
 	}
+}
+
+func TestRunnerExplainsOutputTokenAndTurnLimits(t *testing.T) {
+	session, initial := runnerFixture()
+	t.Run("output tokens", func(t *testing.T) {
+		runStore := &recordingRunStore{
+			messages: []domain.InvestigationMessage{initial},
+		}
+		agent := &scriptedAgent{responses: []model.AgentResponse{{
+			Message:    model.Message{Role: model.RoleAssistant},
+			StopReason: model.StopLength,
+		}}}
+		runner := NewRunner(agent, runStore, nil, RunnerConfig{
+			MaxTurns:     1,
+			MaxToolCalls: 1,
+			MaxTokens:    10,
+			Now:          time.Now,
+			NewRecordID:  sequentialRecordID(),
+		})
+		_, err := runner.Run(t.Context(), session)
+		if err == nil ||
+			!strings.Contains(err.Error(), "output-token limit") ||
+			!strings.Contains(err.Error(), "narrower question") {
+			t.Fatalf("unexpected output-token error: %v", err)
+		}
+	})
+	t.Run("turns", func(t *testing.T) {
+		runStore := &recordingRunStore{
+			messages: []domain.InvestigationMessage{initial},
+		}
+		agent := &scriptedAgent{responses: []model.AgentResponse{{
+			Message: model.Message{
+				Role: model.RoleAssistant,
+				Content: []model.ContentBlock{{
+					Type: model.ContentToolCall,
+					ToolCall: &model.ToolCall{
+						ID:        "call-search",
+						Name:      "search_runbooks",
+						Arguments: json.RawMessage(`{"query":"payment"}`),
+					},
+				}},
+			},
+			StopReason: model.StopToolCall,
+		}}}
+		runner := NewRunner(
+			agent,
+			runStore,
+			[]AgentTool{&stubAgentTool{}},
+			RunnerConfig{
+				MaxTurns:     1,
+				MaxToolCalls: 1,
+				MaxTokens:    10,
+				Now:          time.Now,
+				NewRecordID:  sequentialRecordID(),
+			},
+		)
+		_, err := runner.Run(t.Context(), session)
+		if err == nil ||
+			!strings.Contains(err.Error(), "1-turn limit") ||
+			!strings.Contains(err.Error(), "resume the saved session") {
+			t.Fatalf("unexpected turn-limit error: %v", err)
+		}
+	})
 }
 
 func runnerFixture() (domain.InvestigationSession, domain.InvestigationMessage) {

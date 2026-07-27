@@ -3,6 +3,7 @@ package investigation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -75,6 +76,32 @@ func TestLiveTelemetryToolRejectsWindowOverOneHour(t *testing.T) {
 	}
 	if live.prometheusCalls != 0 {
 		t.Fatalf("query ran despite invalid window")
+	}
+}
+
+func TestLiveTelemetryToolExplainsUnavailableOptionalBackend(t *testing.T) {
+	live := &stubLiveTelemetryQuery{
+		err: errors.New("Loki URL is required"),
+	}
+	tool := observabilityTool(
+		t,
+		NewObservabilityTools(live, nil, "workspace-a", "checkout"),
+		"query_loki",
+	)
+	_, err := tool.Execute(
+		context.Background(),
+		json.RawMessage(`{
+  "service": "shop/payment",
+  "query": "payment errors",
+  "start": "2026-07-26T09:00:00Z",
+  "end": "2026-07-26T09:01:00Z"
+}`),
+	)
+	if err == nil ||
+		!strings.Contains(err.Error(), "loki telemetry is unavailable") ||
+		!strings.Contains(err.Error(), "continue with indexed evidence") ||
+		!strings.Contains(err.Error(), "configure and verify") {
+		t.Fatalf("unexpected unavailable-backend error: %v", err)
 	}
 }
 

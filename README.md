@@ -111,11 +111,12 @@ kubectl logs deployment/checkout | opslens inv
 
 It accepts up to 256 KiB of UTF-8 input, normalizes line endings, redacts common
 tokens, passwords, and private keys, and atomically stores an active session
-plus its initial user message. A bounded OpenAI Responses loop can then call six
+plus its initial user message. A bounded OpenAI Responses loop can then call eight
 read-only tools: indexed runbook search, catalog search, historical
 incident/observation search, stored-observation inspection, cataloged Prometheus,
-and cataloged Loki. It stores provider-neutral assistant/tool messages and an
-audited execution record for every tool call before returning cited findings.
+Loki, Tempo, and Jaeger queries. It stores provider-neutral assistant/tool
+messages and an audited execution record for every tool call before returning
+cited findings.
 
 Live agent queries must select an exact checked-in query name or ID, service key,
 and RFC3339 window of at most one hour. Prometheus uses a fixed 30-second step;
@@ -631,6 +632,27 @@ Prometheus rule import, query search, bounded Prometheus/Loki/Tempo/Jaeger HTTP
 capture, JSONL replay, live-query agent trajectories, and deterministic
 trajectory evaluation. Neither suite makes billable OpenAI requests or contacts
 a real observability backend.
+
+An additional opt-in test exercises the built investigation command against a
+real OpenAI model and a local Grafana-proxied Loki datasource:
+
+```bash
+export OPENAI_API_KEY="your-api-key"
+make test-e2e-live
+```
+
+By default it expects Loki at `http://localhost:3100`, Grafana at
+`http://localhost:3000`, and a provisioned Loki datasource with UID
+`local-loki`. Override these with `OPSLENS_LIVE_LOKI_URL`,
+`OPSLENS_LIVE_GRAFANA_URL`, `OPSLENS_LIVE_GRAFANA_LOKI_UID`, and optionally
+`OPSLENS_LIVE_OPENAI_MODEL`.
+
+The test writes uniquely labeled fixture logs to Loki, reads them through
+Grafana’s datasource proxy, verifies a catalog-first `query_loki` investigation,
+resumes the durable session, tests an empty-result investigation, and confirms
+that agent tool results are not automatically promoted into stored observation
+evidence. The uniquely labeled fixture logs remain subject to the local Loki
+retention policy.
 
 See [docs/architecture.md](docs/architecture.md) for package boundaries and the
 MongoDB phase-two plan.

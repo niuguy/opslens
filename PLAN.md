@@ -109,6 +109,10 @@ Implemented and verified:
   when checks fail; `--allow-failures` preserves a zero exit for report
   inspection. Unit, CLI integration, and built-binary E2E coverage require no
   API key or observability backend.
+- Opt-in built-binary investigation E2E coverage against a real OpenAI model and
+  a local Grafana-proxied Loki datasource. It verifies seeded evidence,
+  catalog-first live querying, durable follow-up context, empty results, audited
+  tool bounds, and non-promotion of live results.
 - `opslens inv` first-turn execution through the agent runner, plus
   `--record-only` for redacted offline intake. Fake-OpenAI integration and
   built-binary E2E tests cover the two-turn tool loop and durable trajectory.
@@ -216,10 +220,16 @@ locally into an incident plus `problem` remediation issue; the completed session
 and both outcome links were verified together. That issue was subsequently
 updated to `task` and closed through the CLI, with its synchronized outcome link
 verified in the existing database.
-Live Prometheus, Loki, Tempo, and Jaeger access have not been exercised. HTTP
+Live OpenAI plus Loki access through a Grafana datasource proxy was exercised on
+2026-07-27 against the local Docker stack. The test seeded two uniquely labeled
+failure logs, completed a catalog-first `query_loki` investigation, resumed the
+durable session, handled an empty-result query without reusing evidence, and
+confirmed live tool results were not inserted into `observation_windows`.
+
+Live Prometheus, Tempo, and Jaeger access have not been exercised. Their HTTP
 integration remains covered by deterministic fake transports, while the offline
 smoke test deliberately uses `--no-embeddings` and JSONL replay. A session with
-observability endpoints should run the remaining live acceptance tests:
+those observability endpoints should run the remaining live acceptance tests:
 
 ```bash
 export OPENAI_API_KEY="your-api-key"

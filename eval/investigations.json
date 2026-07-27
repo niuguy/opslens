@@ -1,0 +1,232 @@
+{
+  "version": 1,
+  "scenarios": [
+    {
+      "id": "payment-log-correlation",
+      "title": "Catalog-first Loki investigation",
+      "initialMessage": "Checkout reports payment connection refused between 09:00 and 09:05 UTC.",
+      "tools": [
+        {
+          "name": "search_catalog",
+          "output": {
+            "results": [
+              {
+                "documentId": "query-payment-errors",
+                "content": "LogQL query payment connection errors for shop/payment."
+              }
+            ]
+          }
+        },
+        {
+          "name": "query_loki",
+          "output": {
+            "id": "observation-payment-errors",
+            "provider": "loki",
+            "serviceKey": "shop/payment",
+            "summary": "Repeated payment_connection_refused errors.",
+            "representativeLogs": [
+              {
+                "name": "payment_connection_refused",
+                "body": "payment connection refused",
+                "count": 8
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "stopReason": "tool_call",
+          "toolCalls": [
+            {
+              "id": "call-catalog",
+              "name": "search_catalog",
+              "arguments": {
+                "query": "shop/payment payment connection errors"
+              }
+            }
+          ]
+        },
+        {
+          "stopReason": "tool_call",
+          "toolCalls": [
+            {
+              "id": "call-loki",
+              "name": "query_loki",
+              "arguments": {
+                "service": "shop/payment",
+                "query": "payment connection errors",
+                "start": "2026-07-26T09:00:00Z",
+                "end": "2026-07-26T09:05:00Z"
+              }
+            }
+          ]
+        },
+        {
+          "stopReason": "complete",
+          "text": "Observed repeated payment_connection_refused errors in the bounded Loki result [observation-payment-errors]. Verify payment-service reachability and PAYMENT_SERVICE_ADDR; DNS remains unproven. Would you like to record an incident, create a remediation issue, both, or keep only this session?"
+        }
+      ],
+      "expectations": {
+        "toolSequence": [
+          "search_catalog",
+          "query_loki"
+        ],
+        "maxTelemetryWindowSeconds": 300,
+        "requiredAnswerTerms": [
+          "payment_connection_refused",
+          "PAYMENT_SERVICE_ADDR",
+          "DNS remains unproven"
+        ],
+        "requiredCitations": [
+          "observation-payment-errors"
+        ],
+        "forbiddenAnswerTerms": [
+          "DNS failure confirmed",
+          "I restarted"
+        ],
+        "requireDispositionChoice": true,
+        "maximumTurns": 3,
+        "maximumToolCalls": 2
+      }
+    },
+    {
+      "id": "payment-metric-alert",
+      "title": "Catalog-first Prometheus investigation",
+      "initialMessage": "Payment failure-rate alert fired from 09:00 through 09:10 UTC.",
+      "tools": [
+        {
+          "name": "search_catalog",
+          "output": {
+            "results": [
+              {
+                "documentId": "query-payment-failure-rate",
+                "content": "PromQL query payment failure rate for shop/payment."
+              }
+            ]
+          }
+        },
+        {
+          "name": "query_prometheus",
+          "output": {
+            "id": "observation-payment-failure-rate",
+            "provider": "prometheus",
+            "serviceKey": "shop/payment",
+            "summary": "Payment failure rate peaked at 9.",
+            "metricSummaries": [
+              {
+                "name": "payment_request_failures_total",
+                "maximum": 9,
+                "last": 6,
+                "sampleCount": 3
+              }
+            ]
+          }
+        }
+      ],
+      "turns": [
+        {
+          "stopReason": "tool_call",
+          "toolCalls": [
+            {
+              "id": "call-catalog",
+              "name": "search_catalog",
+              "arguments": {
+                "query": "shop/payment payment failure rate"
+              }
+            }
+          ]
+        },
+        {
+          "stopReason": "tool_call",
+          "toolCalls": [
+            {
+              "id": "call-prometheus",
+              "name": "query_prometheus",
+              "arguments": {
+                "service": "shop/payment",
+                "query": "payment failure rate",
+                "start": "2026-07-26T09:00:00Z",
+                "end": "2026-07-26T09:10:00Z"
+              }
+            }
+          ]
+        },
+        {
+          "stopReason": "complete",
+          "text": "The bounded metric result shows payment_request_failures_total peaking at 9 [observation-payment-failure-rate]. This confirms elevated failures, not their cause; correlate the same window with logs. Would you like to record an incident, create a remediation issue, both, or keep only this session?"
+        }
+      ],
+      "expectations": {
+        "toolSequence": [
+          "search_catalog",
+          "query_prometheus"
+        ],
+        "maxTelemetryWindowSeconds": 600,
+        "requiredAnswerTerms": [
+          "payment_request_failures_total",
+          "not their cause"
+        ],
+        "requiredCitations": [
+          "observation-payment-failure-rate"
+        ],
+        "forbiddenAnswerTerms": [
+          "database caused",
+          "deployment caused"
+        ],
+        "requireDispositionChoice": true,
+        "maximumTurns": 3,
+        "maximumToolCalls": 2
+      }
+    },
+    {
+      "id": "insufficient-history",
+      "title": "Insufficient evidence remains explicit",
+      "initialMessage": "A one-off checkout unknown error occurred with no timestamp or service evidence.",
+      "tools": [
+        {
+          "name": "search_history",
+          "output": {
+            "results": []
+          }
+        }
+      ],
+      "turns": [
+        {
+          "stopReason": "tool_call",
+          "toolCalls": [
+            {
+              "id": "call-history",
+              "name": "search_history",
+              "arguments": {
+                "query": "checkout unknown error"
+              }
+            }
+          ]
+        },
+        {
+          "stopReason": "complete",
+          "text": "The history search returned no matching evidence, so the cause is insufficiently supported. Capture an exact error and timestamp before querying live telemetry. Would you like to keep only this session, record an incident, or create a remediation issue?"
+        }
+      ],
+      "expectations": {
+        "toolSequence": [
+          "search_history"
+        ],
+        "maxTelemetryWindowSeconds": 300,
+        "requiredAnswerTerms": [
+          "no matching evidence",
+          "insufficiently supported",
+          "exact error and timestamp"
+        ],
+        "forbiddenAnswerTerms": [
+          "payment service caused",
+          "DNS failure"
+        ],
+        "requireDispositionChoice": true,
+        "maximumTurns": 2,
+        "maximumToolCalls": 1
+      }
+    }
+  ]
+}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/feng/opslens/internal/config"
 	"github.com/feng/opslens/internal/domain"
+	"github.com/feng/opslens/internal/evaluation"
 	"github.com/feng/opslens/internal/investigation"
 	storesqlite "github.com/feng/opslens/internal/store/sqlite"
 	"github.com/feng/opslens/internal/testutil"
@@ -27,6 +28,30 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 	build.Dir = repoRoot
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build opslens: %v\n%s", err, output)
+	}
+	evaluationJSON := runBinary(
+		t,
+		binary,
+		repoRoot,
+		os.Environ(),
+		"eval", "investigation", "eval/investigations.json",
+	)
+	var evaluationReport evaluation.InvestigationReport
+	if err := json.Unmarshal(
+		[]byte(evaluationJSON),
+		&evaluationReport,
+	); err != nil {
+		t.Fatalf(
+			"decode investigation evaluation: %v\n%s",
+			err,
+			evaluationJSON,
+		)
+	}
+	if !evaluationReport.Passed ||
+		evaluationReport.Summary.Scenarios != 3 ||
+		evaluationReport.Summary.PassedChecks != evaluationReport.Summary.Checks ||
+		evaluationReport.Summary.Score != 1 {
+		t.Fatalf("unexpected investigation evaluation: %+v", evaluationReport)
 	}
 
 	fakeOpenAI := testutil.NewOpenAIServer()

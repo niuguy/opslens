@@ -174,6 +174,26 @@ Changing an issue kind also updates its investigation outcome link atomically.
 Closing records an immutable close time and refreshes searchable history; closed
 issues reject further updates.
 
+## Investigation trajectory evaluation
+
+Run the checked-in deterministic investigation corpus without an API key or live
+observability backend:
+
+```bash
+opslens eval investigation
+opslens eval investigation path/to/fixture.json
+```
+
+The versioned fixture scripts provider-neutral agent turns and bounded tool
+outputs through the production investigation runner. Stable JSON reports score
+tool sequence and execution, Prometheus/Loki argument bounds, required answer
+terms, citations grounded in successful tool results, forbidden unsupported
+claims, user-controlled disposition, and turn/tool-call limits.
+
+A failed check produces both the JSON report and a non-zero exit for CI. Pass
+`--allow-failures` when inspecting a failing report interactively. This is a
+golden-trajectory conformance suite; it does not call or measure a live model.
+
 ## Service, signal, and query catalog
 
 Add `opslens.catalog.json` to the project root:
@@ -497,6 +517,7 @@ opslens issue list             List remediation issues recorded from investigati
 opslens issue show             Show a remediation issue
 opslens issue update           Update an open remediation issue
 opslens issue close            Close an open remediation issue
+opslens eval investigation     Replay and score golden agent trajectories
 opslens telemetry query-prometheus  Capture a bounded cataloged PromQL query
 opslens telemetry query-loki    Capture a bounded cataloged LogQL log query
 opslens telemetry replay       Capture a bounded JSONL observation
@@ -558,6 +579,7 @@ telemetry design is:
 make check
 make test-integration
 make test-e2e
+make eval-investigation
 make verify-demo
 ```
 
@@ -566,8 +588,9 @@ deterministic fake OpenAI HTTP server. The end-to-end suite builds the real
 binary and verifies `init`, `doctor`, incremental ingestion, hybrid search, and
 cited answers through the same fake API. It also verifies catalog build/list,
 Prometheus rule import, query search, bounded Prometheus/Loki HTTP capture,
-JSONL replay, and a live-query agent trajectory. Neither suite makes billable
-OpenAI requests or contacts a real observability backend.
+JSONL replay, a live-query agent trajectory, and deterministic trajectory
+evaluation. Neither suite makes billable OpenAI requests or contacts a real
+observability backend.
 
 See [docs/architecture.md](docs/architecture.md) for package boundaries and the
 MongoDB phase-two plan.

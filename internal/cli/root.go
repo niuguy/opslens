@@ -17,6 +17,7 @@ import (
 	catalogprometheus "github.com/feng/opslens/internal/catalog/prometheus"
 	"github.com/feng/opslens/internal/config"
 	"github.com/feng/opslens/internal/domain"
+	"github.com/feng/opslens/internal/evaluation"
 	evidencepkg "github.com/feng/opslens/internal/evidence"
 	"github.com/feng/opslens/internal/ingest"
 	"github.com/feng/opslens/internal/investigation"
@@ -56,8 +57,62 @@ func newRootCommand(version string) *cobra.Command {
 		newIncidentCommand(),
 		newIssueCommand(),
 		newTelemetryCommand(),
+		newEvaluationCommand(),
 	)
 	return root
+}
+
+func newEvaluationCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "eval",
+		Short: "Run deterministic quality evaluations",
+	}
+	cmd.AddCommand(newInvestigationEvaluationCommand())
+	return cmd
+}
+
+func newInvestigationEvaluationCommand() *cobra.Command {
+	var allowFailures bool
+	cmd := &cobra.Command{
+		Use:   "investigation [fixture]",
+		Short: "Replay and score scripted investigation trajectories",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path := "eval/investigations.json"
+			if len(args) == 1 {
+				path = args[0]
+			}
+			fixture, err := evaluation.LoadInvestigationFixture(path)
+			if err != nil {
+				return err
+			}
+			report := evaluation.EvaluateInvestigations(
+				cmd.Context(),
+				path,
+				fixture,
+			)
+			encoder := json.NewEncoder(cmd.OutOrStdout())
+			encoder.SetIndent("", "  ")
+			if err := encoder.Encode(report); err != nil {
+				return err
+			}
+			if !report.Passed && !allowFailures {
+				return fmt.Errorf(
+					"investigation evaluation failed: %d of %d checks passed",
+					report.Summary.PassedChecks,
+					report.Summary.Checks,
+				)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(
+		&allowFailures,
+		"allow-failures",
+		false,
+		"return success while preserving failed checks in JSON",
+	)
+	return cmd
 }
 
 type runtime struct {

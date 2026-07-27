@@ -13,10 +13,73 @@ import (
 
 	"github.com/feng/opslens/internal/config"
 	"github.com/feng/opslens/internal/domain"
+	"github.com/feng/opslens/internal/evaluation"
 	"github.com/feng/opslens/internal/investigation"
 	storesqlite "github.com/feng/opslens/internal/store/sqlite"
 	"github.com/feng/opslens/internal/testutil"
 )
+
+func TestCLIIntegrationInvestigationEvaluation(t *testing.T) {
+	path, err := filepath.Abs(
+		filepath.Join("..", "..", "eval", "investigations.json"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENAI_API_KEY", "")
+	output := runCLICommand(t, "eval", "investigation", path)
+	var report evaluation.InvestigationReport
+	if err := json.Unmarshal([]byte(output), &report); err != nil {
+		t.Fatalf("decode investigation evaluation: %v\n%s", err, output)
+	}
+	if !report.Passed ||
+		report.Fixture != path ||
+		report.Summary.Scenarios != 3 ||
+		report.Summary.Passed != 3 ||
+		report.Summary.PassedChecks != report.Summary.Checks ||
+		report.Summary.Score != 1 {
+		t.Fatalf("unexpected investigation evaluation: %+v", report)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = []byte(strings.Replace(
+		string(data),
+		`"end": "2026-07-26T09:05:00Z"`,
+		`"end": "2026-07-26T09:06:00Z"`,
+		1,
+	))
+	failingPath := filepath.Join(t.TempDir(), "failing-investigations.json")
+	if err := os.WriteFile(failingPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failedJSON, err := executeCLICommand(
+		"eval", "investigation", failingPath,
+	)
+	if err == nil || !strings.Contains(err.Error(), "evaluation failed") {
+		t.Fatalf("expected failed evaluation exit, got %v", err)
+	}
+	if err := json.Unmarshal([]byte(failedJSON), &report); err != nil {
+		t.Fatalf("decode failed evaluation: %v\n%s", err, failedJSON)
+	}
+	if report.Passed || report.Summary.PassedChecks >= report.Summary.Checks {
+		t.Fatalf("expected report with failed checks: %+v", report)
+	}
+	allowedJSON := runCLICommand(
+		t,
+		"eval", "investigation",
+		"--allow-failures",
+		failingPath,
+	)
+	if err := json.Unmarshal([]byte(allowedJSON), &report); err != nil {
+		t.Fatalf("decode allowed evaluation: %v\n%s", err, allowedJSON)
+	}
+	if report.Passed {
+		t.Fatalf("allow-failures changed report result: %+v", report)
+	}
+}
 
 func TestCLIIntegrationInvestigationIntakeWorkflow(t *testing.T) {
 	project := newIntegrationProject(t)

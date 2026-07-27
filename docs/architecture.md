@@ -267,6 +267,35 @@ and `agent`) select a provider and model, while provider entries contain endpoin
 and credential-environment metadata. Legacy unversioned OpenAI configuration is
 upgraded in memory.
 
+## Investigation trajectory evaluation
+
+The first evaluation layer is a deterministic, provider-neutral conformance
+suite:
+
+```text
+versioned golden scenario
+  ├── symptom
+  ├── scripted provider-neutral turns
+  ├── deterministic read-only tool results
+  └── expected tools, bounds, evidence, and answer constraints
+                         ↓
+              production investigation runner
+                         ↓
+                  stable JSON checks
+```
+
+It validates the runner and audit path, tool ordering and success, exact bounded
+live-query arguments, evidence-backed citations, unsupported-claim exclusions,
+user-controlled disposition, and trajectory limits. Fixtures deliberately do
+not contact OpenAI, Prometheus, or Loki, so CI results are reproducible. A future
+live-model mode can reuse the expectation schema while reporting model/provider
+metadata and variance separately.
+
+The source fixture remains authoritative in Git. SQLite does not persist these
+ephemeral conformance runs. In a shared deployment, MongoDB may store selected
+report summaries in `evaluations` for cross-version comparison, but the golden
+fixture and expected behavior remain source-controlled.
+
 ## Phase two: MongoDB
 
 Add `internal/store/mongodb` implementing the same narrow store capabilities as
@@ -351,9 +380,11 @@ latest-active selector are also implemented.
 Remediation issue update/close is implemented with transactional outcome-kind
 synchronization and rebuildable search projection refresh.
 
-1. Add trajectory evaluation for tool choice, query bounds, evidence use,
-   unsupported claims, and disposition restraint.
-2. Add bounded trace-reference tools after evaluation is stable.
+Deterministic golden-trajectory evaluation is also implemented with stable JSON,
+CI failure exits, and no model or observability network dependency.
+
+1. Add bounded Tempo/Jaeger trace-reference tools.
+2. Add an optional live-model evaluation mode after the corpus expands.
 3. Keep the Anthropic adapter deferred until another provider is required.
 4. Add explicitly authorized external issue export when a target adapter is
    selected.

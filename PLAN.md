@@ -97,6 +97,15 @@ Implemented and verified:
   limits, 60 KiB result compaction, durable execution audits, fake-provider
   integration coverage for both live providers, and built-binary Loki agent E2E
   coverage.
+- Versioned `eval/investigations.json` golden trajectories covering catalog-first
+  Loki and Prometheus investigations plus insufficient evidence. The
+  provider-neutral evaluator replays them through the production runner and
+  scores tool order/success, query bounds, required evidence and citations,
+  unsupported claims, disposition restraint, and trajectory limits.
+- `opslens eval investigation [fixture]` emits stable JSON and fails the command
+  when checks fail; `--allow-failures` preserves a zero exit for report
+  inspection. Unit, CLI integration, and built-binary E2E coverage require no
+  API key or observability backend.
 - `opslens inv` first-turn execution through the agent runner, plus
   `--record-only` for redacted offline intake. Fake-OpenAI integration and
   built-binary E2E tests cover the two-turn tool loop and durable trajectory.
@@ -153,6 +162,7 @@ opslens issue list
 opslens issue show <issue-id>
 opslens issue update <issue-id>
 opslens issue close <issue-id>
+opslens eval investigation [fixture]
 opslens telemetry query-prometheus --query <name-or-id> --service <key> --start <time> --end <time>
 opslens telemetry query-loki --query <name-or-id> --service <key> --start <time> --end <time>
 opslens telemetry replay <jsonl> --service <key> --start <time> --end <time>
@@ -170,6 +180,7 @@ go vet ./...
 go test ./...
 make test-integration
 make test-e2e
+make eval-investigation
 make verify-demo
 CGO_ENABLED=0 go build -trimpath -o /tmp/opslens ./cmd/opslens
 ```
@@ -280,9 +291,11 @@ internal/store/sqlite/investigation.go incident answer persistence
 internal/store/sqlite/remediation.go issue persistence and atomic disposition
 internal/store/sqlite/evidence.go    scoped operational evidence FTS projection
 internal/evidence/project.go         operational search rendering
+internal/evaluation/investigation.go deterministic trajectory replay and scoring
 internal/telemetry/source.go         provider contract and catalog alignment
 internal/telemetry/jsonl/source.go   bounded JSONL replay and aggregation
 internal/telemetry/query/service.go  reusable cataloged live-query orchestration
+eval/investigations.json             versioned golden investigation trajectories
 examples/demo/                       checkout/payment sample project
 scripts/verify-demo.sh               deterministic end-to-end smoke test
 docs/architecture.md                 architecture and MongoDB boundary
@@ -299,8 +312,9 @@ docs/architecture.md                 architecture and MongoDB boundary
   rebuild existing embeddings.
 - `doctor` checks the API key, OpenAI connectivity, and whether the exact
   configured models are accessible.
-- No retrieval evaluation corpus exists beyond focused unit tests and the sample
-  smoke test.
+- Investigation trajectory evaluation is deterministic and scripted; it does not
+  yet run the same expectations against a live model. Retrieval Recall@5/MRR and
+  citation-quality evaluation remain separate gaps.
 - No trace adapter, incident capture orchestration, lab controller, or scenario
   runner yet.
 - Operational evidence projections are lexical-only; embedding provider/model/
@@ -615,12 +629,15 @@ The agent now has registered read-only catalog/history/runbook,
 stored-observation, bounded Loki, and bounded Prometheus/alert-query tools. Live
 tool results are stored in the audited session trajectory but are not
 automatically promoted into `observation_windows` or attached to an incident.
-The next executable step is trajectory evaluation: add deterministic scenarios
-that score tool choice, bounded query arguments, evidence use, unsupported
-claims, and disposition restraint before adding traces, fault scenarios, or
-MongoDB. The Anthropic adapter is explicitly deferred. External issue tracker
-export remains a separate explicitly authorized adapter; local disposition never
-silently contacts a third-party system.
+Deterministic trajectory evaluation is now implemented as a versioned golden
+corpus replayed through the production runner. It scores tool choice, bounded
+query arguments, evidence use, unsupported claims, disposition restraint, and
+runner limits without contacting a model or observability backend. This is a
+conformance baseline, not a live-model quality claim. The next executable step is
+a bounded Tempo/Jaeger trace-reference tool using the same catalog, query, and
+compact-result boundaries. The Anthropic adapter is explicitly deferred.
+External issue tracker export remains a separate explicitly authorized adapter;
+local disposition never silently contacts a third-party system.
 
 ## Controlled incident lab
 
@@ -746,7 +763,7 @@ When opening a new task:
 2. Read `README.md`, `PLAN.md`, and `docs/architecture.md`.
 3. Run the verification baseline.
 4. Check `git status` before editing; preserve unrelated user changes.
-5. Continue with deterministic investigation trajectory evaluation; keep v0.2
+5. Continue with a bounded Tempo/Jaeger trace-reference adapter; keep v0.2
    retrieval hardening as a parallel prerequisite before production use.
 6. Re-run the demo smoke test as soon as the first change is executable.
 7. Keep the final answer explicit about what was verified with the real OpenAI
@@ -754,7 +771,7 @@ When opening a new task:
 
 Suggested continuation prompt:
 
-> Continue OpsLens from PLAN.md. Add deterministic investigation trajectory
-> evaluation for tool choice, query bounds, evidence use, unsupported claims,
-> and disposition restraint. Run integration/E2E tests early and preserve
-> identical SQLite/MongoDB domain and store boundaries.
+> Continue OpsLens from PLAN.md. Add a bounded Tempo/Jaeger trace-reference
+> adapter and read-only investigation tool. Retain only compact trace references
+> and source links, run integration/E2E tests early, and preserve identical
+> SQLite/MongoDB domain and store boundaries.

@@ -178,6 +178,162 @@ opslens telemetry replay <jsonl> --service <key> --start <time> --end <time>
 opslens telemetry show <observation-id>
 ```
 
+## Release target: v0.1.0
+
+### Product promise
+
+OpsLens v0.1 is a local investigation assistant for one project and one operator.
+It turns selected project knowledge plus a pasted symptom, error, alert, or log
+dump into a grounded investigation, preserves follow-up context, audits every
+read-only tool call, and lets the operator explicitly choose whether the result
+remains a session or becomes an incident or remediation issue.
+
+The release topology is deliberately small:
+
+```text
+one CGo-free opslens binary
+  + project-local .opslens/config.json and SQLite
+  + OpenAI API for embeddings and investigation reasoning
+  + selected local project files as authoritative knowledge
+```
+
+No hosted OpsLens service, Docker, MongoDB, Grafana, or telemetry backend is
+required for the v0.1 product promise.
+
+### Primary v0.1 command surface
+
+The onboarding and compatibility promise should focus on:
+
+```text
+opslens init [directory]
+opslens doctor
+opslens ingest [selected-path]
+opslens search <query>
+opslens stats
+opslens inv [symptom...]
+opslens inv -s <session-id|latest> [follow-up...]
+opslens inv list
+opslens inv show <session-id|latest>
+opslens inv resolve <session-id|latest> --as <outcome>
+opslens incident list|show|close
+opslens issue list|show|update|close
+```
+
+`ask`, catalog, telemetry, and deterministic evaluation may remain in the
+binary, but they are advanced or preview capabilities rather than prerequisites
+for adopting v0.1. Their presence must not make the first-run documentation more
+complex.
+
+The public quickstart should require only an API key and three commands:
+
+```bash
+export OPENAI_API_KEY="your-api-key"
+opslens init .
+opslens ingest <safe-docs-or-runbooks-path>
+opslens inv "paste the symptom or exact error here"
+```
+
+Follow-up, audit, and disposition should then be discoverable without restarting:
+
+```bash
+opslens inv -s latest "What remains unproven?"
+opslens inv show latest
+opslens inv resolve latest --as incident
+```
+
+### Required work before tagging v0.1.0
+
+Complete these release milestones in order.
+
+#### 1. Safe and predictable ingestion
+
+- Deny `.env`, private keys, credential files, databases, binaries, archives,
+  and `.opslens/` by default even when the user selects a broad directory.
+- Add `.opslensignore` with gitignore-style patterns.
+- Add `opslens ingest --dry-run` so users can review included, excluded,
+  unchanged, oversized, and sensitive-file decisions.
+- Document selected-path ingestion first; do not recommend `opslens ingest .`
+  until the safe-selection tests pass.
+- Preserve content-hash incremental behavior and verify that a second ingest
+  performs no model work.
+
+#### 2. Investigation release hardening
+
+- Treat `opslens inv` as the primary product path in help and documentation.
+- Verify fresh intake, stdin/log dumps, redaction, bounded tool use, cited
+  findings, durable follow-up, `latest`, audit display, and every supported
+  resolution outcome in built-binary E2E tests.
+- Keep all agent tools read-only. Incident and issue creation remains an explicit
+  `inv resolve` authorization boundary.
+- Make missing API keys, inaccessible models, empty indexes, unavailable optional
+  telemetry, and exhausted turn/token/history limits produce actionable errors.
+- Add an explicit prompt/context budget for incident evidence assembly rather
+  than relying only on the serialized-history ceiling.
+
+#### 3. Onboarding, privacy, and support boundaries
+
+- Rewrite the README opening around the three-command investigation quickstart.
+- Add a focused investigation guide covering intake, follow-ups, audit, and
+  outcomes; move catalog and telemetry setup into optional advanced guides.
+- Document exactly what remains local in SQLite and what content is sent to
+  OpenAI for embeddings or reasoning.
+- State the v0.1 limits clearly: one project/operator, SQLite only, OpenAI only,
+  exact local vector scan, no automatic remediation, and no production telemetry
+  mirroring.
+- Have `init` and successful `inv` output concise next commands for ingestion,
+  follow-up, audit, and resolution.
+
+#### 4. Public release packaging
+
+- Choose and add an open-source license.
+- Confirm the public repository/module path; there is currently no configured Git
+  remote and the module is `github.com/feng/opslens`.
+- Inject version, commit, and build date into the binary and require
+  `opslens --version` to report `v0.1.0` for release artifacts.
+- Add CI for formatting, vet, unit/integration/E2E tests, deterministic
+  investigation evaluation, demo verification, and CGo-free builds.
+- Produce macOS, Linux, and Windows artifacts for amd64 and arm64 where Go
+  supports the target, plus checksums and concise installation instructions.
+- Run one manual real-OpenAI acceptance investigation before tagging; keep
+  deterministic fake-provider tests as the CI gate.
+
+### v0.1.0 acceptance criteria
+
+```text
+a downloaded binary runs without Go, CGo, Docker, or a system SQLite install
+init creates only the documented project-local OpsLens state
+sensitive files are excluded and visible in ingest --dry-run
+selected runbooks/docs ingest successfully and a second ingest does no model work
+inv accepts a pasted error or stdin and returns evidence-grounded findings
+a follow-up resumes the same durable provider-neutral session
+inv show exposes messages, tool calls, bounds, results, and outcome links
+the agent cannot create records; inv resolve explicitly records selected outcomes
+the complete fake-provider release suite passes from a clean checkout
+one real-OpenAI investigation acceptance run passes and is reported separately
+release archives report v0.1.0 and have published checksums
+```
+
+### Explicitly deferred beyond v0.1
+
+- Prometheus, Loki, Tempo, Jaeger, Grafana, and multi-provider incident capture
+  as a supported onboarding path. Existing adapters remain preview features.
+- MongoDB and shared/multi-user deployments.
+- Anthropic and other model-provider adapters.
+- Controlled fault scenarios and the OpenTelemetry Astronomy Shop lab.
+- Retrieval benchmark-driven vector-index replacement.
+- Full Recall@k/MRR/live-model evaluation, external issue export, release
+  signing, SBOMs, Homebrew, and other package-manager automation.
+- Language-aware source chunking, session archival, and long-session
+  summarization.
+
+### Release verdict
+
+The core investigation workflow is meaningful and well tested, but the repository
+is not ready to tag publicly today. The blocking gates are safe broad-directory
+ingestion, public license/repository identity, release artifact automation, and
+the focused onboarding/privacy documentation above. No hosted deployment is
+required.
+
 ## Verification baseline
 
 Run these before and after material changes:
@@ -360,9 +516,8 @@ docs/architecture.md                 architecture and MongoDB boundary
   yet.
 - Long sessions are rejected at the 512 KiB serialized-history ceiling; no
   evidence-aware conversation summarization or compaction exists yet.
-- Investigation live tools do not query traces yet, and an agent result remains
-  session evidence until a user explicitly promotes it into an observation or
-  selected incident/issue outcome.
+- An agent live-query result remains session evidence until a user explicitly
+  promotes it into an observation or selected incident/issue outcome.
 - The Anthropic agent adapter is intentionally deferred; OpenAI remains the only
   implemented model provider while the runner and durable trajectory stay
   provider-neutral.
@@ -370,7 +525,7 @@ docs/architecture.md                 architecture and MongoDB boundary
 - The module path is currently `github.com/feng/opslens`; confirm it before public
   release.
 
-## Recommended next release: v0.2 retrieval hardening
+## Post-v0.1: v0.2 retrieval hardening
 
 Keep the next release narrow. Complete these in order:
 
@@ -783,11 +938,12 @@ not an unbounded copy of raw events.
 MongoDB must remain optional. The standalone SQLite binary should continue to
 work without Docker or a server.
 
-## Packaging roadmap
+## Post-v0.1 packaging roadmap
 
-- Add build-time version, commit, and date through `-ldflags`.
-- Add GoReleaser for macOS/Linux/Windows and amd64/arm64.
-- Produce checksums and SBOMs.
+- Add artifact signing and SBOMs after the first checksummed release workflow is
+  stable.
+- Add package-manager distribution such as Homebrew only after the archive names
+  and upgrade path have been exercised.
 - Keep the default build CGo-free until a measured vector-index requirement
   justifies native extensions.
 - Do not bundle model files in the executable. Use the configured OpenAI API
@@ -802,16 +958,15 @@ When opening a new task:
 2. Read `README.md`, `PLAN.md`, and `docs/architecture.md`.
 3. Run the verification baseline.
 4. Check `git status` before editing; preserve unrelated user changes.
-5. Continue with multi-provider incident capture orchestration; keep v0.2
-   retrieval hardening as a parallel prerequisite before production use.
+5. Complete the v0.1 release milestones in order, starting with safe and
+   inspectable ingestion.
 6. Re-run the demo smoke test as soon as the first change is executable.
 7. Keep the final answer explicit about what was verified with the real OpenAI
    API versus fakes.
 
 Suggested continuation prompt:
 
-> Continue OpsLens from PLAN.md. Add explicit incident capture orchestration for
-> a small catalog-selected bundle of logs, metrics, and trace references. Keep
-> raw telemetry external, persist only compact observations and source links,
-> run integration/E2E tests early, and preserve identical SQLite/MongoDB domain
-> and store boundaries.
+> Continue OpsLens toward v0.1.0 from PLAN.md. Start with safe and inspectable
+> ingestion: sensitive-file exclusions, `.opslensignore`, and `ingest --dry-run`.
+> Preserve the current investigation behavior, run the release verification
+> baseline early, and keep telemetry, MongoDB, and additional providers deferred.

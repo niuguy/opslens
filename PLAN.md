@@ -156,6 +156,13 @@ Implemented and verified:
   findings, durable follow-up and audit display, session-only and incident
   outcomes, every remediation issue kind, combined outcomes, credential/model
   failures, and unavailable optional telemetry.
+- The public README now centers on the three-command `init` → `ingest` → `inv`
+  path. Focused investigation and data-boundary guides document follow-up,
+  audits, outcomes, local-only modes, exact OpenAI request content, and v0.1
+  support limits; catalog and telemetry details live in an optional advanced
+  reference.
+- Human `init` and successful `inv` output print safe, copyable next commands.
+  JSON output remains stable and contains no presentation-only guidance.
 - Explicit remediation `issue update` and `issue close` lifecycles. Only open
   issues can change; creation time is immutable, update/close times cannot move
   backwards, and closed issues reject further mutation.
@@ -292,15 +299,15 @@ Complete these release milestones in order.
 
 #### 3. Onboarding, privacy, and support boundaries
 
-- Rewrite the README opening around the three-command investigation quickstart.
-- Add a focused investigation guide covering intake, follow-ups, audit, and
+- [x] Rewrite the README opening around the three-command investigation quickstart.
+- [x] Add a focused investigation guide covering intake, follow-ups, audit, and
   outcomes; move catalog and telemetry setup into optional advanced guides.
-- Document exactly what remains local in SQLite and what content is sent to
+- [x] Document exactly what remains local in SQLite and what content is sent to
   OpenAI for embeddings or reasoning.
-- State the v0.1 limits clearly: one project/operator, SQLite only, OpenAI only,
+- [x] State the v0.1 limits clearly: one project/operator, SQLite only, OpenAI only,
   exact local vector scan, no automatic remediation, and no production telemetry
   mirroring.
-- Have `init` and successful `inv` output concise next commands for ingestion,
+- [x] Have `init` and successful `inv` output concise next commands for ingestion,
   follow-up, audit, and resolution.
 
 #### 4. Public release packaging
@@ -504,6 +511,9 @@ eval/investigations.json             versioned golden investigation trajectories
 examples/demo/                       checkout/payment sample project
 scripts/verify-demo.sh               deterministic end-to-end smoke test
 docs/architecture.md                 architecture and MongoDB boundary
+docs/investigation.md                supported v0.1 investigation workflow
+docs/data-boundary.md                exact local and OpenAI request boundaries
+docs/reference.md                    optional catalog/telemetry/command reference
 ```
 
 ## Known MVP gaps
@@ -976,17 +986,17 @@ When opening a new task:
 2. Read `README.md`, `PLAN.md`, and `docs/architecture.md`.
 3. Run the verification baseline.
 4. Check `git status` before editing; preserve unrelated user changes.
-5. Complete the v0.1 release milestones in order, starting with onboarding,
-   privacy, and support boundaries.
+5. Complete the v0.1 release milestones in order, starting with public release
+   packaging.
 6. Re-run the demo smoke test as soon as the first change is executable.
 7. Keep the final answer explicit about what was verified with the real OpenAI
    API versus fakes.
 
 Suggested continuation prompt:
 
-> Continue OpsLens toward v0.1.0 from PLAN.md. Start with onboarding, privacy,
-> and support boundaries: a three-command investigation quickstart, a focused
-> investigation guide, exact local/OpenAI data boundaries, documented v0.1
-> limits, and concise next-step command output. Preserve the hardened
-> investigation behavior, run the release verification baseline early, and keep
-> telemetry, MongoDB, and additional providers deferred.
+> Continue OpsLens toward v0.1.0 from PLAN.md. Start with public release
+> packaging: choose a license, confirm the repository/module identity, add
+> version metadata, CI, cross-platform archives, checksums, and installation
+> instructions. Preserve the focused onboarding and hardened investigation
+> behavior, run the release verification baseline early, and keep signing,
+> SBOMs, package managers, MongoDB, and additional providers deferred.

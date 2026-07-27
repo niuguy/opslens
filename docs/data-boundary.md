@@ -1,0 +1,137 @@
+# Local and OpenAI data boundary
+
+OpsLens is local-first, not model-free. This document describes the v0.1 data
+flow implemented in the CLI so an operator can decide which commands are
+appropriate for a project.
+
+## Always local
+
+The following remain on the local machine unless a command explicitly selects
+some of their content for an OpenAI request:
+
+- Source files and runbooks, which remain authoritative on disk.
+- `.opslens/config.json`, containing provider URLs, model names, limits, and
+  API-key environment-variable names.
+- `.opslens/opslens.db`, containing selected document chunks, returned
+  embeddings, investigation sessions, redacted messages, tool audits, incidents,
+  issues, catalog records, compact observations, and answer provenance.
+- Raw continuous logs, metrics, and traces held by existing observability
+  systems.
+
+OpsLens reads credentials from environment variables. It does not write API
+keys or observability passwords into its configuration or database.
+
+## Data sent by command
+
+### `doctor`
+
+When the configured API key exists, `doctor` requests the provider's model list.
+It sends authentication and provider/model metadata, but no project document,
+incident, or investigation content.
+
+### `ingest`
+
+`ingest --dry-run` is local and makes no model call.
+
+Normal ingestion sends batches of selected plaintext chunk content to the
+configured OpenAI embedding endpoint. The embedding request does not include the
+source path or line range. Returned vectors are stored locally in SQLite.
+
+`ingest --no-embeddings` is entirely local.
+
+### `search`
+
+Lexical search is local. Vector and hybrid search send the search query text to
+the embedding endpoint, then compare the returned vector with locally stored
+vectors. Matching project chunks are not sent merely to perform vector search.
+
+Use `search --mode lexical` for a local-only query.
+
+### `ask`
+
+`ask` sends the question, model instructions, and the retrieved evidence text
+with citation labels. Labels can include local paths and line ranges, evidence
+IDs, or source URLs. Incident-scoped answers can also include incident
+lifecycle text, compact observations, and related catalog evidence.
+
+Rendered incident-answer context is capped at 256 KiB before the request. An
+oversized request fails before calling OpenAI or recording answer provenance.
+
+### `inv`
+
+A model-backed investigation sends:
+
+- OpsLens agent instructions and read-only tool schemas.
+- The redacted user intake and subsequent redacted follow-ups.
+- The durable provider-neutral conversation needed for the current turn.
+- Retrieved runbook excerpts and their evidence identifiers, paths, and line
+  ranges when a search tool is called.
+- Matching catalog, prior incident, issue, and compact observation text when
+  those tools are called.
+- A bounded live query result, including compact representative logs, metric
+  statistics, trace references, query provenance, and source URLs, when the
+  agent invokes an optional telemetry tool.
+
+The OpenAI Responses requests set `store: false`. This is a request setting, not
+a substitute for reviewing OpenAI's current service and retention terms.
+Encrypted reasoning continuation returned by OpenAI may be sent back during the
+same bounded tool loop; it is not the durable provider-neutral session record.
+
+`inv --record-only` stores the redacted intake locally and makes no model call.
+
+## Data not sent automatically
+
+OpsLens does not automatically upload:
+
+- The SQLite database as a file.
+- Every file in the project.
+- Files rejected by safe ingestion or `.opslensignore`.
+- Continuous raw observability streams.
+- Environment-variable values as part of project evidence.
+- An incident or issue record merely because the agent suggested one.
+
+Only `inv resolve` creates selected outcome records, and that operation is local.
+
+## Safety limitations
+
+- Filename rules and high-confidence secret patterns reduce accidental
+  ingestion but are not a complete secret scanner.
+- Investigation redaction covers common formats but cannot recognize every
+  credential or sensitive business value.
+- Retrieved operational text can itself contain secrets or personal data.
+- A configured live telemetry query may return sensitive bounded evidence that
+  is then included in an agent turn.
+- Provider URLs can point to a compatible gateway; that gateway receives the
+  same request content described above.
+
+Review `ingest --dry-run`, scope log dumps and telemetry windows tightly, and
+use local-only modes when project policy does not permit provider processing.
+
+## Fully local command subset
+
+```bash
+opslens init .
+opslens ingest runbooks --dry-run
+opslens ingest runbooks --no-embeddings
+opslens search --mode lexical "exact error text"
+opslens stats
+opslens inv --record-only < error.log
+opslens inv list
+opslens inv show latest
+opslens inv resolve latest --as session
+```
+
+Catalog building, local issue/incident lifecycle commands, deterministic
+evaluation, and JSONL replay also operate locally unless followed by an
+OpenAI-backed `ask` or `inv` command.
+
+## v0.1 support limits
+
+- One operator and one project-local SQLite database.
+- OpenAI is the only implemented model provider.
+- Exact vector scanning is intended for small and medium local indexes.
+- No automatic remediation or agent write tools.
+- Optional live telemetry adapters are preview features, not a supported
+  production mirroring pipeline.
+- No MongoDB/shared deployment, additional provider adapter, or external issue
+  export yet.

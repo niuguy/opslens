@@ -321,8 +321,15 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 
 	project := createE2EProject(t)
 	initOutput := runBinary(t, binary, repoRoot, environment, "init", project)
-	if !strings.Contains(initOutput, "Initialized OpsLens") {
-		t.Fatalf("unexpected init output:\n%s", initOutput)
+	for _, expected := range []string{
+		"Initialized OpsLens",
+		`export OPENAI_API_KEY="your-api-key"`,
+		"opslens ingest runbooks --dry-run",
+		`opslens inv "paste the symptom or exact error"`,
+	} {
+		if !strings.Contains(initOutput, expected) {
+			t.Fatalf("init output missing %q:\n%s", expected, initOutput)
+		}
 	}
 	investigationJSON := runBinary(
 		t,

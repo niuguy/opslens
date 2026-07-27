@@ -229,6 +229,51 @@ func TestRootHelpLeadsWithInvestigationWorkflow(t *testing.T) {
 	}
 }
 
+func TestCLIOnboardingPrintsSafeNextCommands(t *testing.T) {
+	project := t.TempDir()
+	initOutput := runCLICommand(t, "init", project)
+	for _, expected := range []string{
+		"Next:",
+		`export OPENAI_API_KEY="your-api-key"`,
+		"opslens ingest runbooks --dry-run",
+		"opslens ingest runbooks",
+		`opslens inv "paste the symptom or exact error"`,
+	} {
+		if !strings.Contains(initOutput, expected) {
+			t.Fatalf("init output missing %q:\n%s", expected, initOutput)
+		}
+	}
+
+	chdirForTest(t, project)
+	investigationOutput := runCLICommand(
+		t,
+		"inv",
+		"--record-only",
+		"payment unavailable",
+	)
+	for _, expected := range []string{
+		"Next:",
+		"opslens inv -s session-",
+		"opslens inv show session-",
+		"opslens inv resolve session-",
+		"--as incident",
+	} {
+		if !strings.Contains(investigationOutput, expected) {
+			t.Fatalf(
+				"investigation output missing %q:\n%s",
+				expected,
+				investigationOutput,
+			)
+		}
+	}
+}
+
+func TestShellQuoteForInitNextCommand(t *testing.T) {
+	if got, want := shellQuote("/tmp/operator's project"), `'/tmp/operator'"'"'s project'`; got != want {
+		t.Fatalf("shellQuote() = %q, want %q", got, want)
+	}
+}
+
 func TestCLIIntegrationOpenAIWorkflow(t *testing.T) {
 	fakeOpenAI := testutil.NewOpenAIServer()
 	defer fakeOpenAI.Close()

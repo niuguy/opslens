@@ -349,6 +349,7 @@ when you decide to create an incident or remediation issue.`,
 			}
 			if commandResult.Run == nil {
 				fmt.Fprintln(cmd.OutOrStdout(), "Agent: skipped (--record-only)")
+				printInvestigationNextSteps(cmd, result.Session.ID)
 				return nil
 			}
 			fmt.Fprintf(
@@ -358,6 +359,7 @@ when you decide to create an incident or remediation issue.`,
 				commandResult.Run.ToolCalls,
 				commandResult.Run.Text,
 			)
+			printInvestigationNextSteps(cmd, result.Session.ID)
 			return nil
 		},
 	}
@@ -382,6 +384,21 @@ when you decide to create an incident or remediation issue.`,
 		newInvestigationResolveCommand(),
 	)
 	return cmd
+}
+
+func printInvestigationNextSteps(cmd *cobra.Command, sessionID string) {
+	fmt.Fprintln(cmd.OutOrStdout(), "\nNext:")
+	fmt.Fprintf(
+		cmd.OutOrStdout(),
+		"  opslens inv -s %s \"What remains unproven?\"\n",
+		sessionID,
+	)
+	fmt.Fprintf(cmd.OutOrStdout(), "  opslens inv show %s\n", sessionID)
+	fmt.Fprintf(
+		cmd.OutOrStdout(),
+		"  opslens inv resolve %s --as incident  # or session, bug, task, follow-up, problem\n",
+		sessionID,
+	)
 }
 
 func validateInvestigationAgent(r *runtime) error {
@@ -892,11 +909,32 @@ func newInitCommand() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "Initialized OpsLens in %s\n", abs)
 			fmt.Fprintf(cmd.OutOrStdout(), "Config: %s\n", config.ConfigPath(abs))
 			fmt.Fprintf(cmd.OutOrStdout(), "Database: %s\n", config.DatabasePath(abs, cfg))
+			provider, err := cfg.Provider(cfg.Models.Agent.Provider)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "\nNext:")
+			fmt.Fprintf(cmd.OutOrStdout(), "  cd %s\n", shellQuote(abs))
+			fmt.Fprintf(
+				cmd.OutOrStdout(),
+				"  export %s=\"your-api-key\"\n",
+				provider.APIKeyEnvironmentVariable,
+			)
+			fmt.Fprintln(
+				cmd.OutOrStdout(),
+				"  opslens ingest runbooks --dry-run  # replace runbooks with your docs path",
+			)
+			fmt.Fprintln(cmd.OutOrStdout(), "  opslens ingest runbooks")
+			fmt.Fprintln(cmd.OutOrStdout(), "  opslens inv \"paste the symptom or exact error\"")
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "replace an existing config")
 	return cmd
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'"
 }
 
 func newDoctorCommand() *cobra.Command {

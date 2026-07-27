@@ -105,6 +105,19 @@ Implemented and verified:
 - Durable remediation-issue storage, list/show commands, rebuildable lexical
   projections, and history-tool inclusion. Integration and built-binary E2E
   coverage proves incident-plus-bug disposition and retrieval.
+- Scoped `opslens inv list` and complete `opslens inv show` trajectory
+  inspection, including provider-neutral messages, audited tools, typed outcome
+  links, and resolved incident/issue records.
+- The `latest` selector resolves the most recently updated active session for
+  follow-up, show, and disposition commands. Storage enforces scope, status,
+  deterministic update ordering, and bounded list limits.
+- Explicit remediation `issue update` and `issue close` lifecycles. Only open
+  issues can change; creation time is immutable, update/close times cannot move
+  backwards, and closed issues reject further mutation.
+- Issue-kind changes synchronize denormalized investigation outcome links in the
+  same SQLite transaction. Every lifecycle change refreshes the rebuildable
+  remediation search projection; integration and built-binary E2E tests verify
+  closed/status/kind retrieval.
 - Backend-neutral `store.Store` interface for the future MongoDB adapter.
 
 Current commands:
@@ -116,6 +129,8 @@ opslens ingest [path]
 opslens search <query>
 opslens ask <question>
 opslens inv [symptom...]
+opslens inv list
+opslens inv show <session-id|latest>
 opslens inv resolve <session-id> --as <outcome>
 opslens stats
 opslens catalog build [manifest]
@@ -127,6 +142,8 @@ opslens incident show <incident-id>
 opslens incident close <incident-id>
 opslens issue list
 opslens issue show <issue-id>
+opslens issue update <issue-id>
+opslens issue close <issue-id>
 opslens telemetry query-prometheus --query <name-or-id> --service <key> --start <time> --end <time>
 opslens telemetry query-loki --query <name-or-id> --service <key> --start <time> --end <time>
 opslens telemetry replay <jsonl> --service <key> --start <time> --end <time>
@@ -171,7 +188,9 @@ session, appended its user message at sequence 6, completed three more turns,
 and successfully audited fresh `search_runbooks` and `search_history` calls.
 That existing database was later migrated through schema version 4 and resolved
 locally into an incident plus `problem` remediation issue; the completed session
-and both outcome links were verified together.
+and both outcome links were verified together. That issue was subsequently
+updated to `task` and closed through the CLI, with its synchronized outcome link
+verified in the existing database.
 Live Prometheus and Loki access have not been exercised. HTTP integration
 remains covered by deterministic fake transports, while the offline smoke test
 deliberately uses `--no-embeddings` and JSONL replay. A session with
@@ -241,6 +260,7 @@ internal/domain/remediation.go      typed issues and investigation resolution
 internal/chunk/chunk.go              deterministic chunking
 internal/ingest/ingest.go            file discovery and incremental ingestion
 internal/investigation/              evidence assembly, agent runner, and tools
+internal/remediation/service.go      issue update/close application lifecycle
 internal/model/openai.go             embeddings and Responses HTTP client
 internal/model/openai_agent.go       OpenAI provider-neutral agent adapter
 internal/retrieval/retrieval.go      retrieval modes and rank fusion
@@ -281,11 +301,10 @@ docs/architecture.md                 architecture and MongoDB boundary
   provider, but not yet by arbitrary time range.
 - Manifest citations currently reference the complete manifest line range rather
   than the individual service or signal object.
-- Investigation sessions have no list/show/complete commands or convenient
-  latest-session selector yet; resume and disposition currently require the
-  session ID.
-- Remediation issues can be listed and shown but not updated, closed, or exported
-  to an external issue tracker yet.
+- Investigation sessions cannot be deleted or archived independently of their
+  completed status, and long-term retention policy is not defined yet.
+- Remediation issues cannot be reopened or exported to an external issue tracker
+  yet.
 - Long sessions are rejected at the 512 KiB serialized-history ceiling; no
   evidence-aware conversation summarization or compaction exists yet.
 - Investigation tools are read-only and lexical-only; live bounded Loki,
@@ -579,12 +598,10 @@ Implementation started on 2026-07-26:
   behind a reusable application service with deterministic unit coverage,
   including vector-fallback warning behavior.
 
-Next executable step: add session list/show ergonomics and a convenient
-latest-active selector, then add remediation issue close/update support. Add the
-Anthropic adapter against the same provider-neutral agent conformance suite
-before registering live Loki/metric tools. External issue tracker export remains
-a separate explicitly authorized adapter; local disposition never silently
-contacts a third-party system.
+Next executable step: add the Anthropic adapter against the same
+provider-neutral agent conformance suite before registering live Loki/metric
+tools. External issue tracker export remains a separate explicitly authorized
+adapter; local disposition never silently contacts a third-party system.
 
 ## Controlled incident lab
 

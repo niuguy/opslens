@@ -29,6 +29,13 @@ type InvestigationSession struct {
 	CompletedAt *time.Time                 `json:"completedAt,omitempty"`
 }
 
+type InvestigationSessionFilter struct {
+	WorkspaceID string
+	ProjectID   string
+	Status      InvestigationSessionStatus
+	Limit       int
+}
+
 type SessionMessageRole string
 
 const (

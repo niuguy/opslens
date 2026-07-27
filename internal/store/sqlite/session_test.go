@@ -314,6 +314,81 @@ func TestAppendInvestigationUserMessageAssignsSequenceAndRefreshesSession(t *tes
 	}
 }
 
+func TestInvestigationSessionsFiltersAndOrdersLatestUpdate(t *testing.T) {
+	ctx := t.Context()
+	store := openMigratedStore(t)
+	now := time.Date(2026, 7, 26, 22, 0, 0, 0, time.UTC)
+	sessions := []domain.InvestigationSession{
+		{
+			ID:          "session-older-active",
+			WorkspaceID: "workspace",
+			ProjectID:   "project",
+			Status:      domain.InvestigationSessionActive,
+			Provider:    "openai",
+			Model:       "agent-model",
+			CreatedAt:   now.Add(-2 * time.Hour),
+			UpdatedAt:   now.Add(-time.Hour),
+		},
+		{
+			ID:          "session-latest-active",
+			WorkspaceID: "workspace",
+			ProjectID:   "project",
+			Status:      domain.InvestigationSessionActive,
+			Provider:    "openai",
+			Model:       "agent-model",
+			CreatedAt:   now.Add(-90 * time.Minute),
+			UpdatedAt:   now.Add(-time.Minute),
+		},
+		{
+			ID:          "session-completed",
+			WorkspaceID: "workspace",
+			ProjectID:   "project",
+			Status:      domain.InvestigationSessionCompleted,
+			Provider:    "openai",
+			Model:       "agent-model",
+			CreatedAt:   now.Add(-3 * time.Hour),
+			UpdatedAt:   now,
+			CompletedAt: &now,
+		},
+	}
+	for _, session := range sessions {
+		if err := store.CreateInvestigationSession(ctx, session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	active, err := store.InvestigationSessions(
+		ctx,
+		domain.InvestigationSessionFilter{
+			WorkspaceID: "workspace",
+			ProjectID:   "project",
+			Status:      domain.InvestigationSessionActive,
+			Limit:       1,
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(active) != 1 || active[0].ID != "session-latest-active" {
+		t.Fatalf("unexpected latest active session: %+v", active)
+	}
+	all, err := store.InvestigationSessions(
+		ctx,
+		domain.InvestigationSessionFilter{
+			WorkspaceID: "workspace",
+			ProjectID:   "project",
+			Limit:       3,
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 3 ||
+		all[0].ID != "session-completed" ||
+		all[1].ID != "session-latest-active" {
+		t.Fatalf("unexpected session ordering: %+v", all)
+	}
+}
+
 func TestInvestigationChildrenRequireSessionAndValidIssueKind(t *testing.T) {
 	ctx := context.Background()
 	s := openMigratedStore(t)

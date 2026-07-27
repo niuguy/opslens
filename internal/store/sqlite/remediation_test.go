@@ -126,6 +126,49 @@ func TestResolveInvestigationSessionCreatesSelectedOutcomesAtomically(t *testing
 		outcomes[1].TargetProvider != "local" {
 		t.Fatalf("unexpected resolution links: %+v", outcomes)
 	}
+	storedIssue.Kind = domain.RemediationIssueTask
+	storedIssue.Description = "Track the configuration correction."
+	storedIssue.UpdatedAt = completedAt.Add(time.Minute)
+	if err := store.UpdateRemediationIssue(ctx, storedIssue); err != nil {
+		t.Fatal(err)
+	}
+	outcomes, err = store.InvestigationOutcomes(
+		ctx,
+		session.WorkspaceID,
+		session.ProjectID,
+		session.ID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcomes[1].IssueKind != string(domain.RemediationIssueTask) {
+		t.Fatalf("outcome issue kind was not synchronized: %+v", outcomes)
+	}
+	closedAt := completedAt.Add(2 * time.Minute)
+	storedIssue.Status = domain.RemediationIssueStatusClosed
+	storedIssue.UpdatedAt = closedAt
+	storedIssue.ClosedAt = &closedAt
+	if err := store.UpdateRemediationIssue(ctx, storedIssue); err != nil {
+		t.Fatal(err)
+	}
+	closed, found, err := store.RemediationIssue(
+		ctx,
+		session.WorkspaceID,
+		session.ProjectID,
+		issue.ID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found ||
+		closed.Status != domain.RemediationIssueStatusClosed ||
+		closed.ClosedAt == nil ||
+		!closed.ClosedAt.Equal(closedAt) {
+		t.Fatalf("unexpected closed remediation issue: %+v", closed)
+	}
+	if err := store.UpdateRemediationIssue(ctx, closed); err == nil {
+		t.Fatal("expected closed remediation issue update rejection")
+	}
 }
 
 func TestResolveInvestigationSessionRollsBackOnOutcomeConflict(t *testing.T) {

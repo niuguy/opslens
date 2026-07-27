@@ -119,6 +119,7 @@ findings. Resume the same durable context with:
 
 ```bash
 opslens inv -s <session-id> "Could DNS be involved?"
+opslens inv -s latest "What changed?"
 ```
 
 The follow-up is normalized and redacted, atomically appended at the next
@@ -127,6 +128,12 @@ sessions retain their original provider/model audit identity. The runner rejects
 serialized histories larger than 512 KiB rather than sending an unbounded model
 request. Use `--record-only` to retain a redacted initial intake or follow-up
 without calling a model.
+
+Use `opslens inv list` to find recent sessions and `opslens inv show
+<session-id>` to inspect the complete provider-neutral message/tool trajectory
+and any linked outcomes. Wherever an active session ID is accepted, `latest`
+selects the most recently updated active session in the configured workspace and
+project.
 
 After reviewing the findings, explicitly complete the session and choose what
 becomes durable operational work:
@@ -144,7 +151,19 @@ are committed in one transaction. Titles default to the investigation title and
 summaries/descriptions default to the latest assistant finding. Remediation
 issues are typed as `bug`, `task`, `follow_up`, or `problem`, participate in
 history search, and can be inspected with `opslens issue list` and
-`opslens issue show`.
+`opslens issue show`. Open issues can be edited or closed explicitly:
+
+```bash
+opslens issue update <issue-id> \
+  --kind task \
+  --description "Validate and deploy the corrected configuration."
+opslens issue close <issue-id> \
+  --description "Corrected configuration was deployed."
+```
+
+Changing an issue kind also updates its investigation outcome link atomically.
+Closing records an immutable close time and refreshes searchable history; closed
+issues reject further updates.
 
 ## Service, signal, and query catalog
 
@@ -454,6 +473,8 @@ opslens ingest [path]          Incrementally ingest supported files
 opslens search <query>         Run lexical, vector, or hybrid retrieval
 opslens ask <question>         Generate a cited answer through the OpenAI API
 opslens inv [symptom...]       Run a bounded, evidence-seeking investigation
+opslens inv list               List active or completed investigation sessions
+opslens inv show               Show messages, tools, and linked outcomes
 opslens inv resolve            Complete a session with explicit selected outcomes
 opslens stats                  Display index size and embedding coverage
 opslens catalog build          Reconcile the checked-in service manifest
@@ -465,6 +486,8 @@ opslens incident show          Show an incident and its bounded observations
 opslens incident close         Close an incident and update its summary
 opslens issue list             List remediation issues recorded from investigations
 opslens issue show             Show a remediation issue
+opslens issue update           Update an open remediation issue
+opslens issue close            Close an open remediation issue
 opslens telemetry query-prometheus  Capture a bounded cataloged PromQL query
 opslens telemetry query-loki    Capture a bounded cataloged LogQL log query
 opslens telemetry replay       Capture a bounded JSONL observation
@@ -483,8 +506,11 @@ opslens search --mode lexical --evidence-kind query --service shop/payment "fail
 opslens search --mode lexical --evidence-kind observation --incident incident-123 "errors"
 opslens search --mode lexical --evidence-kind incident --incident incident-123 "recovered"
 opslens inv --record-only < error.log
-opslens inv -s <session-id> "What evidence rules out DNS?"
-opslens inv resolve <session-id> --as incident,bug
+opslens inv -s latest "What evidence rules out DNS?"
+opslens inv show latest
+opslens inv resolve latest --as incident,bug
+opslens issue update <issue-id> --kind task
+opslens issue close <issue-id>
 ```
 
 ## What gets indexed

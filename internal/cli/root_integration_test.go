@@ -167,12 +167,36 @@ func TestCLIIntegrationOpenAIWorkflow(t *testing.T) {
 		investigationResult.Run.ToolCalls != 1 {
 		t.Fatalf("unexpected investigation output: %+v", investigationResult)
 	}
+	activeListOutput := runCLICommand(
+		t,
+		"inv", "list",
+		"--status", "active",
+		"--json",
+	)
+	var activeSessions []domain.InvestigationSession
+	if err := json.Unmarshal([]byte(activeListOutput), &activeSessions); err != nil {
+		t.Fatalf("decode active investigations: %v\n%s", err, activeListOutput)
+	}
+	if len(activeSessions) != 1 ||
+		activeSessions[0].ID != investigationResult.Session.ID {
+		t.Fatalf("unexpected active investigations: %+v", activeSessions)
+	}
+	showLatestOutput := runCLICommand(t, "inv", "show", "latest", "--json")
+	var latestDetail investigationDetail
+	if err := json.Unmarshal([]byte(showLatestOutput), &latestDetail); err != nil {
+		t.Fatalf("decode latest investigation: %v\n%s", err, showLatestOutput)
+	}
+	if latestDetail.Session.ID != investigationResult.Session.ID ||
+		len(latestDetail.Messages) != 4 ||
+		len(latestDetail.ToolExecutions) != 1 {
+		t.Fatalf("unexpected latest investigation: %+v", latestDetail)
+	}
 	followUpOutput := runCLICommand(
 		t,
 		"inv",
 		"--json",
 		"--session",
-		investigationResult.Session.ID,
+		"latest",
 		"Could DNS be involved?",
 	)
 	var followUpResult struct {
@@ -190,7 +214,7 @@ func TestCLIIntegrationOpenAIWorkflow(t *testing.T) {
 	}
 	resolutionOutput := runCLICommand(
 		t,
-		"inv", "resolve", investigationResult.Session.ID,
+		"inv", "resolve", "latest",
 		"--as", "incident",
 		"--as", "bug",
 		"--incident-id", "incident-agent",
@@ -210,6 +234,40 @@ func TestCLIIntegrationOpenAIWorkflow(t *testing.T) {
 		resolution.Issue.Kind != domain.RemediationIssueBug ||
 		len(resolution.Outcomes) != 2 {
 		t.Fatalf("unexpected investigation resolution: %+v", resolution)
+	}
+	completedListOutput := runCLICommand(
+		t,
+		"inv", "list",
+		"--status", "completed",
+		"--json",
+	)
+	var completedSessions []domain.InvestigationSession
+	if err := json.Unmarshal([]byte(completedListOutput), &completedSessions); err != nil {
+		t.Fatalf("decode completed investigations: %v\n%s", err, completedListOutput)
+	}
+	if len(completedSessions) != 1 ||
+		completedSessions[0].ID != investigationResult.Session.ID {
+		t.Fatalf("unexpected completed investigations: %+v", completedSessions)
+	}
+	if _, err := executeCLICommand("inv", "show", "latest"); err == nil ||
+		!strings.Contains(err.Error(), "no active investigation session") {
+		t.Fatalf("expected no-latest-active error, got %v", err)
+	}
+	showResolvedOutput := runCLICommand(
+		t,
+		"inv", "show", investigationResult.Session.ID,
+		"--json",
+	)
+	var resolvedDetail investigationDetail
+	if err := json.Unmarshal([]byte(showResolvedOutput), &resolvedDetail); err != nil {
+		t.Fatalf("decode resolved investigation: %v\n%s", err, showResolvedOutput)
+	}
+	if len(resolvedDetail.Messages) != 8 ||
+		len(resolvedDetail.ToolExecutions) != 2 ||
+		len(resolvedDetail.Outcomes) != 2 ||
+		len(resolvedDetail.Incidents) != 1 ||
+		len(resolvedDetail.Issues) != 1 {
+		t.Fatalf("unexpected resolved investigation detail: %+v", resolvedDetail)
 	}
 	remediationSearch := runCLICommand(
 		t,
@@ -249,6 +307,88 @@ func TestCLIIntegrationOpenAIWorkflow(t *testing.T) {
 	}
 	if shownIssue.Description != testutil.TestFollowUpAnswer {
 		t.Fatalf("unexpected remediation issue: %+v", shownIssue)
+	}
+	updateIssueOutput := runCLICommand(
+		t,
+		"issue", "update", "issue-agent",
+		"--kind", "task",
+		"--title", "Track payment configuration correction",
+		"--description", "Validate and deploy the corrected payment address.",
+		"--json",
+	)
+	var updatedIssueResult struct {
+		Issue domain.RemediationIssue `json:"issue"`
+	}
+	if err := json.Unmarshal([]byte(updateIssueOutput), &updatedIssueResult); err != nil {
+		t.Fatalf("decode updated remediation issue: %v\n%s", err, updateIssueOutput)
+	}
+	if updatedIssueResult.Issue.Kind != domain.RemediationIssueTask ||
+		updatedIssueResult.Issue.Title != "Track payment configuration correction" {
+		t.Fatalf("unexpected updated remediation issue: %+v", updatedIssueResult)
+	}
+	closeIssueOutput := runCLICommand(
+		t,
+		"issue", "close", "issue-agent",
+		"--description", "Corrected payment address was deployed.",
+		"--json",
+	)
+	var closedIssueResult struct {
+		Issue domain.RemediationIssue `json:"issue"`
+	}
+	if err := json.Unmarshal([]byte(closeIssueOutput), &closedIssueResult); err != nil {
+		t.Fatalf("decode closed remediation issue: %v\n%s", err, closeIssueOutput)
+	}
+	if closedIssueResult.Issue.Status != domain.RemediationIssueStatusClosed ||
+		closedIssueResult.Issue.ClosedAt == nil ||
+		closedIssueResult.Issue.Description != "Corrected payment address was deployed." {
+		t.Fatalf("unexpected closed remediation issue: %+v", closedIssueResult)
+	}
+	closedIssueList := runCLICommand(
+		t,
+		"issue", "list",
+		"--kind", "task",
+		"--status", "closed",
+		"--json",
+	)
+	if err := json.Unmarshal([]byte(closedIssueList), &issues); err != nil {
+		t.Fatalf("decode closed issue list: %v\n%s", err, closedIssueList)
+	}
+	if len(issues) != 1 || issues[0].ID != "issue-agent" {
+		t.Fatalf("unexpected closed issue list: %+v", issues)
+	}
+	closedEvidenceOutput := runCLICommand(
+		t,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "remediation_issue",
+		"--json",
+		"corrected payment address deployed",
+	)
+	if err := json.Unmarshal([]byte(closedEvidenceOutput), &remediationResults); err != nil {
+		t.Fatalf("decode closed remediation evidence: %v\n%s", err, closedEvidenceOutput)
+	}
+	if len(remediationResults) != 1 ||
+		!strings.Contains(remediationResults[0].Content, "Status: closed") ||
+		!strings.Contains(remediationResults[0].Content, "Kind: task") {
+		t.Fatalf("stale closed remediation evidence: %+v", remediationResults)
+	}
+	showUpdatedResolution := runCLICommand(
+		t,
+		"inv", "show", investigationResult.Session.ID,
+		"--json",
+	)
+	if err := json.Unmarshal([]byte(showUpdatedResolution), &resolvedDetail); err != nil {
+		t.Fatalf("decode updated resolution detail: %v\n%s", err, showUpdatedResolution)
+	}
+	if resolvedDetail.Outcomes[1].IssueKind != string(domain.RemediationIssueTask) ||
+		resolvedDetail.Issues[0].Status != domain.RemediationIssueStatusClosed {
+		t.Fatalf("stale remediation outcome detail: %+v", resolvedDetail)
+	}
+	if _, err := executeCLICommand(
+		"issue", "update", "issue-agent",
+		"--title", "must fail",
+	); err == nil || !strings.Contains(err.Error(), "already closed") {
+		t.Fatalf("expected closed issue update rejection, got %v", err)
 	}
 	if _, err := executeCLICommand(
 		"inv",

@@ -332,12 +332,15 @@ into session-only, incident, or typed remediation outcomes are implemented.
 SQLite commits outcome records, links, and session completion atomically.
 MongoDB maps the same resolution boundary to a transaction over the
 `investigation_sessions`, `incidents`, `remediation_issues`, and
-`investigation_outcomes` collections.
+`investigation_outcomes` collections. Scoped session list/show and the
+latest-active selector are also implemented.
 
-1. Add session list/show commands and a convenient latest-active
-   selector.
-2. Add remediation issue update/close and explicitly authorized external export.
-3. Add an Anthropic adapter conformance suite for the same provider-neutral agent
+Remediation issue update/close is implemented with transactional outcome-kind
+synchronization and rebuildable search projection refresh.
+
+1. Add an Anthropic adapter conformance suite for the same provider-neutral agent
    contract.
-4. Add Loki, metric, and alert-query tools.
-5. Add trajectory evaluation before traces, fault scenarios, or MongoDB.
+2. Add Loki, metric, and alert-query tools.
+3. Add trajectory evaluation before traces, fault scenarios, or MongoDB.
+4. Add explicitly authorized external issue export when a target adapter is
+   selected.

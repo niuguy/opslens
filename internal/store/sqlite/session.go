@@ -144,6 +144,53 @@ WHERE workspace_id = ? AND project_id = ? AND id = ?`,
 	return session, err == nil, err
 }
 
+func (s *Store) InvestigationSessions(
+	ctx context.Context,
+	filter domain.InvestigationSessionFilter,
+) ([]domain.InvestigationSession, error) {
+	if strings.TrimSpace(filter.WorkspaceID) == "" ||
+		strings.TrimSpace(filter.ProjectID) == "" {
+		return nil, errors.New("investigation session workspace and project are required")
+	}
+	if filter.Status != "" && !filter.Status.Valid() {
+		return nil, fmt.Errorf("invalid investigation session status %q", filter.Status)
+	}
+	if filter.Limit < 0 || filter.Limit > 1000 {
+		return nil, errors.New("investigation session limit must be between 0 and 1000")
+	}
+	limit := filter.Limit
+	if limit == 0 {
+		limit = 1000
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, workspace_id, project_id, status, title, provider, model,
+       created_at, updated_at, completed_at
+FROM investigation_sessions
+WHERE workspace_id = ? AND project_id = ?
+  AND (? = '' OR status = ?)
+ORDER BY updated_at DESC, created_at DESC, id
+LIMIT ?`,
+		filter.WorkspaceID,
+		filter.ProjectID,
+		filter.Status,
+		filter.Status,
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var sessions []domain.InvestigationSession
+	for rows.Next() {
+		session, err := scanInvestigationSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, session)
+	}
+	return sessions, rows.Err()
+}
+
 func (s *Store) PutInvestigationMessage(
 	ctx context.Context,
 	message domain.InvestigationMessage,

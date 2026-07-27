@@ -47,6 +47,7 @@ type IncidentStore interface {
 type RemediationIssueStore interface {
 	RemediationIssue(context.Context, string, string, string) (domain.RemediationIssue, bool, error)
 	RemediationIssues(context.Context, domain.RemediationIssueFilter) ([]domain.RemediationIssue, error)
+	UpdateRemediationIssue(context.Context, domain.RemediationIssue) error
 }
 
 // InvestigationStore persists generated incident answers and the exact evidence
@@ -63,6 +64,7 @@ type InvestigationSessionStore interface {
 	StartInvestigationSession(context.Context, domain.InvestigationSession, domain.InvestigationMessage) error
 	UpdateInvestigationSession(context.Context, domain.InvestigationSession) error
 	InvestigationSession(context.Context, string, string, string) (domain.InvestigationSession, bool, error)
+	InvestigationSessions(context.Context, domain.InvestigationSessionFilter) ([]domain.InvestigationSession, error)
 	PutInvestigationMessage(context.Context, domain.InvestigationMessage) error
 	AppendInvestigationUserMessage(
 		context.Context,

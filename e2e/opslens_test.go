@@ -212,6 +212,44 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		agentResult.Run.ToolCalls != 1 {
 		t.Fatalf("unexpected investigation agent result: %+v", agentResult)
 	}
+	activeSessionsJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv", "list",
+		"--status", "active",
+		"--json",
+	)
+	var activeSessions []domain.InvestigationSession
+	if err := json.Unmarshal([]byte(activeSessionsJSON), &activeSessions); err != nil {
+		t.Fatalf("decode active investigation list: %v\n%s", err, activeSessionsJSON)
+	}
+	if len(activeSessions) != 2 ||
+		activeSessions[0].ID != agentResult.Session.ID {
+		t.Fatalf("unexpected active investigation ordering: %+v", activeSessions)
+	}
+	latestJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv", "show", "latest",
+		"--json",
+	)
+	var latestDetail struct {
+		Session        domain.InvestigationSession         `json:"session"`
+		Messages       []domain.InvestigationMessage       `json:"messages"`
+		ToolExecutions []domain.InvestigationToolExecution `json:"toolExecutions"`
+	}
+	if err := json.Unmarshal([]byte(latestJSON), &latestDetail); err != nil {
+		t.Fatalf("decode latest investigation: %v\n%s", err, latestJSON)
+	}
+	if latestDetail.Session.ID != agentResult.Session.ID ||
+		len(latestDetail.Messages) != 4 ||
+		len(latestDetail.ToolExecutions) != 1 {
+		t.Fatalf("unexpected latest investigation: %+v", latestDetail)
+	}
 	followUpJSON := runBinary(
 		t,
 		binary,
@@ -220,7 +258,7 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		"inv",
 		"--json",
 		"-s",
-		agentResult.Session.ID,
+		"latest",
 		"Could DNS be involved?",
 	)
 	var followUpResult struct {
@@ -241,7 +279,7 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		binary,
 		project,
 		environment,
-		"inv", "resolve", agentResult.Session.ID,
+		"inv", "resolve", "latest",
 		"--as", "incident,bug",
 		"--incident-id", "incident-agent-e2e",
 		"--issue-id", "issue-agent-e2e",
@@ -259,6 +297,44 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		resolution.Issue.Kind != domain.RemediationIssueBug ||
 		len(resolution.Outcomes) != 2 {
 		t.Fatalf("unexpected investigation resolution: %+v", resolution)
+	}
+	completedSessionsJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv", "list",
+		"--status", "completed",
+		"--json",
+	)
+	var completedSessions []domain.InvestigationSession
+	if err := json.Unmarshal([]byte(completedSessionsJSON), &completedSessions); err != nil {
+		t.Fatalf("decode completed investigation list: %v\n%s", err, completedSessionsJSON)
+	}
+	if len(completedSessions) != 1 ||
+		completedSessions[0].ID != agentResult.Session.ID {
+		t.Fatalf("unexpected completed investigation list: %+v", completedSessions)
+	}
+	resolvedJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv", "show", agentResult.Session.ID,
+		"--json",
+	)
+	var resolvedDetail struct {
+		Outcomes  []domain.InvestigationOutcome `json:"outcomes"`
+		Incidents []domain.Incident             `json:"incidents"`
+		Issues    []domain.RemediationIssue     `json:"issues"`
+	}
+	if err := json.Unmarshal([]byte(resolvedJSON), &resolvedDetail); err != nil {
+		t.Fatalf("decode resolved investigation detail: %v\n%s", err, resolvedJSON)
+	}
+	if len(resolvedDetail.Outcomes) != 2 ||
+		len(resolvedDetail.Incidents) != 1 ||
+		len(resolvedDetail.Issues) != 1 {
+		t.Fatalf("unexpected resolved investigation detail: %+v", resolvedDetail)
 	}
 	remediationSearchJSON := runBinary(
 		t,
@@ -294,6 +370,95 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 	if shownIssue.Kind != domain.RemediationIssueBug ||
 		shownIssue.Description != testutil.TestFollowUpAnswer {
 		t.Fatalf("unexpected remediation issue: %+v", shownIssue)
+	}
+	updatedIssueJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"issue", "update", "issue-agent-e2e",
+		"--kind", "task",
+		"--description", "Validate and deploy the corrected payment address.",
+		"--json",
+	)
+	var updatedIssueResult struct {
+		Issue domain.RemediationIssue `json:"issue"`
+	}
+	if err := json.Unmarshal([]byte(updatedIssueJSON), &updatedIssueResult); err != nil {
+		t.Fatalf("decode updated issue: %v\n%s", err, updatedIssueJSON)
+	}
+	if updatedIssueResult.Issue.Kind != domain.RemediationIssueTask {
+		t.Fatalf("unexpected updated issue: %+v", updatedIssueResult)
+	}
+	closedIssueJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"issue", "close", "issue-agent-e2e",
+		"--description", "Corrected payment address was deployed.",
+		"--json",
+	)
+	var closedIssueResult struct {
+		Issue domain.RemediationIssue `json:"issue"`
+	}
+	if err := json.Unmarshal([]byte(closedIssueJSON), &closedIssueResult); err != nil {
+		t.Fatalf("decode closed issue: %v\n%s", err, closedIssueJSON)
+	}
+	if closedIssueResult.Issue.Status != domain.RemediationIssueStatusClosed ||
+		closedIssueResult.Issue.ClosedAt == nil {
+		t.Fatalf("unexpected closed issue: %+v", closedIssueResult)
+	}
+	closedIssuesJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"issue", "list",
+		"--kind", "task",
+		"--status", "closed",
+		"--json",
+	)
+	var closedIssues []domain.RemediationIssue
+	if err := json.Unmarshal([]byte(closedIssuesJSON), &closedIssues); err != nil {
+		t.Fatalf("decode closed issues: %v\n%s", err, closedIssuesJSON)
+	}
+	if len(closedIssues) != 1 || closedIssues[0].ID != "issue-agent-e2e" {
+		t.Fatalf("unexpected closed issues: %+v", closedIssues)
+	}
+	closedEvidenceJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "remediation_issue",
+		"--json",
+		"corrected payment address deployed",
+	)
+	if err := json.Unmarshal([]byte(closedEvidenceJSON), &remediationResults); err != nil {
+		t.Fatalf("decode closed remediation evidence: %v\n%s", err, closedEvidenceJSON)
+	}
+	if len(remediationResults) != 1 ||
+		!strings.Contains(remediationResults[0].Content, "Status: closed") ||
+		!strings.Contains(remediationResults[0].Content, "Kind: task") {
+		t.Fatalf("stale closed remediation evidence: %+v", remediationResults)
+	}
+	updatedResolutionJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv", "show", agentResult.Session.ID,
+		"--json",
+	)
+	if err := json.Unmarshal([]byte(updatedResolutionJSON), &resolvedDetail); err != nil {
+		t.Fatalf("decode updated resolution detail: %v\n%s", err, updatedResolutionJSON)
+	}
+	if resolvedDetail.Outcomes[1].IssueKind != string(domain.RemediationIssueTask) ||
+		resolvedDetail.Issues[0].Status != domain.RemediationIssueStatusClosed {
+		t.Fatalf("stale updated resolution detail: %+v", resolvedDetail)
 	}
 	cfg, root, err := config.Load(project)
 	if err != nil {

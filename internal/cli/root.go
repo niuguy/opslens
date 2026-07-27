@@ -21,6 +21,7 @@ import (
 	"github.com/feng/opslens/internal/ingest"
 	"github.com/feng/opslens/internal/investigation"
 	"github.com/feng/opslens/internal/model"
+	remediationpkg "github.com/feng/opslens/internal/remediation"
 	"github.com/feng/opslens/internal/retrieval"
 	storepkg "github.com/feng/opslens/internal/store"
 	storesqlite "github.com/feng/opslens/internal/store/sqlite"
@@ -184,6 +185,14 @@ func newInvestigationCommand() *cobra.Command {
 				if cmd.Flags().Changed("title") {
 					return errors.New("--title cannot be used when resuming a session")
 				}
+				sessionID, err = resolveInvestigationSessionID(
+					cmd.Context(),
+					r,
+					sessionID,
+				)
+				if err != nil {
+					return err
+				}
 				service := investigation.NewSessionFollowUpService(
 					r.store,
 					investigation.SessionFollowUpConfig{
@@ -284,7 +293,236 @@ func newInvestigationCommand() *cobra.Command {
 		false,
 		"record the investigation intake without running the agent",
 	)
-	cmd.AddCommand(newInvestigationResolveCommand())
+	cmd.AddCommand(
+		newInvestigationListCommand(),
+		newInvestigationShowCommand(),
+		newInvestigationResolveCommand(),
+	)
+	return cmd
+}
+
+func newInvestigationListCommand() *cobra.Command {
+	var statusName string
+	var limit int
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List investigation sessions",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			status := domain.InvestigationSessionStatus(statusName)
+			if status != "" && !status.Valid() {
+				return fmt.Errorf(
+					"invalid investigation status %q; expected active or completed",
+					statusName,
+				)
+			}
+			if limit < 1 || limit > 1000 {
+				return errors.New("--limit must be between 1 and 1000")
+			}
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			sessions, err := r.store.InvestigationSessions(
+				cmd.Context(),
+				domain.InvestigationSessionFilter{
+					WorkspaceID: r.cfg.Catalog.WorkspaceID,
+					ProjectID:   r.cfg.Catalog.ProjectID,
+					Status:      status,
+					Limit:       limit,
+				},
+			)
+			if err != nil {
+				return err
+			}
+			if sessions == nil {
+				sessions = []domain.InvestigationSession{}
+			}
+			if outputJSON {
+				encoder := json.NewEncoder(cmd.OutOrStdout())
+				encoder.SetIndent("", "  ")
+				return encoder.Encode(sessions)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Investigations (%d):\n", len(sessions))
+			for _, session := range sessions {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"- %s  %s  %s  updated=%s\n",
+					session.ID,
+					session.Status,
+					session.Title,
+					session.UpdatedAt.Format(time.RFC3339Nano),
+				)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(
+		&statusName,
+		"status",
+		"",
+		"filter by status: active or completed",
+	)
+	cmd.Flags().IntVarP(&limit, "limit", "n", 20, "maximum sessions to return")
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	return cmd
+}
+
+type investigationDetail struct {
+	Session        domain.InvestigationSession         `json:"session"`
+	Messages       []domain.InvestigationMessage       `json:"messages"`
+	ToolExecutions []domain.InvestigationToolExecution `json:"toolExecutions"`
+	Outcomes       []domain.InvestigationOutcome       `json:"outcomes"`
+	Incidents      []domain.Incident                   `json:"incidents"`
+	Issues         []domain.RemediationIssue           `json:"issues"`
+}
+
+func newInvestigationShowCommand() *cobra.Command {
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "show <session-id|latest>",
+		Short: "Show an investigation trajectory and recorded outcomes",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			sessionID, err := resolveInvestigationSessionID(
+				cmd.Context(),
+				r,
+				args[0],
+			)
+			if err != nil {
+				return err
+			}
+			session, found, err := r.store.InvestigationSession(
+				cmd.Context(),
+				r.cfg.Catalog.WorkspaceID,
+				r.cfg.Catalog.ProjectID,
+				sessionID,
+			)
+			if err != nil {
+				return err
+			}
+			if !found {
+				return fmt.Errorf("investigation session %q was not found", sessionID)
+			}
+			messages, err := r.store.InvestigationMessages(
+				cmd.Context(),
+				session.WorkspaceID,
+				session.ProjectID,
+				session.ID,
+			)
+			if err != nil {
+				return err
+			}
+			if messages == nil {
+				messages = []domain.InvestigationMessage{}
+			}
+			executions, err := r.store.InvestigationToolExecutions(
+				cmd.Context(),
+				session.WorkspaceID,
+				session.ProjectID,
+				session.ID,
+			)
+			if err != nil {
+				return err
+			}
+			if executions == nil {
+				executions = []domain.InvestigationToolExecution{}
+			}
+			outcomes, err := r.store.InvestigationOutcomes(
+				cmd.Context(),
+				session.WorkspaceID,
+				session.ProjectID,
+				session.ID,
+			)
+			if err != nil {
+				return err
+			}
+			if outcomes == nil {
+				outcomes = []domain.InvestigationOutcome{}
+			}
+			detail := investigationDetail{
+				Session:        session,
+				Messages:       messages,
+				ToolExecutions: executions,
+				Outcomes:       outcomes,
+				Incidents:      []domain.Incident{},
+				Issues:         []domain.RemediationIssue{},
+			}
+			for _, outcome := range outcomes {
+				switch outcome.Kind {
+				case domain.InvestigationOutcomeIncident:
+					incident, found, err := r.store.Incident(
+						cmd.Context(),
+						session.WorkspaceID,
+						session.ProjectID,
+						outcome.OutcomeID,
+					)
+					if err != nil {
+						return err
+					}
+					if !found {
+						return fmt.Errorf(
+							"investigation outcome incident %q was not found",
+							outcome.OutcomeID,
+						)
+					}
+					detail.Incidents = append(detail.Incidents, incident)
+				case domain.InvestigationOutcomeRemediationIssue:
+					issue, found, err := r.store.RemediationIssue(
+						cmd.Context(),
+						session.WorkspaceID,
+						session.ProjectID,
+						outcome.OutcomeID,
+					)
+					if err != nil {
+						return err
+					}
+					if !found {
+						return fmt.Errorf(
+							"investigation outcome issue %q was not found",
+							outcome.OutcomeID,
+						)
+					}
+					detail.Issues = append(detail.Issues, issue)
+				}
+			}
+			if outputJSON {
+				encoder := json.NewEncoder(cmd.OutOrStdout())
+				encoder.SetIndent("", "  ")
+				return encoder.Encode(detail)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Investigation: %s\n", session.ID)
+			fmt.Fprintf(cmd.OutOrStdout(), "Status: %s\n", session.Status)
+			fmt.Fprintf(cmd.OutOrStdout(), "Title: %s\n", session.Title)
+			fmt.Fprintf(
+				cmd.OutOrStdout(),
+				"Model: %s/%s\nMessages: %d\nTool executions: %d\nOutcomes: %d\n",
+				session.Provider,
+				session.Model,
+				len(messages),
+				len(executions),
+				len(outcomes),
+			)
+			for _, message := range messages {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"[%d] %s: %s\n",
+					message.Sequence,
+					message.Role,
+					sessionMessageSummary(message),
+				)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
 	return cmd
 }
 
@@ -318,6 +556,14 @@ func newInvestigationResolveCommand() *cobra.Command {
 				return err
 			}
 			defer r.close()
+			sessionID, err := resolveInvestigationSessionID(
+				cmd.Context(),
+				r,
+				args[0],
+			)
+			if err != nil {
+				return err
+			}
 			service := investigation.NewResolutionService(
 				r.store,
 				investigation.ResolutionConfig{
@@ -330,7 +576,7 @@ func newInvestigationResolveCommand() *cobra.Command {
 			result, err := service.Resolve(
 				cmd.Context(),
 				investigation.ResolutionRequest{
-					SessionID:      args[0],
+					SessionID:      sessionID,
 					SessionOnly:    sessionOnly,
 					RecordIncident: recordIncident,
 					IssueKind:      issueKind,
@@ -404,6 +650,59 @@ func newInvestigationResolveCommand() *cobra.Command {
 	)
 	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
 	return cmd
+}
+
+func resolveInvestigationSessionID(
+	ctx context.Context,
+	r *runtime,
+	value string,
+) (string, error) {
+	value = strings.TrimSpace(value)
+	if !strings.EqualFold(value, "latest") {
+		return value, nil
+	}
+	sessions, err := r.store.InvestigationSessions(
+		ctx,
+		domain.InvestigationSessionFilter{
+			WorkspaceID: r.cfg.Catalog.WorkspaceID,
+			ProjectID:   r.cfg.Catalog.ProjectID,
+			Status:      domain.InvestigationSessionActive,
+			Limit:       1,
+		},
+	)
+	if err != nil {
+		return "", err
+	}
+	if len(sessions) == 0 {
+		return "", errors.New("no active investigation session was found")
+	}
+	return sessions[0].ID, nil
+}
+
+func sessionMessageSummary(message domain.InvestigationMessage) string {
+	var parts []string
+	for _, content := range message.Content {
+		switch content.Type {
+		case domain.SessionContentText:
+			parts = append(parts, strings.TrimSpace(content.Text))
+		case domain.SessionContentToolCall:
+			parts = append(parts, "call "+content.ToolName)
+		case domain.SessionContentToolResult:
+			if content.Error != "" {
+				parts = append(parts, "tool error: "+content.Error)
+			} else {
+				parts = append(parts, "tool result "+content.ToolCallID)
+			}
+		}
+	}
+	summary := strings.Join(parts, " | ")
+	summary = strings.Join(strings.Fields(summary), " ")
+	const maxSummaryRunes = 240
+	runes := []rune(summary)
+	if len(runes) > maxSummaryRunes {
+		summary = string(runes[:maxSummaryRunes]) + "..."
+	}
+	return summary
 }
 
 func parseResolutionChoices(
@@ -1139,6 +1438,7 @@ func newIssueCommand() *cobra.Command {
 		Short: "Inspect remediation issues recorded from investigations",
 	}
 	cmd.AddCommand(newIssueListCommand(), newIssueShowCommand())
+	cmd.AddCommand(newIssueUpdateCommand(), newIssueCloseCommand())
 	return cmd
 }
 
@@ -1259,6 +1559,174 @@ func newIssueShowCommand() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
 	return cmd
+}
+
+func newIssueUpdateCommand() *cobra.Command {
+	var kindName string
+	var title string
+	var description string
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "update <issue-id>",
+		Short: "Update an open remediation issue",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var kind *domain.RemediationIssueKind
+			if cmd.Flags().Changed("kind") {
+				value, err := parseRemediationIssueKind(kindName)
+				if err != nil {
+					return err
+				}
+				kind = &value
+			}
+			var titleValue *string
+			if cmd.Flags().Changed("title") {
+				titleValue = &title
+			}
+			var descriptionValue *string
+			if cmd.Flags().Changed("description") {
+				descriptionValue = &description
+			}
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			service := remediationpkg.NewService(
+				r.store,
+				remediationpkg.Config{
+					WorkspaceID: r.cfg.Catalog.WorkspaceID,
+					ProjectID:   r.cfg.Catalog.ProjectID,
+					Now:         time.Now,
+				},
+			)
+			result, err := service.Update(
+				cmd.Context(),
+				remediationpkg.UpdateRequest{
+					ID:          args[0],
+					Kind:        kind,
+					Title:       titleValue,
+					Description: descriptionValue,
+				},
+			)
+			if err != nil {
+				return err
+			}
+			return writeRemediationResult(cmd, result, outputJSON)
+		},
+	}
+	cmd.Flags().StringVar(
+		&kindName,
+		"kind",
+		"",
+		"new kind: bug, task, follow-up, or problem",
+	)
+	cmd.Flags().StringVar(&title, "title", "", "new issue title")
+	cmd.Flags().StringVar(
+		&description,
+		"description",
+		"",
+		"new issue description; may be empty",
+	)
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	return cmd
+}
+
+func newIssueCloseCommand() *cobra.Command {
+	var description string
+	var endValue string
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "close <issue-id>",
+		Short: "Close an open remediation issue",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var descriptionValue *string
+			if cmd.Flags().Changed("description") {
+				descriptionValue = &description
+			}
+			var closedAt *time.Time
+			if strings.TrimSpace(endValue) != "" {
+				value, err := parseTelemetryTime("--end", endValue)
+				if err != nil {
+					return err
+				}
+				closedAt = &value
+			}
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			service := remediationpkg.NewService(
+				r.store,
+				remediationpkg.Config{
+					WorkspaceID: r.cfg.Catalog.WorkspaceID,
+					ProjectID:   r.cfg.Catalog.ProjectID,
+					Now:         time.Now,
+				},
+			)
+			result, err := service.Close(
+				cmd.Context(),
+				remediationpkg.CloseRequest{
+					ID:          args[0],
+					Description: descriptionValue,
+					ClosedAt:    closedAt,
+				},
+			)
+			if err != nil {
+				return err
+			}
+			return writeRemediationResult(cmd, result, outputJSON)
+		},
+	}
+	cmd.Flags().StringVar(
+		&description,
+		"description",
+		"",
+		"replace the issue description when closing",
+	)
+	cmd.Flags().StringVar(&endValue, "end", "", "RFC3339 close time; defaults to now")
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	return cmd
+}
+
+func parseRemediationIssueKind(value string) (domain.RemediationIssueKind, error) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "follow-up" {
+		value = string(domain.RemediationIssueFollowUp)
+	}
+	kind := domain.RemediationIssueKind(value)
+	if !kind.Valid() {
+		return "", fmt.Errorf(
+			"invalid issue kind %q; expected bug, task, follow-up, or problem",
+			value,
+		)
+	}
+	return kind, nil
+}
+
+func writeRemediationResult(
+	cmd *cobra.Command,
+	result remediationpkg.Result,
+	outputJSON bool,
+) error {
+	for _, warning := range result.Warnings {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
+	}
+	if outputJSON {
+		encoder := json.NewEncoder(cmd.OutOrStdout())
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(result)
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Issue: %s\n", result.Issue.ID)
+	fmt.Fprintf(cmd.OutOrStdout(), "Kind: %s\n", result.Issue.Kind)
+	fmt.Fprintf(cmd.OutOrStdout(), "Status: %s\n", result.Issue.Status)
+	fmt.Fprintf(cmd.OutOrStdout(), "Title: %s\n", result.Issue.Title)
+	if result.Issue.Description != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), "Description: %s\n", result.Issue.Description)
+	}
+	return nil
 }
 
 func newIncidentCreateCommand() *cobra.Command {

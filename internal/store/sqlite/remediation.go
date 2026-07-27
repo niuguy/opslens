@@ -81,6 +81,90 @@ ORDER BY updated_at DESC, id`,
 	return issues, rows.Err()
 }
 
+func (s *Store) UpdateRemediationIssue(
+	ctx context.Context,
+	issue domain.RemediationIssue,
+) error {
+	if err := validateRemediationIssue(issue); err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	current, err := scanRemediationIssue(tx.QueryRowContext(ctx, `
+SELECT id, workspace_id, project_id, kind, status, title, description,
+       created_at, updated_at, closed_at
+FROM remediation_issues
+WHERE workspace_id = ? AND project_id = ? AND id = ?`,
+		issue.WorkspaceID,
+		issue.ProjectID,
+		issue.ID,
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("remediation issue %q was not found", issue.ID)
+	}
+	if err != nil {
+		return err
+	}
+	if current.Status != domain.RemediationIssueStatusOpen {
+		return fmt.Errorf("remediation issue %q is already %s", issue.ID, current.Status)
+	}
+	if !issue.CreatedAt.Equal(current.CreatedAt) {
+		return errors.New("remediation issue creation time cannot be changed")
+	}
+	if issue.UpdatedAt.Before(current.UpdatedAt) {
+		return errors.New("remediation issue update time cannot move backwards")
+	}
+	var closedAt any
+	if issue.ClosedAt != nil {
+		closedAt = formatTime(*issue.ClosedAt)
+	}
+	result, err := tx.ExecContext(ctx, `
+UPDATE remediation_issues
+SET kind = ?, status = ?, title = ?, description = ?, updated_at = ?, closed_at = ?
+WHERE workspace_id = ? AND project_id = ? AND id = ? AND status = ?`,
+		issue.Kind,
+		issue.Status,
+		issue.Title,
+		issue.Description,
+		formatTime(issue.UpdatedAt),
+		closedAt,
+		issue.WorkspaceID,
+		issue.ProjectID,
+		issue.ID,
+		domain.RemediationIssueStatusOpen,
+	)
+	if err != nil {
+		return fmt.Errorf("update remediation issue %q: %w", issue.ID, err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed != 1 {
+		return fmt.Errorf("remediation issue %q is no longer open", issue.ID)
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE investigation_outcomes
+SET issue_kind = ?
+WHERE workspace_id = ? AND project_id = ? AND kind = ? AND outcome_id = ?`,
+		issue.Kind,
+		issue.WorkspaceID,
+		issue.ProjectID,
+		domain.InvestigationOutcomeRemediationIssue,
+		issue.ID,
+	); err != nil {
+		return fmt.Errorf(
+			"refresh investigation links for remediation issue %q: %w",
+			issue.ID,
+			err,
+		)
+	}
+	return tx.Commit()
+}
+
 func (s *Store) ResolveInvestigationSession(
 	ctx context.Context,
 	resolution domain.InvestigationResolution,
@@ -280,6 +364,12 @@ func validateRemediationIssue(issue domain.RemediationIssue) error {
 	}
 	if issue.Status == domain.RemediationIssueStatusOpen && issue.ClosedAt != nil {
 		return errors.New("open remediation issue cannot have a close time")
+	}
+	if issue.ClosedAt != nil && issue.ClosedAt.Before(issue.CreatedAt) {
+		return errors.New("remediation issue close time cannot precede creation time")
+	}
+	if issue.ClosedAt != nil && issue.UpdatedAt.Before(*issue.ClosedAt) {
+		return errors.New("remediation issue update time cannot precede close time")
 	}
 	return nil
 }

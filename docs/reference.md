@@ -9,7 +9,7 @@ files into searchable operational evidence. The MVP ships as one Go binary and
 stores its index in a project-local SQLite database.
 
 The primary workflow is `opslens inv`: give it a symptom, exact error, alert, or
-log dump, then follow up against the same auditable investigation session.
+log dump, then investigate and follow up in the same auditable terminal chat.
 
 The first release uses:
 
@@ -127,6 +127,11 @@ opslens inv payment connection refused
 kubectl logs deployment/checkout | opslens inv
 ```
 
+With terminal input and output, `inv` opens a Bubble Tea chat and remains open
+for follow-ups. Piped input, `--once`, and `--json` execute one bounded agent
+turn and exit. `--interactive` can force the chat when terminal detection is not
+available.
+
 It accepts up to 256 KiB of UTF-8 input, normalizes line endings, redacts common
 tokens, passwords, and private keys, and atomically stores an active session
 plus its initial user message. A bounded OpenAI Responses loop can then call eight
@@ -143,11 +148,11 @@ tool trajectory but is not automatically stored as an `ObservationWindow` or
 attached to an incident. Use the explicit telemetry commands when the result
 should become durable incident evidence.
 
-Resume the same durable context with:
+Reopen the same durable chat with:
 
 ```bash
-opslens inv -s <session-id> "Could DNS be involved?"
-opslens inv -s latest "What changed?"
+opslens inv -s <session-id>
+opslens inv -s latest
 ```
 
 The follow-up is normalized and redacted, atomically appended at the next
@@ -573,7 +578,7 @@ opslens doctor                 Check SQLite, OpenAI credentials, and model acces
 opslens ingest [path]          Incrementally ingest supported files
 opslens search <query>         Run lexical, vector, or hybrid retrieval
 opslens ask <question>         Generate a cited answer through the OpenAI API
-opslens inv [symptom...]       Run a bounded, evidence-seeking investigation
+opslens inv [symptom...]       Open an iterative evidence-seeking investigation
 opslens inv list               List active or completed investigation sessions
 opslens inv show               Show messages, tools, and linked outcomes
 opslens inv resolve            Complete a session with explicit selected outcomes
@@ -612,7 +617,8 @@ opslens search --mode lexical --evidence-kind query --service shop/payment "fail
 opslens search --mode lexical --evidence-kind observation --incident incident-123 "errors"
 opslens search --mode lexical --evidence-kind incident --incident incident-123 "recovered"
 opslens inv --record-only < error.log
-opslens inv -s latest "What evidence rules out DNS?"
+opslens inv --once "payment connection refused"
+opslens inv -s latest
 opslens inv show latest
 opslens inv resolve latest --as incident,bug
 opslens issue update <issue-id> --kind task

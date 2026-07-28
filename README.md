@@ -2,7 +2,8 @@
 
 OpsLens is a local-first incident investigation CLI. Give it a symptom, exact
 error, alert, or log dump; it retrieves project evidence, runs bounded read-only
-tools, returns cited findings, and preserves the investigation for follow-up.
+tools, opens an iterative terminal chat, returns cited findings, and preserves
+the investigation for follow-up.
 
 The v0.1 release is designed for one operator working in one project. It ships
 as a single CGo-free Go binary, stores durable state in project-local SQLite,
@@ -21,6 +22,11 @@ opslens ingest runbooks
 opslens inv "paste the symptom or exact error here"
 ```
 
+In a terminal, `inv` opens the investigation chat immediately, shows each
+read-only tool as it runs, and keeps accepting follow-ups until `/exit` or an
+idle `Ctrl+C`. Press `Ctrl+C` while the agent is busy to cancel only the current
+reasoning run; the durable session remains available.
+
 Replace `runbooks` with the smallest documentation or source directory that has
 useful operational context. Before the first ingest, preview exactly what would
 be selected:
@@ -35,11 +41,21 @@ project-specific exclusions.
 
 ## Continue and decide the outcome
 
-An investigation is a durable session, not automatically an incident:
+An investigation is a durable session, not automatically an incident. Continue
+inside the chat, or reopen it later:
 
 ```bash
-opslens inv -s latest "What remains unproven?"
+opslens inv -s latest
 opslens inv show latest
+```
+
+For scripts or the previous print-and-exit behavior, use `--once` or `--json`.
+Piped input remains one-shot because stdin is carrying the evidence:
+
+```bash
+opslens inv --once "payment connection refused"
+kubectl logs deployment/checkout --since=10m | opslens inv
+opslens inv --json "payment connection refused"
 ```
 
 After reviewing the findings, explicitly choose what to record:

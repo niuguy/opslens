@@ -31,12 +31,25 @@ Pass a symptom or exact error directly:
 opslens inv "checkout cannot reach payment: connection refused"
 ```
 
+When stdin and stdout are terminals, this opens a full-window chat. The agent
+runs a bounded ReAct cycle for the first message, shows tool lifecycle updates,
+returns a grounded conclusion, and then waits for another user message. Use:
+
+- `Enter` to send.
+- `Ctrl+J` to insert a newline.
+- `Ctrl+C` while busy to cancel the current run without deleting the session.
+- `/exit` or an idle `Ctrl+C` to leave the chat.
+
 Or pipe a bounded log dump:
 
 ```bash
 kubectl logs deployment/checkout --since=10m | opslens inv
 opslens inv < error.log
 ```
+
+Piped input is processed once and exits because stdin is occupied by the
+evidence. `--once` provides the same print-and-exit behavior from a terminal;
+`--json` remains the machine-readable one-shot interface.
 
 Input must be UTF-8 and at most 256 KiB. OpsLens normalizes line endings and
 redacts common passwords, tokens, API keys, and private-key blocks before
@@ -67,29 +80,34 @@ RFC3339 window no longer than one hour, and obey provider-specific result
 limits. Their compact result is audited in the session but is not automatically
 promoted to an incident observation.
 
-In human mode, OpsLens prints concise turn, tool, synthesis, and completion
-progress to stderr while the final findings remain on stdout. `--json` suppresses
-the progress stream so automation receives only the documented JSON result.
+The chat renders turn, tool, synthesis, and completion events in its transcript.
+Human `--once` mode prints concise progress to stderr while findings remain on
+stdout. `--json` suppresses progress so automation receives only documented
+JSON.
 
 If the model requests the same tool with identical effective JSON arguments,
 OpsLens does not execute it again. The duplicate is recorded as a failed tool
 attempt, and the model is told to reuse the existing evidence or change the
-query. This protection includes earlier turns and resumed sessions.
+query. This protection is scoped to one user-triggered reasoning run. A later
+follow-up starts a new run and may intentionally repeat a retrieval or refresh a
+telemetry query.
 
 The agent cannot execute remediation, change infrastructure, create incidents,
 or create issues.
 
 ## Follow up without losing context
 
-Resume by ID or select the most recently updated active session:
+Continue in the open chat, or reopen by ID or the most recently updated active
+session:
 
 ```bash
-opslens inv -s <session-id> "Could DNS be involved?"
-opslens inv -s latest "What evidence contradicts the leading hypothesis?"
+opslens inv -s <session-id>
+opslens inv -s latest
 ```
 
 Each follow-up is redacted and appended to the same provider-neutral durable
-history. A completed session cannot be resumed. Long histories are rejected
+history. An optional initial follow-up can still be supplied on the command
+line. A completed session cannot be resumed. Long histories are rejected
 before a model call at the configured 512 KiB serialized-history ceiling; start
 a new session with a concise summary when that happens.
 

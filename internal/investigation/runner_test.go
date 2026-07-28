@@ -336,13 +336,14 @@ func TestRunnerRejectsCanonicalDuplicateToolCalls(t *testing.T) {
 	}
 }
 
-func TestRunnerRejectsDuplicateFromEarlierSessionTurn(t *testing.T) {
+func TestRunnerRejectsDuplicateFromSameReasoningRun(t *testing.T) {
 	session, initial := runnerFixture()
 	previous := domain.InvestigationToolExecution{
 		ID:            "tool-previous",
 		WorkspaceID:   session.WorkspaceID,
 		ProjectID:     session.ProjectID,
 		SessionID:     session.ID,
+		RunID:         initial.ID,
 		ToolCallID:    "previous",
 		ToolName:      "search_runbooks",
 		SideEffect:    domain.ToolSideEffectRead,
@@ -404,6 +405,81 @@ func TestRunnerRejectsDuplicateFromEarlierSessionTurn(t *testing.T) {
 	}
 }
 
+func TestRunnerAllowsRepeatedToolCallAfterUserFollowUp(t *testing.T) {
+	session, initial := runnerFixture()
+	previous := domain.InvestigationToolExecution{
+		ID:            "tool-previous",
+		WorkspaceID:   session.WorkspaceID,
+		ProjectID:     session.ProjectID,
+		SessionID:     session.ID,
+		RunID:         initial.ID,
+		ToolCallID:    "previous",
+		ToolName:      "search_runbooks",
+		SideEffect:    domain.ToolSideEffectRead,
+		Authorization: domain.ToolAuthorizationNotRequired,
+		Status:        domain.ToolExecutionSucceeded,
+		Arguments:     json.RawMessage(`{"query":"payment"}`),
+		Result:        json.RawMessage(`{"results":[]}`),
+		StartedAt:     time.Now(),
+	}
+	completedAt := previous.StartedAt
+	previous.CompletedAt = &completedAt
+	followUp := initial
+	followUp.ID = "message-follow-up"
+	followUp.Sequence = 2
+	followUp.Content[0].Text = "Check the runbook again"
+	runStore := &recordingRunStore{
+		messages:   []domain.InvestigationMessage{initial, followUp},
+		executions: []domain.InvestigationToolExecution{previous},
+	}
+	agent := &scriptedAgent{responses: []model.AgentResponse{
+		{
+			Message: model.Message{
+				Role: model.RoleAssistant,
+				Content: []model.ContentBlock{{
+					Type: model.ContentToolCall,
+					ToolCall: &model.ToolCall{
+						ID:        "repeated-after-follow-up",
+						Name:      "search_runbooks",
+						Arguments: json.RawMessage(`{"query":"payment"}`),
+					},
+				}},
+			},
+			StopReason: model.StopToolCall,
+		},
+		{
+			Message: model.Message{
+				Role: model.RoleAssistant,
+				Content: []model.ContentBlock{{
+					Type: model.ContentText,
+					Text: "The refreshed result is available.",
+				}},
+			},
+			StopReason: model.StopComplete,
+		},
+	}}
+	tool := &stubAgentTool{}
+	runner := NewRunner(agent, runStore, []AgentTool{tool}, RunnerConfig{
+		MaxTurns:     3,
+		MaxToolCalls: 1,
+		MaxTokens:    100,
+		Now:          time.Now,
+		NewRecordID:  sequentialRecordID(),
+	})
+
+	result, err := runner.Run(t.Context(), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tool.calls != 1 || result.RunID != followUp.ID {
+		t.Fatalf("follow-up did not start a fresh reasoning run: result=%+v calls=%d", result, tool.calls)
+	}
+	latest := runStore.executions[len(runStore.executions)-1]
+	if latest.RunID != followUp.ID || latest.Status != domain.ToolExecutionSucceeded {
+		t.Fatalf("unexpected follow-up execution: %+v", latest)
+	}
+}
+
 func runnerFixture() (domain.InvestigationSession, domain.InvestigationMessage) {
 	now := time.Date(2026, 7, 26, 11, 0, 0, 0, time.UTC)
 	session := domain.InvestigationSession{
@@ -454,13 +530,20 @@ func (s *recordingRunStore) PutInvestigationMessage(
 	return nil
 }
 
-func (s *recordingRunStore) InvestigationToolExecutions(
-	context.Context,
-	string,
-	string,
-	string,
+func (s *recordingRunStore) InvestigationToolExecutionsForRun(
+	_ context.Context,
+	_ string,
+	_ string,
+	_ string,
+	runID string,
 ) ([]domain.InvestigationToolExecution, error) {
-	return append([]domain.InvestigationToolExecution(nil), s.executions...), nil
+	var executions []domain.InvestigationToolExecution
+	for _, execution := range s.executions {
+		if execution.RunID == runID {
+			executions = append(executions, execution)
+		}
+	}
+	return executions, nil
 }
 
 func (s *recordingRunStore) PutInvestigationToolExecution(

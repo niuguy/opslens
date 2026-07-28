@@ -1,0 +1,455 @@
+package investigationtui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/niuguy/opslens/internal/domain"
+	"github.com/niuguy/opslens/internal/investigation"
+)
+
+type Backend interface {
+	Submit(
+		context.Context,
+		string,
+		string,
+		string,
+		investigation.AgentEventSink,
+	) (investigation.ConversationTurn, error)
+	History(context.Context, string) (investigation.ConversationHistory, error)
+}
+
+type Config struct {
+	SessionID   string
+	InitialText string
+	Title       string
+	Input       io.Reader
+	Output      io.Writer
+}
+
+type Result struct {
+	SessionID string
+}
+
+type transcriptEntry struct {
+	role       string
+	text       string
+	toolCallID string
+	status     domain.ToolExecutionStatus
+}
+
+type model struct {
+	ctx         context.Context
+	backend     Backend
+	title       string
+	sessionID   string
+	initialText string
+	entries     []transcriptEntry
+	viewport    viewport.Model
+	input       textarea.Model
+	width       int
+	height      int
+	busy        bool
+	status      string
+	turnCancel  context.CancelFunc
+	stream      <-chan streamItem
+	lastError   error
+}
+
+type streamStartedMsg struct {
+	stream <-chan streamItem
+}
+
+type streamItem struct {
+	event *investigation.AgentEvent
+	turn  *investigation.ConversationTurn
+	err   error
+	done  bool
+}
+
+type streamItemMsg struct {
+	item   streamItem
+	stream <-chan streamItem
+}
+
+func Run(ctx context.Context, backend Backend, config Config) (Result, error) {
+	if backend == nil {
+		return Result{}, fmt.Errorf("investigation chat backend is required")
+	}
+	history := investigation.ConversationHistory{}
+	var err error
+	if strings.TrimSpace(config.SessionID) != "" {
+		history, err = backend.History(ctx, config.SessionID)
+		if err != nil {
+			return Result{}, err
+		}
+		if history.Session.Status != domain.InvestigationSessionActive {
+			return Result{}, fmt.Errorf(
+				"investigation session %q is not active",
+				history.Session.ID,
+			)
+		}
+	}
+	m := newModel(ctx, backend, config, history)
+	options := []tea.ProgramOption{tea.WithContext(ctx)}
+	if config.Input != nil {
+		options = append(options, tea.WithInput(config.Input))
+	}
+	if config.Output != nil {
+		options = append(options, tea.WithOutput(config.Output))
+	}
+	program := tea.NewProgram(m, options...)
+	finalModel, err := program.Run()
+	if err != nil {
+		return Result{}, err
+	}
+	final := finalModel.(model)
+	return Result{SessionID: final.sessionID}, nil
+}
+
+func newModel(
+	ctx context.Context,
+	backend Backend,
+	config Config,
+	history investigation.ConversationHistory,
+) model {
+	input := textarea.New()
+	input.Placeholder = "Ask about the incident or paste more evidence…"
+	input.ShowLineNumbers = false
+	input.SetHeight(3)
+	input.CharLimit = investigation.MaxIntakeBytes
+	input.KeyMap.InsertNewline = key.NewBinding(
+		key.WithKeys("ctrl+j"),
+		key.WithHelp("ctrl+j", "newline"),
+	)
+	input.Focus()
+	view := viewport.New(viewport.WithWidth(80), viewport.WithHeight(14))
+	view.SoftWrap = true
+	m := model{
+		ctx:         ctx,
+		backend:     backend,
+		title:       strings.TrimSpace(config.Title),
+		sessionID:   strings.TrimSpace(config.SessionID),
+		initialText: strings.TrimSpace(config.InitialText),
+		viewport:    view,
+		input:       input,
+		width:       80,
+		height:      24,
+		status:      "Ready",
+	}
+	if history.Session.ID != "" {
+		m.title = history.Session.Title
+		m.entries = historyEntries(history)
+	}
+	m.refreshViewport()
+	return m
+}
+
+func (m model) Init() tea.Cmd {
+	commands := []tea.Cmd{textarea.Blink}
+	if m.initialText != "" {
+		commands = append(commands, func() tea.Msg {
+			return submitInitialMsg(m.initialText)
+		})
+	}
+	return tea.Batch(commands...)
+}
+
+type submitInitialMsg string
+
+func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	switch message := message.(type) {
+	case tea.WindowSizeMsg:
+		m.width = message.Width
+		m.height = message.Height
+		m.resize()
+		m.refreshViewport()
+		return m, nil
+	case submitInitialMsg:
+		return m.submit(string(message))
+	case streamStartedMsg:
+		m.stream = message.stream
+		return m, waitForStream(message.stream)
+	case streamItemMsg:
+		m.stream = message.stream
+		if message.item.event != nil {
+			m.applyAgentEvent(*message.item.event)
+			m.refreshViewport()
+			return m, waitForStream(message.stream)
+		}
+		if message.item.done {
+			m.finishTurn(message.item)
+			m.refreshViewport()
+			return m, nil
+		}
+	case tea.KeyPressMsg:
+		keyName := message.Keystroke()
+		if keyName == "ctrl+c" {
+			if m.busy && m.turnCancel != nil {
+				m.status = "Cancelling current investigation…"
+				m.turnCancel()
+				return m, nil
+			}
+			return m, tea.Quit
+		}
+		if m.busy {
+			return m, nil
+		}
+		if keyName == "enter" {
+			return m.submit(m.input.Value())
+		}
+	}
+	var command tea.Cmd
+	if !m.busy {
+		m.input, command = m.input.Update(message)
+	} else {
+		m.viewport, command = m.viewport.Update(message)
+	}
+	return m, command
+}
+
+func (m model) submit(raw string) (tea.Model, tea.Cmd) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return m, nil
+	}
+	switch strings.ToLower(raw) {
+	case "/exit", "/quit", "exit", "quit":
+		return m, tea.Quit
+	case "/help":
+		m.entries = append(m.entries, transcriptEntry{
+			role: "system",
+			text: "Commands: /help, /exit. Press Enter to send, Ctrl+J for a newline, and Ctrl+C to cancel the current run or exit while idle. After leaving, use `opslens inv resolve <session-id> --as <outcome>` to record an outcome.",
+		})
+		m.input.Reset()
+		m.refreshViewport()
+		return m, nil
+	}
+	m.entries = append(m.entries, transcriptEntry{role: "user", text: raw})
+	m.input.Reset()
+	m.input.Blur()
+	m.busy = true
+	m.lastError = nil
+	m.status = "Starting investigation…"
+	m.refreshViewport()
+	turnContext, cancel := context.WithCancel(m.ctx)
+	m.turnCancel = cancel
+	title := m.title
+	if m.sessionID != "" {
+		title = ""
+	}
+	return m, startTurn(
+		turnContext,
+		m.backend,
+		m.sessionID,
+		raw,
+		title,
+	)
+}
+
+func startTurn(
+	ctx context.Context,
+	backend Backend,
+	sessionID string,
+	raw string,
+	title string,
+) tea.Cmd {
+	return func() tea.Msg {
+		stream := make(chan streamItem, 32)
+		go func() {
+			turn, err := backend.Submit(ctx, sessionID, raw, title, func(event investigation.AgentEvent) {
+				select {
+				case stream <- streamItem{event: &event}:
+				case <-ctx.Done():
+				}
+			})
+			stream <- streamItem{turn: &turn, err: err, done: true}
+			close(stream)
+		}()
+		return streamStartedMsg{stream: stream}
+	}
+}
+
+func waitForStream(stream <-chan streamItem) tea.Cmd {
+	return func() tea.Msg {
+		item, ok := <-stream
+		if !ok {
+			return streamItemMsg{item: streamItem{done: true}, stream: stream}
+		}
+		return streamItemMsg{item: item, stream: stream}
+	}
+}
+
+func (m *model) finishTurn(item streamItem) {
+	if m.turnCancel != nil {
+		m.turnCancel()
+		m.turnCancel = nil
+	}
+	m.busy = false
+	m.stream = nil
+	if item.turn != nil && item.turn.Session.ID != "" {
+		m.sessionID = item.turn.Session.ID
+		m.title = item.turn.Session.Title
+		for index := len(m.entries) - 1; index >= 0; index-- {
+			if m.entries[index].role == "user" {
+				m.entries[index].text = item.turn.Intake.Text
+				break
+			}
+		}
+	}
+	if item.err != nil {
+		m.lastError = item.err
+		if errors.Is(item.err, context.Canceled) || errors.Is(item.err, context.DeadlineExceeded) {
+			m.status = "Investigation cancelled; the session is saved"
+		} else {
+			m.status = "Investigation failed; the session is saved"
+			m.entries = append(m.entries, transcriptEntry{
+				role: "error",
+				text: item.err.Error(),
+			})
+		}
+	} else if item.turn != nil {
+		m.entries = append(m.entries, transcriptEntry{
+			role: "assistant",
+			text: item.turn.Run.Text,
+		})
+		m.status = fmt.Sprintf(
+			"Conclusion ready · %d turn(s) · %d tool call(s)",
+			item.turn.Run.Turns,
+			item.turn.Run.ToolCalls,
+		)
+	} else {
+		m.status = "Ready"
+	}
+	m.input.Focus()
+}
+
+func (m *model) applyAgentEvent(event investigation.AgentEvent) {
+	switch event.Type {
+	case investigation.AgentEventTurnStarted:
+		m.status = fmt.Sprintf("Reasoning · turn %d/%d", event.Turn, event.MaxTurns)
+	case investigation.AgentEventFinalSynthesis:
+		m.status = fmt.Sprintf("Synthesizing findings · turn %d/%d", event.Turn, event.MaxTurns)
+	case investigation.AgentEventToolStarted:
+		m.status = "Running " + event.ToolName
+		m.entries = append(m.entries, transcriptEntry{
+			role:       "tool",
+			text:       event.ToolName,
+			toolCallID: event.ToolCallID,
+			status:     domain.ToolExecutionRunning,
+		})
+	case investigation.AgentEventToolFinished:
+		m.status = fmt.Sprintf("Finished %s · %s", event.ToolName, event.Status)
+		for index := len(m.entries) - 1; index >= 0; index-- {
+			if m.entries[index].toolCallID == event.ToolCallID {
+				m.entries[index].status = event.Status
+				break
+			}
+		}
+	case investigation.AgentEventAnswerCompleted:
+		m.status = "Finalizing answer…"
+	}
+}
+
+func (m *model) resize() {
+	width := max(30, m.width-4)
+	m.input.SetWidth(width)
+	m.input.SetHeight(3)
+	m.viewport.SetWidth(width)
+	m.viewport.SetHeight(max(4, m.height-11))
+}
+
+func (m *model) refreshViewport() {
+	m.viewport.SetContent(renderEntries(m.entries, max(30, m.viewport.Width())))
+	m.viewport.GotoBottom()
+}
+
+func (m model) View() tea.View {
+	headerTitle := m.title
+	if headerTitle == "" {
+		headerTitle = "New investigation"
+	}
+	session := m.sessionID
+	if session == "" {
+		session = "not saved yet"
+	}
+	header := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("63")).Render("OpsLens") +
+		" · " + headerTitle + " · " + session
+	statusStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	helpStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
+	content := lipgloss.NewStyle().Padding(1, 2).Width(m.width).Render(
+		header + "\n\n" +
+			m.viewport.View() + "\n\n" +
+			statusStyle.Render(m.status) + "\n" +
+			m.input.View() + "\n" +
+			helpStyle.Render("Enter send · Ctrl+J newline · Ctrl+C cancel/exit · /help"),
+	)
+	view := tea.NewView(content)
+	view.AltScreen = true
+	view.WindowTitle = "OpsLens investigation"
+	return view
+}
+
+func renderEntries(entries []transcriptEntry, width int) string {
+	var rendered []string
+	for _, entry := range entries {
+		switch entry.role {
+		case "user":
+			label := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39")).Render("You")
+			rendered = append(rendered, label+"\n"+entry.text)
+		case "assistant":
+			label := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("63")).Render("Agent")
+			rendered = append(rendered, label+"\n"+entry.text)
+		case "tool":
+			marker := "…"
+			if entry.status == domain.ToolExecutionSucceeded {
+				marker = "✓"
+			} else if entry.status == domain.ToolExecutionFailed {
+				marker = "✗"
+			}
+			rendered = append(rendered, fmt.Sprintf("  %s %s · %s", marker, entry.text, entry.status))
+		case "error":
+			rendered = append(rendered, lipgloss.NewStyle().Foreground(lipgloss.Color("196")).Render("Error\n"+entry.text))
+		case "system":
+			rendered = append(rendered, lipgloss.NewStyle().Foreground(lipgloss.Color("244")).Render(entry.text))
+		}
+	}
+	return lipgloss.NewStyle().Width(width).Render(strings.Join(rendered, "\n\n"))
+}
+
+func historyEntries(history investigation.ConversationHistory) []transcriptEntry {
+	executionByCall := make(map[string]domain.InvestigationToolExecution, len(history.Executions))
+	for _, execution := range history.Executions {
+		executionByCall[execution.ToolCallID] = execution
+	}
+	var entries []transcriptEntry
+	for _, message := range history.Messages {
+		for _, content := range message.Content {
+			switch content.Type {
+			case domain.SessionContentText:
+				role := string(message.Role)
+				if role == string(domain.SessionMessageTool) {
+					continue
+				}
+				entries = append(entries, transcriptEntry{role: role, text: content.Text})
+			case domain.SessionContentToolCall:
+				execution := executionByCall[content.ToolCallID]
+				entries = append(entries, transcriptEntry{
+					role:       "tool",
+					text:       content.ToolName,
+					toolCallID: content.ToolCallID,
+					status:     execution.Status,
+				})
+			}
+		}
+	}
+	return entries
+}

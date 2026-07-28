@@ -73,6 +73,7 @@ type InvestigationSessionStore interface {
 	InvestigationMessages(context.Context, string, string, string) ([]domain.InvestigationMessage, error)
 	PutInvestigationToolExecution(context.Context, domain.InvestigationToolExecution) error
 	InvestigationToolExecutions(context.Context, string, string, string) ([]domain.InvestigationToolExecution, error)
+	InvestigationToolExecutionsForRun(context.Context, string, string, string, string) ([]domain.InvestigationToolExecution, error)
 	PutInvestigationOutcome(context.Context, domain.InvestigationOutcome) error
 	InvestigationOutcomes(context.Context, string, string, string) ([]domain.InvestigationOutcome, error)
 	ResolveInvestigationSession(context.Context, domain.InvestigationResolution) error

@@ -89,6 +89,14 @@ Implemented and verified:
   links to zero or more incident or remediation-issue outcomes.
 - `opslens inv [symptom...]` and stdin intake with UTF-8/256 KiB bounds, common
   secret redaction, derived titles, and atomic session/initial-message creation.
+- Terminal `opslens inv` opens a Bubble Tea v2 investigation chat with a
+  scrollable durable transcript, multiline input, visible read-only tool
+  lifecycle, cancellation of the active reasoning run, follow-ups in the same
+  window, and explicit exit. `--once`, `--json`, and piped input retain stable
+  non-interactive behavior.
+- A reusable conversation controller owns start/resume plus one bounded ReAct
+  cycle, so the TUI, human one-shot output, and JSON automation share identical
+  persistence, model, tool, and authorization boundaries.
 - OpenAI Responses `AgentModel` adapter with strict function tools, multiple-call
   parsing, token usage, `store: false`, and opaque encrypted-reasoning
   continuation for stateless tool loops.
@@ -96,9 +104,10 @@ Implemented and verified:
   provider-neutral assistant/tool messages, token accounting, 64 KiB tool-result
   limits, a 512 KiB serialized-history ceiling, and audited execution state. The
   last turn disables tools and requires a grounded final synthesis.
-- Canonical duplicate tool calls are rejected across the complete durable
-  session, including resumed investigations, so retries cannot repeatedly issue
-  the same query under a new call ID or reordered JSON arguments.
+- Canonical duplicate tool calls are rejected within one durable reasoning run,
+  so retries cannot repeat a query under a new call ID or reordered JSON
+  arguments. Each user follow-up gets a new run ID and may deliberately refresh
+  retrieval or telemetry.
 - Provider-neutral runner events expose turns, final synthesis, tool lifecycle,
   and completion. Human CLI output renders concise progress to stderr while JSON
   output remains machine-stable and quiet.
@@ -198,7 +207,7 @@ opslens doctor
 opslens ingest [path] [--dry-run] [--json]
 opslens search <query>
 opslens ask <question>
-opslens inv [symptom...]
+opslens inv [symptom...] [--interactive|--once|--json]
 opslens inv list
 opslens inv show <session-id|latest>
 opslens inv resolve <session-id> --as <outcome>
@@ -316,10 +325,13 @@ Complete these release milestones in order.
   than relying only on the serialized-history ceiling.
 - [x] Force the final turn to synthesize the strongest grounded answer without
   more tools, including what remains unproven.
-- [x] Reject canonical duplicate tool calls across fresh and resumed sessions
-  while preserving failed attempts in the durable audit.
+- [x] Reject canonical duplicate tool calls within each reasoning run while
+  preserving failed attempts in the durable audit and allowing later user turns
+  to refresh evidence.
 - [x] Show provider-neutral turn/tool progress in human mode without contaminating
   JSON output.
+- [x] Make terminal `inv` an iterative chat that stays open for follow-ups and
+  cancellation; preserve one-shot, JSON, and piped automation paths.
 
 #### 3. Onboarding, privacy, and support boundaries
 
@@ -441,6 +453,11 @@ built binary exercised the real OpenAI Responses API again on 2026-07-28 with
 `gpt-5.6-terra`. The investigation completed in two turns, executed one
 successful `search_runbooks` call, persisted four provider-neutral messages, and
 returned a cited answer that separated operator checks from unproven causes.
+After the interactive TUI changes, another clean project exercised the real
+terminal chat on 2026-07-28. The initial investigation completed five model
+turns with four successful local retrieval calls, a DNS follow-up completed in
+the same session with two fresh retrieval calls, `/exit` returned cleanly, and
+the durable audit showed distinct run IDs for the two user turns.
 Embeddings and live telemetry were deliberately excluded from this acceptance
 run. The combined Grafana/Loki live test was also attempted but stopped during
 preflight because Loki was not listening on `localhost:3100`; it did not contact
@@ -527,6 +544,7 @@ internal/domain/remediation.go      typed issues and investigation resolution
 internal/chunk/chunk.go              deterministic chunking
 internal/ingest/ingest.go            file discovery and incremental ingestion
 internal/investigation/              evidence assembly, agent runner, and tools
+internal/tui/investigation/          Bubble Tea investigation conversation UI
 internal/remediation/service.go      issue update/close application lifecycle
 internal/model/openai.go             embeddings and Responses HTTP client
 internal/model/openai_agent.go       OpenAI provider-neutral agent adapter
@@ -591,6 +609,9 @@ docs/releasing.md                    guarded v0.1 release procedure
   semantics.
 - Runner progress events are transient callbacks. Durable messages and tool
   executions remain the source of truth; no server-side event stream exists yet.
+- The TUI renders lifecycle events and complete assistant answers but does not
+  stream provider token deltas yet. Disposition remains the explicit
+  `inv resolve` command after leaving the chat.
 - An agent live-query result remains session evidence until a user explicitly
   promotes it into an observation or selected incident/issue outcome.
 - The Anthropic agent adapter is intentionally deferred; OpenAI remains the only

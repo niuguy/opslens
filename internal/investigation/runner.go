@@ -30,7 +30,7 @@ const defaultMaxHistoryBytes = 512 * 1024
 
 type AgentRunStore interface {
 	InvestigationMessages(context.Context, string, string, string) ([]domain.InvestigationMessage, error)
-	InvestigationToolExecutions(context.Context, string, string, string) ([]domain.InvestigationToolExecution, error)
+	InvestigationToolExecutionsForRun(context.Context, string, string, string, string) ([]domain.InvestigationToolExecution, error)
 	PutInvestigationMessage(context.Context, domain.InvestigationMessage) error
 	PutInvestigationToolExecution(context.Context, domain.InvestigationToolExecution) error
 }
@@ -47,6 +47,7 @@ const (
 
 type AgentEvent struct {
 	Type       AgentEventType             `json:"type"`
+	RunID      string                     `json:"runId,omitempty"`
 	Turn       int                        `json:"turn,omitempty"`
 	MaxTurns   int                        `json:"maxTurns,omitempty"`
 	ToolCallID string                     `json:"toolCallId,omitempty"`
@@ -74,6 +75,7 @@ type Runner struct {
 }
 
 type RunResult struct {
+	RunID      string           `json:"runId"`
 	Text       string           `json:"text"`
 	StopReason model.StopReason `json:"stopReason"`
 	Turns      int              `json:"turns"`
@@ -124,11 +126,16 @@ func (r *Runner) Run(
 	if len(messages) == 0 {
 		return RunResult{}, errors.New("investigation session has no messages")
 	}
-	executions, err := r.store.InvestigationToolExecutions(
+	runID := latestUserMessageID(messages)
+	if runID == "" {
+		return RunResult{}, errors.New("investigation session has no user message")
+	}
+	executions, err := r.store.InvestigationToolExecutionsForRun(
 		ctx,
 		session.WorkspaceID,
 		session.ProjectID,
 		session.ID,
+		runID,
 	)
 	if err != nil {
 		return RunResult{}, err
@@ -161,18 +168,20 @@ func (r *Runner) Run(
 	}
 	nextSequence := messages[len(messages)-1].Sequence + 1
 	var continuation json.RawMessage
-	result := RunResult{}
+	result := RunResult{RunID: runID}
 	for turn := 1; turn <= r.config.MaxTurns; turn++ {
 		finalSynthesis := turn == r.config.MaxTurns
 		if finalSynthesis {
 			r.emit(AgentEvent{
 				Type:     AgentEventFinalSynthesis,
+				RunID:    runID,
 				Turn:     turn,
 				MaxTurns: r.config.MaxTurns,
 			})
 		} else {
 			r.emit(AgentEvent{
 				Type:     AgentEventTurnStarted,
+				RunID:    runID,
 				Turn:     turn,
 				MaxTurns: r.config.MaxTurns,
 			})
@@ -229,6 +238,7 @@ func (r *Runner) Run(
 			}
 			r.emit(AgentEvent{
 				Type:     AgentEventAnswerCompleted,
+				RunID:    runID,
 				Turn:     turn,
 				MaxTurns: r.config.MaxTurns,
 			})
@@ -254,6 +264,7 @@ func (r *Runner) Run(
 				ctx,
 				session,
 				nextSequence,
+				runID,
 				calls,
 				toolMap,
 				seenToolCalls,
@@ -309,6 +320,7 @@ func (r *Runner) executeTools(
 	ctx context.Context,
 	session domain.InvestigationSession,
 	sequence int,
+	runID string,
 	calls []model.ToolCall,
 	tools map[string]AgentTool,
 	seen map[string]struct{},
@@ -337,6 +349,7 @@ func (r *Runner) executeTools(
 			WorkspaceID:   session.WorkspaceID,
 			ProjectID:     session.ProjectID,
 			SessionID:     session.ID,
+			RunID:         runID,
 			ToolCallID:    call.ID,
 			ToolName:      call.Name,
 			SideEffect:    domain.ToolSideEffectRead,
@@ -353,7 +366,7 @@ func (r *Runner) executeTools(
 			toolErr = fmt.Errorf("tool %q has invalid arguments: %w", call.Name, keyErr)
 		} else if _, duplicate := seen[key]; duplicate {
 			toolErr = fmt.Errorf(
-				"tool %q was already called in this investigation with identical arguments; reuse the existing evidence or change the parameters",
+				"tool %q was already called in this reasoning run with identical arguments; reuse the existing evidence or change the parameters",
 				call.Name,
 			)
 		} else {
@@ -369,6 +382,7 @@ func (r *Runner) executeTools(
 		}
 		r.emit(AgentEvent{
 			Type:       AgentEventToolStarted,
+			RunID:      runID,
 			ToolCallID: call.ID,
 			ToolName:   call.Name,
 			Status:     domain.ToolExecutionRunning,
@@ -400,6 +414,7 @@ func (r *Runner) executeTools(
 		}
 		r.emit(AgentEvent{
 			Type:       AgentEventToolFinished,
+			RunID:      runID,
 			ToolCallID: call.ID,
 			ToolName:   call.Name,
 			Status:     execution.Status,
@@ -441,6 +456,15 @@ func agentToolCallKey(name string, arguments json.RawMessage) (string, error) {
 		return "", err
 	}
 	return name + "\x00" + string(canonical), nil
+}
+
+func latestUserMessageID(messages []domain.InvestigationMessage) string {
+	for index := len(messages) - 1; index >= 0; index-- {
+		if messages[index].Role == domain.SessionMessageUser {
+			return messages[index].ID
+		}
+	}
+	return ""
 }
 
 func modelMessages(messages []domain.InvestigationMessage) []model.Message {

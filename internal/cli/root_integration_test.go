@@ -153,6 +153,20 @@ func TestCLIIntegrationInvestigationIntakeWorkflow(t *testing.T) {
 	}
 }
 
+func TestCLIIntegrationInvestigationInteractiveFlagConflicts(t *testing.T) {
+	for _, conflicting := range []string{"--once", "--json", "--record-only"} {
+		_, err := executeCLICommand(
+			"inv",
+			"--interactive",
+			conflicting,
+			"payment unavailable",
+		)
+		if err == nil || !strings.Contains(err.Error(), "--interactive cannot be combined") {
+			t.Fatalf("expected %s conflict, got %v", conflicting, err)
+		}
+	}
+}
+
 func TestCLIIntegrationInvestigationFailureGuidance(t *testing.T) {
 	t.Run("missing API key does not create a session", func(t *testing.T) {
 		t.Setenv("OPENAI_API_KEY", "")
@@ -603,6 +617,7 @@ func TestCLIIntegrationInvestigationLoopHardening(t *testing.T) {
 	stdout, stderr, err := executeCLICommandStreams(
 		"",
 		"inv",
+		"--once",
 		"exercise loop hardening for payment connection refused",
 	)
 	if err != nil {

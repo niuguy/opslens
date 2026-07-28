@@ -31,6 +31,7 @@ import (
 	telemetryloki "github.com/niuguy/opslens/internal/telemetry/loki"
 	telemetryquery "github.com/niuguy/opslens/internal/telemetry/query"
 	telemetrytempo "github.com/niuguy/opslens/internal/telemetry/tempo"
+	investigationtui "github.com/niuguy/opslens/internal/tui/investigation"
 	"github.com/spf13/cobra"
 )
 
@@ -204,24 +205,82 @@ func newInvestigationCommand() *cobra.Command {
 	var sessionID string
 	var outputJSON bool
 	var recordOnly bool
+	var interactive bool
+	var once bool
 	cmd := &cobra.Command{
 		Use:   "inv [symptom...]",
-		Short: "Start an investigation from a symptom, error, or log dump",
+		Short: "Chat through an investigation from a symptom, error, or log dump",
 		Long: `Start or resume an evidence-grounded investigation.
 
 Input may be a short symptom, an exact error, a pasted alert, or UTF-8 text
-piped through stdin. Agent tools are read-only. Use "inv resolve" separately
-when you decide to create an incident or remediation issue.`,
+piped through stdin. A terminal opens an interactive chat by default; --once,
+--json, and piped input retain non-interactive behavior. Agent tools are
+read-only. Use "inv resolve" separately when you decide to create an incident
+or remediation issue.`,
 		Example: `  opslens inv "payment connection refused"
+  opslens inv -s latest
+  opslens inv --once "payment connection refused"
   kubectl logs deployment/checkout | opslens inv
-  opslens inv -s latest "Could DNS be involved?"
   opslens inv --record-only < error.log`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var raw string
-			if len(args) > 0 {
-				raw = strings.Join(args, " ")
-			} else {
+			if interactive && (once || outputJSON || recordOnly) {
+				return errors.New("--interactive cannot be combined with --once, --json, or --record-only")
+			}
+			initialText := strings.TrimSpace(strings.Join(args, " "))
+			useTUI := interactive ||
+				(!once && !outputJSON && !recordOnly && investigationTerminal(cmd))
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			if !recordOnly {
+				if err := validateInvestigationAgent(r); err != nil {
+					return err
+				}
+			}
+			if strings.TrimSpace(sessionID) != "" {
+				if cmd.Flags().Changed("title") {
+					return errors.New("--title cannot be used when resuming a session")
+				}
+				sessionID, err = resolveInvestigationSessionID(
+					cmd.Context(),
+					r,
+					sessionID,
+				)
+				if err != nil {
+					return err
+				}
+			}
+			if useTUI {
+				chat, err := investigationtui.Run(
+					cmd.Context(),
+					newInvestigationConversation(r),
+					investigationtui.Config{
+						SessionID:   sessionID,
+						InitialText: initialText,
+						Title:       title,
+						Input:       cmd.InOrStdin(),
+						Output:      cmd.OutOrStdout(),
+					},
+				)
+				if err != nil {
+					return err
+				}
+				if chat.SessionID != "" {
+					fmt.Fprintf(
+						cmd.OutOrStdout(),
+						"Investigation session %s saved.\nResume: opslens inv -s %s\nResolve: opslens inv resolve %s --as incident\n",
+						chat.SessionID,
+						chat.SessionID,
+						chat.SessionID,
+					)
+				}
+				return nil
+			}
+			raw := initialText
+			if raw == "" {
 				input, err := io.ReadAll(io.LimitReader(
 					cmd.InOrStdin(),
 					investigation.MaxIntakeBytes+1,
@@ -234,134 +293,56 @@ when you decide to create an incident or remediation issue.`,
 				}
 				raw = string(input)
 			}
-			r, err := openRuntime(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer r.close()
-			if !recordOnly {
-				if err := validateInvestigationAgent(r); err != nil {
-					return err
-				}
-			}
-			var result investigation.SessionInputResult
-			if strings.TrimSpace(sessionID) == "" {
-				service := investigation.NewSessionStartService(
-					r.store,
-					investigation.SessionStartConfig{
-						WorkspaceID: r.cfg.Catalog.WorkspaceID,
-						ProjectID:   r.cfg.Catalog.ProjectID,
-						Provider:    r.cfg.Models.Agent.Provider,
-						Model:       r.cfg.Models.Agent.Model,
-						Now:         time.Now,
-						NewRecordID: newRecordID,
-					},
-				)
-				result, err = service.Start(cmd.Context(), raw, title)
-				if err != nil {
-					return err
-				}
-			} else {
-				if cmd.Flags().Changed("title") {
-					return errors.New("--title cannot be used when resuming a session")
-				}
-				sessionID, err = resolveInvestigationSessionID(
+			if recordOnly {
+				result, err := recordInvestigationInput(
 					cmd.Context(),
 					r,
 					sessionID,
+					raw,
+					title,
 				)
 				if err != nil {
 					return err
 				}
-				service := investigation.NewSessionFollowUpService(
-					r.store,
-					investigation.SessionFollowUpConfig{
-						WorkspaceID: r.cfg.Catalog.WorkspaceID,
-						ProjectID:   r.cfg.Catalog.ProjectID,
-						Provider:    r.cfg.Models.Agent.Provider,
-						Model:       r.cfg.Models.Agent.Model,
-						Now:         time.Now,
-						NewRecordID: newRecordID,
-					},
-				)
-				result, err = service.Append(cmd.Context(), sessionID, raw)
-				if err != nil {
+				if outputJSON {
+					encoder := json.NewEncoder(cmd.OutOrStdout())
+					encoder.SetIndent("", "  ")
+					return encoder.Encode(result)
+				}
+				printInvestigationInput(cmd, result, nil)
+				return nil
+			}
+			turn, err := newInvestigationConversation(r).Submit(
+				cmd.Context(),
+				sessionID,
+				raw,
+				title,
+				investigationEventSink(cmd, outputJSON),
+			)
+			if err != nil {
+				if turn.Session.ID == "" {
 					return err
 				}
+				return fmt.Errorf(
+					"investigation session %s agent failed: %w; the redacted intake is saved—run `opslens doctor`, then retry with `opslens inv -s %s \"Continue the investigation\"`",
+					turn.Session.ID,
+					err,
+					turn.Session.ID,
+				)
 			}
 			commandResult := struct {
 				investigation.SessionInputResult
 				Run *investigation.RunResult `json:"run,omitempty"`
 			}{
-				SessionInputResult: result,
-			}
-			if !recordOnly {
-				tools := investigation.NewReadOnlyTools(
-					r.store,
-					r.store,
-					r.cfg.Catalog.WorkspaceID,
-					r.cfg.Catalog.ProjectID,
-				)
-				tools = append(
-					tools,
-					investigation.NewObservabilityTools(
-						newLiveQueryService(r),
-						r.store,
-						r.cfg.Catalog.WorkspaceID,
-						r.cfg.Catalog.ProjectID,
-					)...,
-				)
-				runner := investigation.NewRunner(
-					r.agent,
-					r.store,
-					tools,
-					investigation.RunnerConfig{
-						Now:         time.Now,
-						NewRecordID: newRecordID,
-						EventSink:   investigationEventSink(cmd, outputJSON),
-					},
-				)
-				run, err := runner.Run(cmd.Context(), result.Session)
-				if err != nil {
-					return fmt.Errorf(
-						"investigation session %s agent failed: %w; the redacted intake is saved—run `opslens doctor`, then retry with `opslens inv -s %s \"Continue the investigation\"`",
-						result.Session.ID,
-						err,
-						result.Session.ID,
-					)
-				}
-				commandResult.Run = &run
+				SessionInputResult: turn.SessionInputResult,
+				Run:                &turn.Run,
 			}
 			if outputJSON {
 				encoder := json.NewEncoder(cmd.OutOrStdout())
 				encoder.SetIndent("", "  ")
 				return encoder.Encode(commandResult)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Investigation session: %s\n", result.Session.ID)
-			fmt.Fprintf(cmd.OutOrStdout(), "Status: %s\n", result.Session.Status)
-			fmt.Fprintf(cmd.OutOrStdout(), "Title: %s\n", result.Session.Title)
-			if result.Intake.Redactions > 0 {
-				fmt.Fprintf(
-					cmd.OutOrStdout(),
-					"Input: recorded with %d secret redaction(s)\n",
-					result.Intake.Redactions,
-				)
-			} else {
-				fmt.Fprintln(cmd.OutOrStdout(), "Input: recorded")
-			}
-			if commandResult.Run == nil {
-				fmt.Fprintln(cmd.OutOrStdout(), "Agent: skipped (--record-only)")
-				printInvestigationNextSteps(cmd, result.Session.ID)
-				return nil
-			}
-			fmt.Fprintf(
-				cmd.OutOrStdout(),
-				"Agent: %d turn(s), %d tool call(s)\n\n%s\n",
-				commandResult.Run.Turns,
-				commandResult.Run.ToolCalls,
-				commandResult.Run.Text,
-			)
-			printInvestigationNextSteps(cmd, result.Session.ID)
+			printInvestigationInput(cmd, turn.SessionInputResult, commandResult.Run)
 			return nil
 		},
 	}
@@ -374,6 +355,8 @@ when you decide to create an incident or remediation issue.`,
 		"resume an active investigation session",
 	)
 	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	cmd.Flags().BoolVar(&interactive, "interactive", false, "force the interactive investigation chat")
+	cmd.Flags().BoolVar(&once, "once", false, "run one agent turn and exit")
 	cmd.Flags().BoolVar(
 		&recordOnly,
 		"record-only",
@@ -386,6 +369,117 @@ when you decide to create an incident or remediation issue.`,
 		newInvestigationResolveCommand(),
 	)
 	return cmd
+}
+
+func newInvestigationConversation(r *runtime) *investigation.Conversation {
+	tools := investigation.NewReadOnlyTools(
+		r.store,
+		r.store,
+		r.cfg.Catalog.WorkspaceID,
+		r.cfg.Catalog.ProjectID,
+	)
+	tools = append(
+		tools,
+		investigation.NewObservabilityTools(
+			newLiveQueryService(r),
+			r.store,
+			r.cfg.Catalog.WorkspaceID,
+			r.cfg.Catalog.ProjectID,
+		)...,
+	)
+	return investigation.NewConversation(
+		r.store,
+		r.agent,
+		tools,
+		investigation.ConversationConfig{
+			WorkspaceID: r.cfg.Catalog.WorkspaceID,
+			ProjectID:   r.cfg.Catalog.ProjectID,
+			Provider:    r.cfg.Models.Agent.Provider,
+			Model:       r.cfg.Models.Agent.Model,
+			Runner: investigation.RunnerConfig{
+				Now:         time.Now,
+				NewRecordID: newRecordID,
+			},
+		},
+	)
+}
+
+func recordInvestigationInput(
+	ctx context.Context,
+	r *runtime,
+	sessionID string,
+	raw string,
+	title string,
+) (investigation.SessionInputResult, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return investigation.NewSessionStartService(
+			r.store,
+			investigation.SessionStartConfig{
+				WorkspaceID: r.cfg.Catalog.WorkspaceID,
+				ProjectID:   r.cfg.Catalog.ProjectID,
+				Provider:    r.cfg.Models.Agent.Provider,
+				Model:       r.cfg.Models.Agent.Model,
+				Now:         time.Now,
+				NewRecordID: newRecordID,
+			},
+		).Start(ctx, raw, title)
+	}
+	return investigation.NewSessionFollowUpService(
+		r.store,
+		investigation.SessionFollowUpConfig{
+			WorkspaceID: r.cfg.Catalog.WorkspaceID,
+			ProjectID:   r.cfg.Catalog.ProjectID,
+			Provider:    r.cfg.Models.Agent.Provider,
+			Model:       r.cfg.Models.Agent.Model,
+			Now:         time.Now,
+			NewRecordID: newRecordID,
+		},
+	).Append(ctx, sessionID, raw)
+}
+
+func printInvestigationInput(
+	cmd *cobra.Command,
+	result investigation.SessionInputResult,
+	run *investigation.RunResult,
+) {
+	fmt.Fprintf(cmd.OutOrStdout(), "Investigation session: %s\n", result.Session.ID)
+	fmt.Fprintf(cmd.OutOrStdout(), "Status: %s\n", result.Session.Status)
+	fmt.Fprintf(cmd.OutOrStdout(), "Title: %s\n", result.Session.Title)
+	if result.Intake.Redactions > 0 {
+		fmt.Fprintf(
+			cmd.OutOrStdout(),
+			"Input: recorded with %d secret redaction(s)\n",
+			result.Intake.Redactions,
+		)
+	} else {
+		fmt.Fprintln(cmd.OutOrStdout(), "Input: recorded")
+	}
+	if run == nil {
+		fmt.Fprintln(cmd.OutOrStdout(), "Agent: skipped (--record-only)")
+	} else {
+		fmt.Fprintf(
+			cmd.OutOrStdout(),
+			"Agent: %d turn(s), %d tool call(s)\n\n%s\n",
+			run.Turns,
+			run.ToolCalls,
+			run.Text,
+		)
+	}
+	printInvestigationNextSteps(cmd, result.Session.ID)
+}
+
+func investigationTerminal(cmd *cobra.Command) bool {
+	input, inputOK := cmd.InOrStdin().(*os.File)
+	output, outputOK := cmd.OutOrStdout().(*os.File)
+	if !inputOK || !outputOK {
+		return false
+	}
+	inputInfo, err := input.Stat()
+	if err != nil || inputInfo.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+	outputInfo, err := output.Stat()
+	return err == nil && outputInfo.Mode()&os.ModeCharDevice != 0
 }
 
 func investigationEventSink(

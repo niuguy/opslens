@@ -136,6 +136,7 @@ type InvestigationToolExecution struct {
 	WorkspaceID   string              `json:"workspaceId"`
 	ProjectID     string              `json:"projectId"`
 	SessionID     string              `json:"sessionId"`
+	RunID         string              `json:"runId"`
 	ToolCallID    string              `json:"toolCallId"`
 	ToolName      string              `json:"toolName"`
 	SideEffect    ToolSideEffect      `json:"sideEffect"`

@@ -159,6 +159,7 @@ func TestInvestigationMessagesToolsAndOutcomes(t *testing.T) {
 		WorkspaceID:   session.WorkspaceID,
 		ProjectID:     session.ProjectID,
 		SessionID:     session.ID,
+		RunID:         "message-0",
 		ToolCallID:    "call-1",
 		ToolName:      "search_history",
 		SideEffect:    domain.ToolSideEffectRead,
@@ -187,10 +188,34 @@ func TestInvestigationMessagesToolsAndOutcomes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(executions) != 1 ||
+		executions[0].RunID != "message-0" ||
 		executions[0].Status != domain.ToolExecutionSucceeded ||
 		executions[0].CompletedAt == nil ||
 		string(executions[0].Result) != `{"matches":2}` {
 		t.Fatalf("unexpected tool executions: %+v", executions)
+	}
+	runExecutions, err := s.InvestigationToolExecutionsForRun(
+		ctx,
+		session.WorkspaceID,
+		session.ProjectID,
+		session.ID,
+		"message-0",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runExecutions) != 1 || runExecutions[0].ID != execution.ID {
+		t.Fatalf("unexpected run-scoped executions: %+v", runExecutions)
+	}
+	otherRun, err := s.InvestigationToolExecutionsForRun(
+		ctx,
+		session.WorkspaceID,
+		session.ProjectID,
+		session.ID,
+		"message-other",
+	)
+	if err != nil || len(otherRun) != 0 {
+		t.Fatalf("run-scoped executions leaked: %+v err=%v", otherRun, err)
 	}
 
 	outcomes := []domain.InvestigationOutcome{

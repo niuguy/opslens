@@ -44,6 +44,16 @@ LIMIT 1`).Scan(&version, &name, &appliedAt); err != nil {
 	if version != latest.Version || name != latest.Name || appliedAt == "" {
 		t.Fatalf("unexpected latest migration: version=%d name=%q appliedAt=%q", version, name, appliedAt)
 	}
+	var runIDColumnCount int
+	if err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*)
+FROM pragma_table_info('investigation_tool_executions')
+WHERE name = 'run_id'`).Scan(&runIDColumnCount); err != nil {
+		t.Fatal(err)
+	}
+	if runIDColumnCount != 1 {
+		t.Fatalf("run_id column count = %d, want 1", runIDColumnCount)
+	}
 }
 
 func TestMigrateAdoptsExistingUnversionedSchema(t *testing.T) {

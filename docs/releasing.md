@@ -39,17 +39,23 @@ run without `LICENSE`.
      "checkout cannot reach payment: connection refused"
    ```
 
-The answer should cite ingested evidence, identify payment-service reachability
-or `PAYMENT_SERVICE_ADDR`, distinguish hypotheses from observations, and avoid
-creating an incident or issue without `inv resolve`.
+The final command opens the investigation chat. Ask at least one follow-up, then
+enter `/exit`. The answers should cite ingested evidence, identify
+payment-service reachability or `PAYMENT_SERVICE_ADDR`, distinguish hypotheses
+from observations, and avoid creating an incident or issue without
+`inv resolve`. Use `--once` when validating the non-interactive one-turn path.
 
 The current release record already includes a real OpenAI investigation and
 durable follow-up from 2026-07-26, plus an OpenAI/Grafana-proxied Loki
 investigation from 2026-07-27. A freshly built binary repeated the isolated real
 OpenAI acceptance after agent-loop hardening on 2026-07-28 using
 `gpt-5.6-terra`; it completed in two turns with one successful runbook search
-and durable session history. Repeat the acceptance on the final candidate if
-model, agent, retrieval, or provider code changes after that run.
+and durable session history. The interactive terminal candidate was then tested
+against the same real model in a clean project: the initial prompt and a DNS
+follow-up both completed in one chat, six local retrieval executions were
+audited under their two distinct run IDs, and `/exit` preserved the active
+session. Repeat the acceptance on the final candidate if model, agent,
+retrieval, or provider code changes after that run.
 
 ## Version metadata
 

@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,7 +13,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/creack/pty"
 	"github.com/niuguy/opslens/internal/config"
 	"github.com/niuguy/opslens/internal/domain"
 	"github.com/niuguy/opslens/internal/evaluation"
@@ -75,6 +78,7 @@ func TestOpsLensBinaryInvestigationLoopHardening(t *testing.T) {
 		project,
 		environment,
 		"inv",
+		"--once",
 		"exercise loop hardening for payment connection refused",
 	)
 	if !strings.Contains(stdout, testutil.TestLoopFinalAnswer) ||
@@ -118,6 +122,99 @@ func TestOpsLensBinaryInvestigationLoopHardening(t *testing.T) {
 			!strings.Contains(execution.Error, "identical arguments") {
 			t.Fatalf("duplicate tool call was not rejected: %+v", execution)
 		}
+	}
+}
+
+func TestOpsLensBinaryInteractiveInvestigationChat(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("interactive PTY coverage requires a Unix pseudo-terminal")
+	}
+	repoRoot := repositoryRoot(t)
+	binary := filepath.Join(t.TempDir(), "opslens")
+	build := exec.Command("go", "build", "-trimpath", "-o", binary, "./cmd/opslens")
+	build.Dir = repoRoot
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build opslens: %v\n%s", err, output)
+	}
+	fakeOpenAI := testutil.NewOpenAIServer()
+	defer fakeOpenAI.Close()
+	environment := environmentWith("OPENAI_API_KEY", testutil.TestAPIKey)
+	project := createE2EProject(t)
+	runBinary(t, binary, repoRoot, environment, "init", project)
+	configureE2EProviders(t, project, fakeOpenAI.URL(), "", "")
+	runBinary(t, binary, project, environment, "ingest", "--no-embeddings")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(
+		ctx,
+		binary,
+		"inv",
+		"payment connection refused",
+	)
+	cmd.Dir = project
+	cmd.Env = environment
+	terminal, err := pty.Start(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer terminal.Close()
+	if err := pty.Setsize(terminal, &pty.Winsize{Rows: 32, Cols: 120}); err != nil {
+		t.Fatal(err)
+	}
+	chunks := make(chan string, 128)
+	go func() {
+		defer close(chunks)
+		buffer := make([]byte, 4096)
+		for {
+			count, readErr := terminal.Read(buffer)
+			if count > 0 {
+				chunks <- string(buffer[:count])
+			}
+			if readErr != nil {
+				return
+			}
+		}
+	}()
+	output := waitForInteractiveText(
+		t,
+		chunks,
+		"",
+		"The runbook points to payment-service reachability",
+	)
+	if _, err := terminal.Write([]byte("Could DNS be involved?\r")); err != nil {
+		t.Fatal(err)
+	}
+	output = waitForInteractiveText(t, chunks, output, "DNS remains a hypothesis")
+	if _, err := terminal.Write([]byte("/exit\r")); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("interactive investigation: %v\noutput:\n%s", err, output)
+	}
+
+	detailJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv",
+		"show",
+		"latest",
+		"--json",
+	)
+	var detail struct {
+		Messages       []domain.InvestigationMessage       `json:"messages"`
+		ToolExecutions []domain.InvestigationToolExecution `json:"toolExecutions"`
+	}
+	if err := json.Unmarshal([]byte(detailJSON), &detail); err != nil {
+		t.Fatalf("decode interactive investigation: %v\n%s", err, detailJSON)
+	}
+	if len(detail.Messages) < 8 || len(detail.ToolExecutions) != 2 {
+		t.Fatalf("interactive trajectory was not persisted: %+v", detail)
+	}
+	if detail.ToolExecutions[0].RunID == detail.ToolExecutions[1].RunID {
+		t.Fatalf("interactive turns share a run ID: %+v", detail.ToolExecutions)
 	}
 }
 
@@ -1832,6 +1929,29 @@ func runBinary(t *testing.T, binary, directory string, environment []string, arg
 		t.Fatalf("opslens %s wrote unexpected stderr:\n%s", strings.Join(args, " "), stderr)
 	}
 	return stdout
+}
+
+func waitForInteractiveText(
+	t *testing.T,
+	chunks <-chan string,
+	output string,
+	want string,
+) string {
+	t.Helper()
+	timer := time.NewTimer(20 * time.Second)
+	defer timer.Stop()
+	for !strings.Contains(output, want) {
+		select {
+		case chunk, ok := <-chunks:
+			if !ok {
+				t.Fatalf("interactive output ended before %q:\n%s", want, output)
+			}
+			output += chunk
+		case <-timer.C:
+			t.Fatalf("timed out waiting for %q:\n%s", want, output)
+		}
+	}
+	return output
 }
 
 func runBinaryStreams(

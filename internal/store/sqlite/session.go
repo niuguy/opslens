@@ -389,10 +389,10 @@ func (s *Store) PutInvestigationToolExecution(
 	}
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO investigation_tool_executions(
-  workspace_id, project_id, id, session_id, tool_call_id, tool_name,
+  workspace_id, project_id, id, session_id, run_id, tool_call_id, tool_name,
   side_effect, authorization, status, arguments_json, result_json, error,
   started_at, completed_at
-) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(workspace_id, project_id, id) DO UPDATE SET
   authorization = excluded.authorization,
   status = excluded.status,
@@ -400,6 +400,7 @@ ON CONFLICT(workspace_id, project_id, id) DO UPDATE SET
   error = excluded.error,
   completed_at = excluded.completed_at`,
 		execution.WorkspaceID, execution.ProjectID, execution.ID, execution.SessionID,
+		execution.RunID,
 		execution.ToolCallID, execution.ToolName, execution.SideEffect,
 		execution.Authorization, execution.Status, string(execution.Arguments), result,
 		execution.Error, formatTime(execution.StartedAt), completedAt,
@@ -420,7 +421,7 @@ func (s *Store) InvestigationToolExecutions(
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, workspace_id, project_id, session_id, tool_call_id, tool_name,
+SELECT id, workspace_id, project_id, session_id, run_id, tool_call_id, tool_name,
        side_effect, authorization, status, arguments_json, result_json, error,
        started_at, completed_at
 FROM investigation_tool_executions
@@ -432,6 +433,41 @@ ORDER BY started_at, id`,
 		return nil, err
 	}
 	defer rows.Close()
+	return scanInvestigationToolExecutions(rows)
+}
+
+func (s *Store) InvestigationToolExecutionsForRun(
+	ctx context.Context,
+	workspaceID string,
+	projectID string,
+	sessionID string,
+	runID string,
+) ([]domain.InvestigationToolExecution, error) {
+	if err := validateSessionScope(workspaceID, projectID, sessionID); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(runID) == "" {
+		return nil, errors.New("investigation run ID is required")
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, workspace_id, project_id, session_id, run_id, tool_call_id, tool_name,
+       side_effect, authorization, status, arguments_json, result_json, error,
+       started_at, completed_at
+FROM investigation_tool_executions
+WHERE workspace_id = ? AND project_id = ? AND session_id = ? AND run_id = ?
+ORDER BY started_at, id`,
+		workspaceID, projectID, sessionID, runID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanInvestigationToolExecutions(rows)
+}
+
+func scanInvestigationToolExecutions(
+	rows *sql.Rows,
+) ([]domain.InvestigationToolExecution, error) {
 	var executions []domain.InvestigationToolExecution
 	for rows.Next() {
 		var execution domain.InvestigationToolExecution
@@ -439,7 +475,8 @@ ORDER BY started_at, id`,
 		var result, completedAt sql.NullString
 		if err := rows.Scan(
 			&execution.ID, &execution.WorkspaceID, &execution.ProjectID,
-			&execution.SessionID, &execution.ToolCallID, &execution.ToolName,
+			&execution.SessionID, &execution.RunID, &execution.ToolCallID,
+			&execution.ToolName,
 			&sideEffect, &authorization, &status, &arguments, &result,
 			&execution.Error, &startedAt, &completedAt,
 		); err != nil {
@@ -656,6 +693,7 @@ func validateInvestigationToolExecution(execution domain.InvestigationToolExecut
 		return err
 	}
 	if strings.TrimSpace(execution.ID) == "" ||
+		strings.TrimSpace(execution.RunID) == "" ||
 		strings.TrimSpace(execution.ToolCallID) == "" ||
 		strings.TrimSpace(execution.ToolName) == "" ||
 		!execution.SideEffect.Valid() ||

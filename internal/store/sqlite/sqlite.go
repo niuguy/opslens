@@ -358,6 +358,18 @@ CREATE INDEX idx_remediation_issues_scope_status_time
   ON remediation_issues(workspace_id, project_id, status, updated_at);
 `,
 	},
+	{
+		Version: 5,
+		Name:    "investigation_tool_run_identity",
+		Schema: `
+ALTER TABLE investigation_tool_executions
+  ADD COLUMN run_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX idx_investigation_tool_executions_run_time
+  ON investigation_tool_executions(
+    workspace_id, project_id, session_id, run_id, started_at
+  );
+`,
+	},
 }
 
 func (s *Store) Migrate(ctx context.Context) error {

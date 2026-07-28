@@ -733,6 +733,15 @@ func (s *evaluationRunStore) PutInvestigationMessage(
 	return nil
 }
 
+func (s *evaluationRunStore) InvestigationToolExecutions(
+	context.Context,
+	string,
+	string,
+	string,
+) ([]domain.InvestigationToolExecution, error) {
+	return append([]domain.InvestigationToolExecution(nil), s.executions...), nil
+}
+
 func (s *evaluationRunStore) PutInvestigationToolExecution(
 	_ context.Context,
 	execution domain.InvestigationToolExecution,

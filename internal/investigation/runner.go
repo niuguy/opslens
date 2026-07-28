@@ -1,6 +1,7 @@
 package investigation
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,9 +30,31 @@ const defaultMaxHistoryBytes = 512 * 1024
 
 type AgentRunStore interface {
 	InvestigationMessages(context.Context, string, string, string) ([]domain.InvestigationMessage, error)
+	InvestigationToolExecutions(context.Context, string, string, string) ([]domain.InvestigationToolExecution, error)
 	PutInvestigationMessage(context.Context, domain.InvestigationMessage) error
 	PutInvestigationToolExecution(context.Context, domain.InvestigationToolExecution) error
 }
+
+type AgentEventType string
+
+const (
+	AgentEventTurnStarted     AgentEventType = "turn_started"
+	AgentEventFinalSynthesis  AgentEventType = "final_synthesis_started"
+	AgentEventToolStarted     AgentEventType = "tool_started"
+	AgentEventToolFinished    AgentEventType = "tool_finished"
+	AgentEventAnswerCompleted AgentEventType = "answer_completed"
+)
+
+type AgentEvent struct {
+	Type       AgentEventType             `json:"type"`
+	Turn       int                        `json:"turn,omitempty"`
+	MaxTurns   int                        `json:"maxTurns,omitempty"`
+	ToolCallID string                     `json:"toolCallId,omitempty"`
+	ToolName   string                     `json:"toolName,omitempty"`
+	Status     domain.ToolExecutionStatus `json:"status,omitempty"`
+}
+
+type AgentEventSink func(AgentEvent)
 
 type RunnerConfig struct {
 	MaxTurns        int
@@ -40,6 +63,7 @@ type RunnerConfig struct {
 	MaxHistoryBytes int
 	Now             func() time.Time
 	NewRecordID     RecordIDGenerator
+	EventSink       AgentEventSink
 }
 
 type Runner struct {
@@ -100,6 +124,31 @@ func (r *Runner) Run(
 	if len(messages) == 0 {
 		return RunResult{}, errors.New("investigation session has no messages")
 	}
+	executions, err := r.store.InvestigationToolExecutions(
+		ctx,
+		session.WorkspaceID,
+		session.ProjectID,
+		session.ID,
+	)
+	if err != nil {
+		return RunResult{}, err
+	}
+	seenToolCalls := make(map[string]struct{}, len(executions))
+	for _, execution := range executions {
+		if execution.Status != domain.ToolExecutionSucceeded &&
+			execution.Status != domain.ToolExecutionFailed {
+			continue
+		}
+		key, err := agentToolCallKey(execution.ToolName, execution.Arguments)
+		if err != nil {
+			return RunResult{}, fmt.Errorf(
+				"decode prior tool execution %q arguments: %w",
+				execution.ID,
+				err,
+			)
+		}
+		seenToolCalls[key] = struct{}{}
+	}
 	toolMap := make(map[string]AgentTool, len(r.tools))
 	definitions := make([]model.ToolDefinition, 0, len(r.tools))
 	for _, tool := range r.tools {
@@ -114,6 +163,20 @@ func (r *Runner) Run(
 	var continuation json.RawMessage
 	result := RunResult{}
 	for turn := 1; turn <= r.config.MaxTurns; turn++ {
+		finalSynthesis := turn == r.config.MaxTurns
+		if finalSynthesis {
+			r.emit(AgentEvent{
+				Type:     AgentEventFinalSynthesis,
+				Turn:     turn,
+				MaxTurns: r.config.MaxTurns,
+			})
+		} else {
+			r.emit(AgentEvent{
+				Type:     AgentEventTurnStarted,
+				Turn:     turn,
+				MaxTurns: r.config.MaxTurns,
+			})
+		}
 		requestMessages := modelMessages(messages)
 		encodedMessages, err := json.Marshal(requestMessages)
 		if err != nil {
@@ -126,11 +189,17 @@ func (r *Runner) Run(
 				session.ID,
 			)
 		}
+		toolChoice := model.ToolChoiceAuto
+		instructions := AgentInstructions
+		if finalSynthesis {
+			toolChoice = model.ToolChoiceNone
+			instructions += "\nThis is the final allowed turn. Do not request more tools. Synthesize the strongest evidence-grounded answer available now and state what remains unproven."
+		}
 		response, err := r.agent.Turn(ctx, model.AgentRequest{
-			Instructions: AgentInstructions,
+			Instructions: instructions,
 			Messages:     requestMessages,
 			Tools:        definitions,
-			ToolChoice:   model.ToolChoiceAuto,
+			ToolChoice:   toolChoice,
 			MaxTokens:    r.config.MaxTokens,
 			Continuation: continuation,
 		})
@@ -158,8 +227,18 @@ func (r *Runner) Run(
 			if strings.TrimSpace(result.Text) == "" {
 				return RunResult{}, errors.New("agent completed without text")
 			}
+			r.emit(AgentEvent{
+				Type:     AgentEventAnswerCompleted,
+				Turn:     turn,
+				MaxTurns: r.config.MaxTurns,
+			})
 			return result, nil
 		case model.StopToolCall:
+			if finalSynthesis {
+				return RunResult{}, errors.New(
+					"agent requested a tool during the forced final synthesis despite tool choice none",
+				)
+			}
 			calls := toolCalls(response.Message)
 			if len(calls) == 0 {
 				return RunResult{}, errors.New("agent requested tools without a tool call")
@@ -177,6 +256,7 @@ func (r *Runner) Run(
 				nextSequence,
 				calls,
 				toolMap,
+				seenToolCalls,
 			)
 			if err != nil {
 				return RunResult{}, err
@@ -231,6 +311,7 @@ func (r *Runner) executeTools(
 	sequence int,
 	calls []model.ToolCall,
 	tools map[string]AgentTool,
+	seen map[string]struct{},
 ) (domain.InvestigationMessage, error) {
 	now := r.config.Now().UTC()
 	messageID, err := r.config.NewRecordID("message", now)
@@ -267,14 +348,31 @@ func (r *Runner) executeTools(
 		tool := tools[call.Name]
 		var output json.RawMessage
 		var toolErr error
-		if tool == nil {
+		key, keyErr := agentToolCallKey(call.Name, call.Arguments)
+		if keyErr != nil {
+			toolErr = fmt.Errorf("tool %q has invalid arguments: %w", call.Name, keyErr)
+		} else if _, duplicate := seen[key]; duplicate {
+			toolErr = fmt.Errorf(
+				"tool %q was already called in this investigation with identical arguments; reuse the existing evidence or change the parameters",
+				call.Name,
+			)
+		} else {
+			seen[key] = struct{}{}
+		}
+		if toolErr == nil && tool == nil {
 			toolErr = fmt.Errorf("unknown tool %q", call.Name)
-		} else if tool.SideEffect() != domain.ToolSideEffectRead {
+		} else if toolErr == nil && tool.SideEffect() != domain.ToolSideEffectRead {
 			toolErr = fmt.Errorf("tool %q is not read-only", call.Name)
 		}
 		if err := r.store.PutInvestigationToolExecution(ctx, execution); err != nil {
 			return domain.InvestigationMessage{}, err
 		}
+		r.emit(AgentEvent{
+			Type:       AgentEventToolStarted,
+			ToolCallID: call.ID,
+			ToolName:   call.Name,
+			Status:     domain.ToolExecutionRunning,
+		})
 		if toolErr == nil {
 			output, toolErr = tool.Execute(ctx, call.Arguments)
 			if toolErr == nil && !json.Valid(output) {
@@ -300,6 +398,12 @@ func (r *Runner) executeTools(
 		if err := r.store.PutInvestigationToolExecution(ctx, execution); err != nil {
 			return domain.InvestigationMessage{}, err
 		}
+		r.emit(AgentEvent{
+			Type:       AgentEventToolFinished,
+			ToolCallID: call.ID,
+			ToolName:   call.Name,
+			Status:     execution.Status,
+		})
 		message.Content = append(message.Content, domain.SessionContent{
 			Type:       domain.SessionContentToolResult,
 			ToolCallID: call.ID,
@@ -311,6 +415,32 @@ func (r *Runner) executeTools(
 		return domain.InvestigationMessage{}, err
 	}
 	return message, nil
+}
+
+func (r *Runner) emit(event AgentEvent) {
+	if r.config.EventSink != nil {
+		r.config.EventSink(event)
+	}
+}
+
+func agentToolCallKey(name string, arguments json.RawMessage) (string, error) {
+	if strings.TrimSpace(name) == "" {
+		return "", errors.New("tool name is required")
+	}
+	if !json.Valid(arguments) {
+		return "", errors.New("arguments must be valid JSON")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(arguments))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return "", err
+	}
+	canonical, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	return name + "\x00" + string(canonical), nil
 }
 
 func modelMessages(messages []domain.InvestigationMessage) []model.Message {

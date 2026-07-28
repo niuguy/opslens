@@ -53,6 +53,74 @@ func TestOpsLensBinaryVersionMetadata(t *testing.T) {
 	}
 }
 
+func TestOpsLensBinaryInvestigationLoopHardening(t *testing.T) {
+	repoRoot := repositoryRoot(t)
+	binary := filepath.Join(t.TempDir(), "opslens")
+	build := exec.Command("go", "build", "-trimpath", "-o", binary, "./cmd/opslens")
+	build.Dir = repoRoot
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build opslens: %v\n%s", err, output)
+	}
+	fakeOpenAI := testutil.NewOpenAIServer()
+	defer fakeOpenAI.Close()
+	environment := environmentWith("OPENAI_API_KEY", testutil.TestAPIKey)
+	project := createE2EProject(t)
+	runBinary(t, binary, repoRoot, environment, "init", project)
+	configureE2EProviders(t, project, fakeOpenAI.URL(), "", "")
+	runBinary(t, binary, project, environment, "ingest", "--no-embeddings")
+
+	stdout, stderr := runBinaryStreams(
+		t,
+		binary,
+		project,
+		environment,
+		"inv",
+		"exercise loop hardening for payment connection refused",
+	)
+	if !strings.Contains(stdout, testutil.TestLoopFinalAnswer) ||
+		!strings.Contains(stdout, "Agent: 6 turn(s), 5 tool call(s)") {
+		t.Fatalf("unexpected loop-hardening stdout:\n%s", stdout)
+	}
+	for _, expected := range []string{
+		"Investigating (turn 1/6)...",
+		"Finished search_runbooks (succeeded).",
+		"Finished search_runbooks (failed).",
+		"Synthesizing findings (turn 6/6)...",
+		"Investigation complete.",
+	} {
+		if !strings.Contains(stderr, expected) {
+			t.Fatalf("progress output missing %q:\n%s", expected, stderr)
+		}
+	}
+
+	detailJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv",
+		"show",
+		"latest",
+		"--json",
+	)
+	var detail struct {
+		ToolExecutions []domain.InvestigationToolExecution `json:"toolExecutions"`
+	}
+	if err := json.Unmarshal([]byte(detailJSON), &detail); err != nil {
+		t.Fatalf("decode loop-hardening audit: %v\n%s", err, detailJSON)
+	}
+	if len(detail.ToolExecutions) != 5 ||
+		detail.ToolExecutions[0].Status != domain.ToolExecutionSucceeded {
+		t.Fatalf("unexpected loop-hardening audit: %+v", detail.ToolExecutions)
+	}
+	for _, execution := range detail.ToolExecutions[1:] {
+		if execution.Status != domain.ToolExecutionFailed ||
+			!strings.Contains(execution.Error, "identical arguments") {
+			t.Fatalf("duplicate tool call was not rejected: %+v", execution)
+		}
+	}
+}
+
 func TestOpsLensBinaryTraceWorkflow(t *testing.T) {
 	repoRoot := repositoryRoot(t)
 	binary := filepath.Join(t.TempDir(), "opslens")
@@ -1759,19 +1827,38 @@ func writeE2ETelemetryJSONL(t *testing.T, project string) {
 
 func runBinary(t *testing.T, binary, directory string, environment []string, args ...string) string {
 	t.Helper()
+	stdout, stderr := runBinaryStreams(t, binary, directory, environment, args...)
+	if stderr != "" {
+		t.Fatalf("opslens %s wrote unexpected stderr:\n%s", strings.Join(args, " "), stderr)
+	}
+	return stdout
+}
+
+func runBinaryStreams(
+	t *testing.T,
+	binary string,
+	directory string,
+	environment []string,
+	args ...string,
+) (string, string) {
+	t.Helper()
+	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	cmd := exec.Command(binary, args...)
 	cmd.Dir = directory
 	cmd.Env = environment
+	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	stdout, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("opslens %s: %v\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), err, stdout, stderr.String())
+	if err := cmd.Run(); err != nil {
+		t.Fatalf(
+			"opslens %s: %v\nstdout:\n%s\nstderr:\n%s",
+			strings.Join(args, " "),
+			err,
+			stdout.String(),
+			stderr.String(),
+		)
 	}
-	if stderr.Len() > 0 {
-		t.Fatalf("opslens %s wrote unexpected stderr:\n%s", strings.Join(args, " "), stderr.String())
-	}
-	return string(stdout)
+	return stdout.String(), stderr.String()
 }
 
 func runBinaryWithInput(

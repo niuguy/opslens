@@ -589,6 +589,92 @@ func TestCLIIntegrationOpenAIWorkflow(t *testing.T) {
 	}
 }
 
+func TestCLIIntegrationInvestigationLoopHardening(t *testing.T) {
+	fakeOpenAI := testutil.NewOpenAIServer()
+	defer fakeOpenAI.Close()
+	t.Setenv("OPENAI_API_KEY", testutil.TestAPIKey)
+
+	project := newIntegrationProject(t)
+	runCLICommand(t, "init", project)
+	configureTestOpenAI(t, project, fakeOpenAI.URL())
+	chdirForTest(t, project)
+	runCLICommand(t, "ingest", "--no-embeddings")
+
+	stdout, stderr, err := executeCLICommandStreams(
+		"",
+		"inv",
+		"exercise loop hardening for payment connection refused",
+	)
+	if err != nil {
+		t.Fatalf(
+			"run loop-hardening investigation: %v\nstdout:\n%s\nstderr:\n%s",
+			err,
+			stdout,
+			stderr,
+		)
+	}
+	if !strings.Contains(stdout, testutil.TestLoopFinalAnswer) ||
+		!strings.Contains(stdout, "Agent: 6 turn(s), 5 tool call(s)") {
+		t.Fatalf("unexpected loop-hardening output:\n%s", stdout)
+	}
+	for _, expected := range []string{
+		"Investigating (turn 1/6)...",
+		"Running search_runbooks...",
+		"Finished search_runbooks (succeeded).",
+		"Finished search_runbooks (failed).",
+		"Synthesizing findings (turn 6/6)...",
+		"Investigation complete.",
+	} {
+		if !strings.Contains(stderr, expected) {
+			t.Fatalf("progress output missing %q:\n%s", expected, stderr)
+		}
+	}
+	if strings.Count(stderr, "Running search_runbooks...") != 5 {
+		t.Fatalf("unexpected tool progress count:\n%s", stderr)
+	}
+
+	detailJSON := runCLICommand(t, "inv", "show", "latest", "--json")
+	var detail investigationDetail
+	if err := json.Unmarshal([]byte(detailJSON), &detail); err != nil {
+		t.Fatalf("decode loop-hardening detail: %v\n%s", err, detailJSON)
+	}
+	if len(detail.ToolExecutions) != 5 ||
+		detail.ToolExecutions[0].Status != domain.ToolExecutionSucceeded {
+		t.Fatalf("unexpected loop-hardening audit: %+v", detail.ToolExecutions)
+	}
+	for _, execution := range detail.ToolExecutions[1:] {
+		if execution.Status != domain.ToolExecutionFailed ||
+			!strings.Contains(execution.Error, "identical arguments") {
+			t.Fatalf("duplicate tool call was not rejected: %+v", execution)
+		}
+	}
+	if counts := fakeOpenAI.Counts(); counts.Responses != 6 {
+		t.Fatalf("forced synthesis used %d model turns, want 6", counts.Responses)
+	}
+
+	jsonOutput, jsonProgress, err := executeCLICommandStreams(
+		"",
+		"inv",
+		"--json",
+		"payment connection refused",
+	)
+	if err != nil {
+		t.Fatalf("run JSON investigation: %v", err)
+	}
+	if jsonProgress != "" {
+		t.Fatalf("JSON investigation wrote progress to stderr:\n%s", jsonProgress)
+	}
+	var result struct {
+		Run investigation.RunResult `json:"run"`
+	}
+	if err := json.Unmarshal([]byte(jsonOutput), &result); err != nil {
+		t.Fatalf("decode JSON investigation: %v\n%s", err, jsonOutput)
+	}
+	if result.Run.Text != testutil.TestAgentAnswer {
+		t.Fatalf("unexpected JSON investigation: %+v", result)
+	}
+}
+
 func TestCLIIntegrationSafeIngestDryRun(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "")
 	project := newIntegrationProject(t)
@@ -2064,6 +2150,20 @@ func executeCLICommand(args ...string) (string, error) {
 }
 
 func executeCLICommandWithInput(input string, args ...string) (string, error) {
+	stdout, stderr, err := executeCLICommandStreams(input, args...)
+	if err != nil {
+		return stdout, fmt.Errorf(
+			"opslens %s: %w\nstdout:\n%s\nstderr:\n%s",
+			strings.Join(args, " "),
+			err,
+			stdout,
+			stderr,
+		)
+	}
+	return stdout, nil
+}
+
+func executeCLICommandStreams(input string, args ...string) (string, string, error) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	cmd := newRootCommand("test")
@@ -2072,13 +2172,7 @@ func executeCLICommandWithInput(input string, args ...string) (string, error) {
 	cmd.SetErr(&stderr)
 	cmd.SetIn(strings.NewReader(input))
 	if err := cmd.Execute(); err != nil {
-		return stdout.String(), fmt.Errorf(
-			"opslens %s: %w\nstdout:\n%s\nstderr:\n%s",
-			strings.Join(args, " "),
-			err,
-			stdout.String(),
-			stderr.String(),
-		)
+		return stdout.String(), stderr.String(), err
 	}
-	return stdout.String(), nil
+	return stdout.String(), stderr.String(), nil
 }

@@ -2,6 +2,7 @@ package testutil
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,6 +19,7 @@ const (
 	TestLiveTelemetryAnswer = "The bounded Loki window confirms repeated payment_connection_refused errors. Verify payment-service reachability and PAYMENT_SERVICE_ADDR; keep the live result in this investigation unless you explicitly promote it to durable incident evidence."
 	TestLiveMetricsAnswer   = "The bounded Prometheus window confirms elevated payment_request_failures_total values. Correlate the metric window with payment-service reachability and logs before recording a cause."
 	TestLiveTracesAnswer    = "The bounded Tempo window returns a failed POST /charge trace reference. Inspect that trace and correlate its timestamp with payment logs and metrics before recording a cause."
+	TestLoopFinalAnswer     = "The available runbook evidence points to payment-service reachability. Repeated identical searches were stopped, and no stronger cause is proven."
 )
 
 type OpenAIServer struct {
@@ -147,6 +149,7 @@ func (f *OpenAIServer) serveResponse(w http.ResponseWriter, r *http.Request) {
 		Instructions string            `json:"instructions"`
 		Input        json.RawMessage   `json:"input"`
 		Tools        []json.RawMessage `json:"tools"`
+		ToolChoice   string            `json:"tool_choice"`
 		Store        *bool             `json:"store"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -166,7 +169,7 @@ func (f *OpenAIServer) serveResponse(w http.ResponseWriter, r *http.Request) {
 	f.lastResponseInput = string(request.Input)
 	f.mu.Unlock()
 	if len(request.Tools) > 0 {
-		f.serveAgentResponse(w, request.Input)
+		f.serveAgentResponse(w, request.Input, request.ToolChoice)
 		return
 	}
 	var input string
@@ -190,7 +193,11 @@ func (f *OpenAIServer) serveResponse(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (f *OpenAIServer) serveAgentResponse(w http.ResponseWriter, input json.RawMessage) {
+func (f *OpenAIServer) serveAgentResponse(
+	w http.ResponseWriter,
+	input json.RawMessage,
+	toolChoice string,
+) {
 	var items []struct {
 		Type    string `json:"type"`
 		CallID  string `json:"call_id"`
@@ -210,7 +217,13 @@ func (f *OpenAIServer) serveAgentResponse(w http.ResponseWriter, input json.RawM
 	hasLiveLokiOutput := false
 	hasLivePrometheusOutput := false
 	hasLiveTempoOutput := false
+	loopHardening := false
+	toolOutputs := 0
 	for _, item := range items {
+		if item.Role == "user" &&
+			strings.Contains(strings.ToLower(item.Content), "exercise loop hardening") {
+			loopHardening = true
+		}
 		if item.Role == "user" && strings.Contains(strings.ToLower(item.Content), "could dns") {
 			followUp = true
 		}
@@ -227,6 +240,7 @@ func (f *OpenAIServer) serveAgentResponse(w http.ResponseWriter, input json.RawM
 			liveTempo = true
 		}
 		if item.Type == "function_call_output" {
+			toolOutputs++
 			switch item.CallID {
 			case "call_search_runbooks":
 				hasInitialToolOutput = true
@@ -240,6 +254,20 @@ func (f *OpenAIServer) serveAgentResponse(w http.ResponseWriter, input json.RawM
 				hasLiveTempoOutput = true
 			}
 		}
+	}
+	if loopHardening {
+		if toolChoice == "none" {
+			f.writeAgentText(w, "resp_agent_loop_complete", TestLoopFinalAnswer)
+			return
+		}
+		f.writeAgentToolCall(
+			w,
+			fmt.Sprintf("resp_agent_loop_tool_%d", toolOutputs+1),
+			fmt.Sprintf("call_loop_%d", toolOutputs+1),
+			"search_runbooks",
+			`{"query":"payment connection refused"}`,
+		)
+		return
 	}
 	if hasLiveTempoOutput {
 		f.writeAgentText(

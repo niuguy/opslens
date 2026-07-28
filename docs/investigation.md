@@ -67,6 +67,15 @@ RFC3339 window no longer than one hour, and obey provider-specific result
 limits. Their compact result is audited in the session but is not automatically
 promoted to an incident observation.
 
+In human mode, OpsLens prints concise turn, tool, synthesis, and completion
+progress to stderr while the final findings remain on stdout. `--json` suppresses
+the progress stream so automation receives only the documented JSON result.
+
+If the model requests the same tool with identical effective JSON arguments,
+OpsLens does not execute it again. The duplicate is recorded as a failed tool
+attempt, and the model is told to reuse the existing evidence or change the
+query. This protection includes earlier turns and resumed sessions.
+
 The agent cannot execute remediation, change infrastructure, create incidents,
 or create issues.
 
@@ -102,6 +111,11 @@ authorization state, timestamps, and any linked outcomes.
 An empty search returns guidance rather than silently implying evidence exists.
 An unavailable optional telemetry backend is retained as a failed tool audit so
 the agent can continue with local evidence.
+
+The final allowed turn disables further tool use and asks for the strongest
+grounded synthesis available, including what remains unproven. If a provider
+ignores that no-tools requirement, OpsLens reports a clear provider error rather
+than silently extending the loop.
 
 ## Explicitly choose the outcome
 
@@ -147,7 +161,8 @@ opslens issue close <issue-id>
   ingest the smallest useful evidence path.
 - Optional telemetry unavailable: continue with local evidence or configure the
   backend described in the [advanced reference](reference.md).
-- Turn, tool-call, output-token, or history limit: use the focused follow-up or
-  summarized-session guidance in the error.
+- Tool-call, output-token, or history limit: use the focused follow-up or
+  summarized-session guidance in the error. Reaching the normal turn bound
+  produces a forced final synthesis instead of a turn-limit error.
 
 For the exact content sent to OpenAI, read [the data boundary](data-boundary.md).

@@ -270,6 +270,22 @@ usage are backend-neutral. Provider adapters may retain an opaque continuation
 token as an optimization, but the durable message history remains portable so a
 session can change providers.
 
+Before each run, the runner loads the session's durable tool audit and
+canonicalizes each tool name plus JSON arguments. It rejects an identical call
+even when a provider supplies a new call ID, changes whitespace or object-key
+order, or requests it after a resume. The failed duplicate remains visible to
+the model and in the audit so the model can reuse existing evidence or choose a
+meaningfully different query. On the final allowed turn, the runner disables
+tools and requires the model to synthesize the strongest grounded answer,
+including what remains unproven.
+
+An optional provider-neutral event sink reports turn starts, final synthesis,
+tool starts and finishes, and answer completion. The CLI renders these events to
+stderr only in human mode; JSON stdout remains stable and receives no progress
+stream. These events are transient presentation signals. Durable messages and
+tool executions remain authoritative, which lets a future shared service expose
+SSE or another transport without changing the model or storage contracts.
+
 Tools are registered independently of models and declare input schemas, bounds,
 side-effect level, and authorization policy. Retrieval and bounded telemetry
 queries are read-only. The agent may propose a record type and draft its
@@ -371,6 +387,12 @@ promotion creates an `observation_windows` record and its `search_documents`
 projection.
 This avoids turning the shared database into a duplicate telemetry backend while
 keeping the investigation reproducible for collaborators.
+
+Duplicate prevention uses the same tenant- and session-scoped durable
+`tool_executions` records in MongoDB; it does not require a process-local cache
+to survive a resume or another worker handling the next turn. Transient progress
+events may be relayed by an API worker, but they are not a second source of
+truth and do not need their own durable collection.
 
 The first MongoDB adapter should use normal collections for durable operational
 records, MongoDB Search for lexical retrieval, and MongoDB Vector Search for

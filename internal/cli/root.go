@@ -318,6 +318,7 @@ when you decide to create an incident or remediation issue.`,
 					investigation.RunnerConfig{
 						Now:         time.Now,
 						NewRecordID: newRecordID,
+						EventSink:   investigationEventSink(cmd, outputJSON),
 					},
 				)
 				run, err := runner.Run(cmd.Context(), result.Session)
@@ -385,6 +386,44 @@ when you decide to create an incident or remediation issue.`,
 		newInvestigationResolveCommand(),
 	)
 	return cmd
+}
+
+func investigationEventSink(
+	cmd *cobra.Command,
+	outputJSON bool,
+) investigation.AgentEventSink {
+	if outputJSON {
+		return nil
+	}
+	return func(event investigation.AgentEvent) {
+		switch event.Type {
+		case investigation.AgentEventTurnStarted:
+			fmt.Fprintf(
+				cmd.ErrOrStderr(),
+				"Investigating (turn %d/%d)...\n",
+				event.Turn,
+				event.MaxTurns,
+			)
+		case investigation.AgentEventFinalSynthesis:
+			fmt.Fprintf(
+				cmd.ErrOrStderr(),
+				"Synthesizing findings (turn %d/%d)...\n",
+				event.Turn,
+				event.MaxTurns,
+			)
+		case investigation.AgentEventToolStarted:
+			fmt.Fprintf(cmd.ErrOrStderr(), "Running %s...\n", event.ToolName)
+		case investigation.AgentEventToolFinished:
+			fmt.Fprintf(
+				cmd.ErrOrStderr(),
+				"Finished %s (%s).\n",
+				event.ToolName,
+				event.Status,
+			)
+		case investigation.AgentEventAnswerCompleted:
+			fmt.Fprintln(cmd.ErrOrStderr(), "Investigation complete.")
+		}
+	}
 }
 
 func printInvestigationNextSteps(cmd *cobra.Command, sessionID string) {

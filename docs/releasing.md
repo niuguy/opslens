@@ -2,20 +2,17 @@
 
 OpsLens v0.1 uses GitHub Actions and a repository-owned Go packaging tool.
 The public module is `github.com/niuguy/opslens`, and the project is released
-under the MIT License. Configure the local Git remote before pushing the first
-public tag:
-
-```bash
-git remote add origin git@github.com:niuguy/opslens.git
-```
+under the MIT License. The local `origin` already points to the private
+`github.com/niuguy/opslens` repository and `main` has been pushed. Decide and
+confirm the intended repository visibility before publishing the first tag.
 
 The packaging tool checks the confirmed module against `go.mod` and refuses to
 run without `LICENSE`.
 
 ## Required preflight
 
-1. Confirm the public GitHub repository exists and the local `origin` points to
-   `github.com/niuguy/opslens`.
+1. Confirm the GitHub repository visibility matches the intended release and the
+   local `origin` points to `github.com/niuguy/opslens`.
 2. Run the deterministic verification baseline:
 
    ```bash
@@ -48,8 +45,11 @@ creating an incident or issue without `inv resolve`.
 
 The current release record already includes a real OpenAI investigation and
 durable follow-up from 2026-07-26, plus an OpenAI/Grafana-proxied Loki
-investigation from 2026-07-27. Repeat the acceptance on the final candidate if
-model, agent, retrieval, or provider code changes after those runs.
+investigation from 2026-07-27. A freshly built binary repeated the isolated real
+OpenAI acceptance after agent-loop hardening on 2026-07-28 using
+`gpt-5.6-terra`; it completed in two turns with one successful runbook search
+and durable session history. Repeat the acceptance on the final candidate if
+model, agent, retrieval, or provider code changes after that run.
 
 ## Version metadata
 

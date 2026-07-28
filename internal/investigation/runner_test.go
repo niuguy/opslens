@@ -49,6 +49,7 @@ func TestRunnerExecutesReadOnlyToolAndPersistsConversation(t *testing.T) {
 	}
 	now := time.Date(2026, 7, 26, 12, 0, 0, 0, time.UTC)
 	nextID := 0
+	var events []AgentEvent
 	runner := NewRunner(agent, runStore, []AgentTool{tool}, RunnerConfig{
 		MaxTurns:     3,
 		MaxToolCalls: 2,
@@ -57,6 +58,9 @@ func TestRunnerExecutesReadOnlyToolAndPersistsConversation(t *testing.T) {
 		NewRecordID: func(prefix string, _ time.Time) (string, error) {
 			nextID++
 			return fmt.Sprintf("%s-%d", prefix, nextID), nil
+		},
+		EventSink: func(event AgentEvent) {
+			events = append(events, event)
 		},
 	})
 
@@ -93,6 +97,20 @@ func TestRunnerExecutesReadOnlyToolAndPersistsConversation(t *testing.T) {
 		runStore.executions[1].Status != domain.ToolExecutionSucceeded ||
 		string(runStore.executions[1].Result) != string(tool.output) {
 		t.Fatalf("unexpected tool audit: %+v", runStore.executions)
+	}
+	eventTypes := make([]AgentEventType, 0, len(events))
+	for _, event := range events {
+		eventTypes = append(eventTypes, event.Type)
+	}
+	expectedEvents := []AgentEventType{
+		AgentEventTurnStarted,
+		AgentEventToolStarted,
+		AgentEventToolFinished,
+		AgentEventTurnStarted,
+		AgentEventAnswerCompleted,
+	}
+	if fmt.Sprint(eventTypes) != fmt.Sprint(expectedEvents) {
+		t.Fatalf("unexpected agent events: %+v", events)
 	}
 }
 
@@ -159,7 +177,7 @@ func TestRunnerRejectsOversizedDurableHistory(t *testing.T) {
 	}
 }
 
-func TestRunnerExplainsOutputTokenAndTurnLimits(t *testing.T) {
+func TestRunnerExplainsOutputTokenLimitAndForcesFinalSynthesis(t *testing.T) {
 	session, initial := runnerFixture()
 	t.Run("output tokens", func(t *testing.T) {
 		runStore := &recordingRunStore{
@@ -183,43 +201,207 @@ func TestRunnerExplainsOutputTokenAndTurnLimits(t *testing.T) {
 			t.Fatalf("unexpected output-token error: %v", err)
 		}
 	})
-	t.Run("turns", func(t *testing.T) {
+	t.Run("final synthesis", func(t *testing.T) {
 		runStore := &recordingRunStore{
 			messages: []domain.InvestigationMessage{initial},
 		}
-		agent := &scriptedAgent{responses: []model.AgentResponse{{
-			Message: model.Message{
-				Role: model.RoleAssistant,
-				Content: []model.ContentBlock{{
-					Type: model.ContentToolCall,
-					ToolCall: &model.ToolCall{
-						ID:        "call-search",
-						Name:      "search_runbooks",
-						Arguments: json.RawMessage(`{"query":"payment"}`),
-					},
-				}},
+		agent := &scriptedAgent{responses: []model.AgentResponse{
+			{
+				Message: model.Message{
+					Role: model.RoleAssistant,
+					Content: []model.ContentBlock{{
+						Type: model.ContentToolCall,
+						ToolCall: &model.ToolCall{
+							ID:        "call-search",
+							Name:      "search_runbooks",
+							Arguments: json.RawMessage(`{"query":"payment"}`),
+						},
+					}},
+				},
+				StopReason: model.StopToolCall,
 			},
-			StopReason: model.StopToolCall,
-		}}}
+			{
+				Message: model.Message{
+					Role: model.RoleAssistant,
+					Content: []model.ContentBlock{{
+						Type: model.ContentText,
+						Text: "The available evidence supports checking payment reachability.",
+					}},
+				},
+				StopReason: model.StopComplete,
+			},
+		}}
+		var events []AgentEvent
 		runner := NewRunner(
 			agent,
 			runStore,
 			[]AgentTool{&stubAgentTool{}},
 			RunnerConfig{
-				MaxTurns:     1,
+				MaxTurns:     2,
 				MaxToolCalls: 1,
 				MaxTokens:    10,
 				Now:          time.Now,
 				NewRecordID:  sequentialRecordID(),
+				EventSink: func(event AgentEvent) {
+					events = append(events, event)
+				},
 			},
 		)
-		_, err := runner.Run(t.Context(), session)
-		if err == nil ||
-			!strings.Contains(err.Error(), "1-turn limit") ||
-			!strings.Contains(err.Error(), "resume the saved session") {
-			t.Fatalf("unexpected turn-limit error: %v", err)
+		result, err := runner.Run(t.Context(), session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Turns != 2 ||
+			result.Text != "The available evidence supports checking payment reachability." {
+			t.Fatalf("unexpected final synthesis: %+v", result)
+		}
+		if len(agent.requests) != 2 ||
+			agent.requests[0].ToolChoice != model.ToolChoiceAuto ||
+			agent.requests[1].ToolChoice != model.ToolChoiceNone ||
+			!strings.Contains(agent.requests[1].Instructions, "final allowed turn") {
+			t.Fatalf("unexpected final agent requests: %+v", agent.requests)
+		}
+		if len(events) != 5 ||
+			events[3].Type != AgentEventFinalSynthesis ||
+			events[4].Type != AgentEventAnswerCompleted {
+			t.Fatalf("unexpected final synthesis events: %+v", events)
 		}
 	})
+}
+
+func TestRunnerRejectsCanonicalDuplicateToolCalls(t *testing.T) {
+	session, initial := runnerFixture()
+	runStore := &recordingRunStore{messages: []domain.InvestigationMessage{initial}}
+	agent := &scriptedAgent{responses: []model.AgentResponse{
+		{
+			Message: model.Message{
+				Role: model.RoleAssistant,
+				Content: []model.ContentBlock{
+					{
+						Type: model.ContentToolCall,
+						ToolCall: &model.ToolCall{
+							ID:        "first",
+							Name:      "search_runbooks",
+							Arguments: json.RawMessage(`{"query":"payment","scope":"runbooks"}`),
+						},
+					},
+					{
+						Type: model.ContentToolCall,
+						ToolCall: &model.ToolCall{
+							ID:        "duplicate",
+							Name:      "search_runbooks",
+							Arguments: json.RawMessage(`{"scope":"runbooks","query":"payment"}`),
+						},
+					},
+				},
+			},
+			StopReason: model.StopToolCall,
+		},
+		{
+			Message: model.Message{
+				Role: model.RoleAssistant,
+				Content: []model.ContentBlock{{
+					Type: model.ContentText,
+					Text: "Reused the first search result.",
+				}},
+			},
+			StopReason: model.StopComplete,
+		},
+	}}
+	tool := &stubAgentTool{}
+	runner := NewRunner(agent, runStore, []AgentTool{tool}, RunnerConfig{
+		MaxTurns:     2,
+		MaxToolCalls: 2,
+		MaxTokens:    100,
+		Now:          time.Now,
+		NewRecordID:  sequentialRecordID(),
+	})
+
+	result, err := runner.Run(t.Context(), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ToolCalls != 2 || tool.calls != 1 {
+		t.Fatalf("duplicate tool was executed: result=%+v calls=%d", result, tool.calls)
+	}
+	lastMessage := runStore.messages[len(runStore.messages)-2]
+	if len(lastMessage.Content) != 2 ||
+		!strings.Contains(lastMessage.Content[1].Error, "identical arguments") {
+		t.Fatalf("duplicate rejection was not returned to the model: %+v", lastMessage)
+	}
+	if len(runStore.executions) != 4 ||
+		runStore.executions[3].Status != domain.ToolExecutionFailed ||
+		!strings.Contains(runStore.executions[3].Error, "identical arguments") {
+		t.Fatalf("duplicate rejection was not audited: %+v", runStore.executions)
+	}
+}
+
+func TestRunnerRejectsDuplicateFromEarlierSessionTurn(t *testing.T) {
+	session, initial := runnerFixture()
+	previous := domain.InvestigationToolExecution{
+		ID:            "tool-previous",
+		WorkspaceID:   session.WorkspaceID,
+		ProjectID:     session.ProjectID,
+		SessionID:     session.ID,
+		ToolCallID:    "previous",
+		ToolName:      "search_runbooks",
+		SideEffect:    domain.ToolSideEffectRead,
+		Authorization: domain.ToolAuthorizationNotRequired,
+		Status:        domain.ToolExecutionSucceeded,
+		Arguments:     json.RawMessage(`{"query":"payment","scope":"runbooks"}`),
+		Result:        json.RawMessage(`{"results":[]}`),
+		StartedAt:     time.Now(),
+	}
+	completedAt := previous.StartedAt
+	previous.CompletedAt = &completedAt
+	runStore := &recordingRunStore{
+		messages:   []domain.InvestigationMessage{initial},
+		executions: []domain.InvestigationToolExecution{previous},
+	}
+	agent := &scriptedAgent{responses: []model.AgentResponse{
+		{
+			Message: model.Message{
+				Role: model.RoleAssistant,
+				Content: []model.ContentBlock{{
+					Type: model.ContentToolCall,
+					ToolCall: &model.ToolCall{
+						ID:        "repeated",
+						Name:      "search_runbooks",
+						Arguments: json.RawMessage(`{"scope":"runbooks","query":"payment"}`),
+					},
+				}},
+			},
+			StopReason: model.StopToolCall,
+		},
+		{
+			Message: model.Message{
+				Role: model.RoleAssistant,
+				Content: []model.ContentBlock{{
+					Type: model.ContentText,
+					Text: "The existing evidence is sufficient.",
+				}},
+			},
+			StopReason: model.StopComplete,
+		},
+	}}
+	tool := &stubAgentTool{}
+	runner := NewRunner(agent, runStore, []AgentTool{tool}, RunnerConfig{
+		MaxTurns:     2,
+		MaxToolCalls: 1,
+		MaxTokens:    100,
+		Now:          time.Now,
+		NewRecordID:  sequentialRecordID(),
+	})
+
+	if _, err := runner.Run(t.Context(), session); err != nil {
+		t.Fatal(err)
+	}
+	if tool.calls != 0 {
+		t.Fatalf("durable duplicate tool was executed %d time(s)", tool.calls)
+	}
+	if !strings.Contains(runStore.executions[len(runStore.executions)-1].Error, "identical arguments") {
+		t.Fatalf("durable duplicate was not rejected: %+v", runStore.executions)
+	}
 }
 
 func runnerFixture() (domain.InvestigationSession, domain.InvestigationMessage) {
@@ -272,6 +454,15 @@ func (s *recordingRunStore) PutInvestigationMessage(
 	return nil
 }
 
+func (s *recordingRunStore) InvestigationToolExecutions(
+	context.Context,
+	string,
+	string,
+	string,
+) ([]domain.InvestigationToolExecution, error) {
+	return append([]domain.InvestigationToolExecution(nil), s.executions...), nil
+}
+
 func (s *recordingRunStore) PutInvestigationToolExecution(
 	_ context.Context,
 	execution domain.InvestigationToolExecution,
@@ -305,6 +496,7 @@ func (a *scriptedAgent) Turn(
 type stubAgentTool struct {
 	output json.RawMessage
 	err    error
+	calls  int
 }
 
 func (t *stubAgentTool) Definition() model.ToolDefinition {
@@ -323,6 +515,7 @@ func (t *stubAgentTool) Execute(
 	context.Context,
 	json.RawMessage,
 ) (json.RawMessage, error) {
+	t.calls++
 	if t.output == nil && t.err == nil {
 		return json.RawMessage(`{"results":[]}`), nil
 	}

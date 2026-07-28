@@ -1,6 +1,6 @@
 # OpsLens Continuation Plan
 
-Last updated: 2026-07-27
+Last updated: 2026-07-28
 
 This file is the handoff context for continuing OpsLens in a new Codex task or a
 fresh development session. Start by reading `README.md`, this file, and
@@ -94,7 +94,14 @@ Implemented and verified:
   continuation for stateless tool loops.
 - Bounded investigation runner with six-turn/twelve-tool-call defaults, durable
   provider-neutral assistant/tool messages, token accounting, 64 KiB tool-result
-  limits, a 512 KiB serialized-history ceiling, and audited execution state.
+  limits, a 512 KiB serialized-history ceiling, and audited execution state. The
+  last turn disables tools and requires a grounded final synthesis.
+- Canonical duplicate tool calls are rejected across the complete durable
+  session, including resumed investigations, so retries cannot repeatedly issue
+  the same query under a new call ID or reordered JSON arguments.
+- Provider-neutral runner events expose turns, final synthesis, tool lifecycle,
+  and completion. Human CLI output renders concise progress to stderr while JSON
+  output remains machine-stable and quiet.
 - Read-only runbook, catalog, and incident/observation history tools with bounded
   lexical results.
 - Read-only investigation tools for checked-in PromQL, LogQL, TraceQL, and
@@ -148,8 +155,9 @@ Implemented and verified:
   commands.
 - Empty local evidence searches return actionable guidance inside the tool
   result. Optional telemetry failures remain failed read-only tool audits, and
-  exhausted turn, tool-call, output-token, and history bounds explain how to
-  continue safely.
+  exhausted tool-call, output-token, and history bounds explain how to continue
+  safely. A provider that ignores the final no-tools instruction fails clearly
+  instead of silently extending the loop.
 - Incident answer generation enforces a 256 KiB rendered-context ceiling before
   the model call or provenance write.
 - Built-binary E2E coverage verifies stdin log intake and redaction, cited
@@ -306,6 +314,12 @@ Complete these release milestones in order.
   telemetry, and exhausted turn/token/history limits produce actionable errors.
 - [x] Add an explicit prompt/context budget for incident evidence assembly rather
   than relying only on the serialized-history ceiling.
+- [x] Force the final turn to synthesize the strongest grounded answer without
+  more tools, including what remains unproven.
+- [x] Reject canonical duplicate tool calls across fresh and resumed sessions
+  while preserving failed attempts in the durable audit.
+- [x] Show provider-neutral turn/tool progress in human mode without contaminating
+  JSON output.
 
 #### 3. Onboarding, privacy, and support boundaries
 
@@ -324,7 +338,8 @@ Complete these release milestones in order.
 
 - [x] Release under the MIT License.
 - [x] Set the public repository/module path to `github.com/niuguy/opslens`.
-  The local checkout still needs an `origin` remote before the first push.
+  The private GitHub repository is configured as `origin` and `main` is pushed;
+  repository visibility remains an explicit decision before a public release.
 - [x] Inject version, commit, and build date into the binary and require
   `opslens --version` to report `v0.1.0` for release artifacts.
 - [x] Add CI for formatting, vet, unit/integration/E2E tests, deterministic
@@ -368,11 +383,11 @@ release archives report v0.1.0 and have published checksums
 
 ### Release verdict
 
-The core investigation workflow, safe ingestion, onboarding, and packaging
-automation are implemented and well tested, but the repository is not ready to
-tag publicly today. The remaining blocking gates are the legal license choice,
-confirmed public repository/module identity, and the final artifacts produced
-after those decisions. No hosted deployment is required.
+The core investigation workflow, safe ingestion, onboarding, license, module
+identity, and packaging automation are implemented and well tested. The
+repository is currently private and has no release tag or published artifacts;
+visibility and the final release-candidate verification remain explicit gates
+before a public v0.1.0 release. No hosted deployment is required.
 
 ## Verification baseline
 
@@ -421,6 +436,15 @@ Live OpenAI plus Loki access through a Grafana datasource proxy was exercised on
 failure logs, completed a catalog-first `query_loki` investigation, resumed the
 durable session, handled an empty-result query without reusing evidence, and
 confirmed live tool results were not inserted into `observation_windows`.
+After the agent-loop hardening changes, a clean temporary project and freshly
+built binary exercised the real OpenAI Responses API again on 2026-07-28 with
+`gpt-5.6-terra`. The investigation completed in two turns, executed one
+successful `search_runbooks` call, persisted four provider-neutral messages, and
+returned a cited answer that separated operator checks from unproven causes.
+Embeddings and live telemetry were deliberately excluded from this acceptance
+run. The combined Grafana/Loki live test was also attempted but stopped during
+preflight because Loki was not listening on `localhost:3100`; it did not contact
+OpenAI during that failed attempt.
 
 Live Prometheus, Tempo, and Jaeger access have not been exercised. Their HTTP
 integration remains covered by deterministic fake transports, while the offline
@@ -562,6 +586,11 @@ docs/releasing.md                    guarded v0.1 release procedure
   yet.
 - Long sessions are rejected at the 512 KiB serialized-history ceiling; no
   evidence-aware conversation summarization or compaction exists yet.
+- Tool calls are executed sequentially even when a provider returns independent
+  calls in one turn; parallel execution awaits explicit dependency and ordering
+  semantics.
+- Runner progress events are transient callbacks. Durable messages and tool
+  executions remain the source of truth; no server-side event stream exists yet.
 - An agent live-query result remains session evidence until a user explicitly
   promotes it into an observation or selected incident/issue outcome.
 - The Anthropic agent adapter is intentionally deferred; OpenAI remains the only
@@ -569,8 +598,9 @@ docs/releasing.md                    guarded v0.1 release procedure
   provider-neutral.
 - Release automation exists, but no public artifacts have been published; signing
   remains intentionally deferred.
-- The public module path is `github.com/niuguy/opslens`; the local checkout still
-  needs an `origin` remote before the first push.
+- The module path and private `origin` are `github.com/niuguy/opslens`, and
+  `main` has been pushed. Repository visibility, tagging, and artifact
+  publication remain explicit release actions.
 
 ## Post-v0.1: v0.2 retrieval hardening
 
@@ -1004,16 +1034,17 @@ When opening a new task:
 2. Read `README.md`, `PLAN.md`, and `docs/architecture.md`.
 3. Run the verification baseline.
 4. Check `git status` before editing; preserve unrelated user changes.
-5. Complete the v0.1 release milestones in order, starting with public release
-   packaging.
+5. Choose the next milestone explicitly: finish v0.1 release-candidate
+   verification or begin v0.2 index reconciliation. Do not change repository
+   visibility, tag, or publish without deliberate authorization.
 6. Re-run the demo smoke test as soon as the first change is executable.
 7. Keep the final answer explicit about what was verified with the real OpenAI
    API versus fakes.
 
 Suggested continuation prompt:
 
-> Continue OpsLens toward v0.1.0 from PLAN.md. Configure `origin` for
-> `github.com/niuguy/opslens`, run the guarded packager, verify all six archives
-> and checksums, and only then tag. Preserve the focused onboarding and hardened
-> investigation behavior, and keep signing, SBOMs, package managers, MongoDB,
-> and additional providers deferred.
+> Continue OpsLens from PLAN.md. Start v0.2 index reconciliation with
+> `opslens ingest --prune`, deletion/rename integration coverage, and an early
+> demo smoke test. Preserve the provider-neutral investigation loop and
+> SQLite/MongoDB boundary. Do not change repository visibility, tag, or publish
+> without explicit authorization.

@@ -23,7 +23,14 @@ run without `LICENSE`.
    make verify-demo
    ```
 
-3. Run one manual real-OpenAI investigation and record the model and outcome
+3. In a terminal, verify `opslens --help`, `opslens doctor`, and `opslens stats`
+   use the inline OpsLens presentation. Verify redirected output remains plain:
+
+   ```bash
+   opslens stats > /tmp/opslens-stats.txt
+   ```
+
+4. Run one manual real-OpenAI investigation and record the model and outcome
    separately from deterministic CI:
 
    ```bash

@@ -43,6 +43,19 @@ make build
 The current implementation uses the CGo-free `modernc.org/sqlite` driver, so the
 resulting executable does not require a system SQLite installation.
 
+## Terminal presentation
+
+Human-readable commands use a shared Bubble Tea presentation layer and the same
+Lip Gloss theme as the investigation chat. Regular commands render an inline
+panel that remains in terminal scrollback; `inv` uses the full-window chat only
+while the conversation is open. Command failures use the same inline visual
+language when stderr is a terminal.
+
+Presentation is selected only at the process boundary. Redirected or piped
+stdout, `--json`, shell completion, and deterministic evaluation bypass it and
+preserve plain, ANSI-free output. Consequently existing scripts do not need a
+color-stripping or terminal-emulation step.
+
 ## Quick start
 
 Initialize OpsLens inside an existing project:

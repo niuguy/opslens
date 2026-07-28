@@ -16,7 +16,9 @@ var (
 
 func main() {
 	if err := cli.Execute(buildVersion()); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+		if !cli.ErrorWasPresented(err) {
+			fmt.Fprintln(os.Stderr, "error:", err)
+		}
 		os.Exit(1)
 	}
 }

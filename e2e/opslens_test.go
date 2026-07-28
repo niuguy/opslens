@@ -56,6 +56,63 @@ func TestOpsLensBinaryVersionMetadata(t *testing.T) {
 	}
 }
 
+func TestOpsLensBinaryUnifiedTerminalPresentation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("terminal presentation coverage requires a Unix pseudo-terminal")
+	}
+	repoRoot := repositoryRoot(t)
+	binary := filepath.Join(t.TempDir(), "opslens")
+	build := exec.Command("go", "build", "-trimpath", "-o", binary, "./cmd/opslens")
+	build.Dir = repoRoot
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build opslens: %v\n%s", err, output)
+	}
+	project := t.TempDir()
+	runBinary(t, binary, repoRoot, os.Environ(), "init", project)
+
+	terminalOutput, err := runBinaryPTY(
+		t,
+		binary,
+		project,
+		os.Environ(),
+		"stats",
+	)
+	if err != nil {
+		t.Fatalf("terminal stats: %v\n%s", err, terminalOutput)
+	}
+	for _, expected := range []string{
+		"OpsLens",
+		"opslens stats",
+		"Documents: 0",
+		"Search evidence: 0",
+	} {
+		if !strings.Contains(terminalOutput, expected) {
+			t.Fatalf("terminal presentation missing %q:\n%s", expected, terminalOutput)
+		}
+	}
+
+	plainOutput := runBinary(t, binary, project, os.Environ(), "stats")
+	if strings.Contains(plainOutput, "\x1b[") ||
+		strings.Contains(plainOutput, "OpsLens ·") ||
+		!strings.HasPrefix(plainOutput, "Documents: 0\n") {
+		t.Fatalf("non-terminal output changed:\n%q", plainOutput)
+	}
+
+	errorOutput, err := runBinaryPTY(
+		t,
+		binary,
+		t.TempDir(),
+		os.Environ(),
+		"doctor",
+	)
+	if err == nil ||
+		!strings.Contains(errorOutput, "opslens doctor failed") ||
+		!strings.Contains(errorOutput, "run `opslens init`") ||
+		strings.Contains(errorOutput, "error: no .opslens") {
+		t.Fatalf("unexpected terminal error presentation: err=%v\n%s", err, errorOutput)
+	}
+}
+
 func TestOpsLensBinaryInvestigationLoopHardening(t *testing.T) {
 	repoRoot := repositoryRoot(t)
 	binary := filepath.Join(t.TempDir(), "opslens")
@@ -1929,6 +1986,42 @@ func runBinary(t *testing.T, binary, directory string, environment []string, arg
 		t.Fatalf("opslens %s wrote unexpected stderr:\n%s", strings.Join(args, " "), stderr)
 	}
 	return stdout
+}
+
+func runBinaryPTY(
+	t *testing.T,
+	binary string,
+	directory string,
+	environment []string,
+	args ...string,
+) (string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Dir = directory
+	cmd.Env = environment
+	terminal, err := pty.Start(cmd)
+	if err != nil {
+		return "", err
+	}
+	if err := pty.Setsize(terminal, &pty.Winsize{Rows: 32, Cols: 100}); err != nil {
+		terminal.Close()
+		return "", err
+	}
+	var output bytes.Buffer
+	buffer := make([]byte, 4096)
+	for {
+		count, readErr := terminal.Read(buffer)
+		if count > 0 {
+			output.Write(buffer[:count])
+		}
+		if readErr != nil {
+			break
+		}
+	}
+	terminal.Close()
+	return output.String(), cmd.Wait()
 }
 
 func waitForInteractiveText(

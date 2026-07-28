@@ -27,6 +27,12 @@ read-only tool as it runs, and keeps accepting follow-ups until `/exit` or an
 idle `Ctrl+C`. Press `Ctrl+C` while the agent is busy to cancel only the current
 reasoning run; the durable session remains available.
 
+All human-facing terminal commands use the same Bubble Tea and Lip Gloss visual
+system. Non-interactive results stay in terminal scrollback as compact inline
+panels; the investigation chat alone uses the full-window interface. Redirected
+output, JSON, shell completion, and deterministic evaluation remain plain and
+ANSI-free for scripts.
+
 Replace `runbooks` with the smallest documentation or source directory that has
 useful operational context. Before the first ingest, preview exactly what would
 be selected:

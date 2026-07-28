@@ -36,7 +36,13 @@ import (
 )
 
 func Execute(version string) error {
-	return newRootCommand(version).Execute()
+	return executeRootCommand(
+		newRootCommand(version),
+		os.Args[1:],
+		os.Stdin,
+		os.Stdout,
+		os.Stderr,
+	)
 }
 
 func newRootCommand(version string) *cobra.Command {
@@ -469,17 +475,7 @@ func printInvestigationInput(
 }
 
 func investigationTerminal(cmd *cobra.Command) bool {
-	input, inputOK := cmd.InOrStdin().(*os.File)
-	output, outputOK := cmd.OutOrStdout().(*os.File)
-	if !inputOK || !outputOK {
-		return false
-	}
-	inputInfo, err := input.Stat()
-	if err != nil || inputInfo.Mode()&os.ModeCharDevice == 0 {
-		return false
-	}
-	outputInfo, err := output.Stat()
-	return err == nil && outputInfo.Mode()&os.ModeCharDevice != 0
+	return terminalFile(cmd.InOrStdin()) && terminalFile(cmd.OutOrStdout())
 }
 
 func investigationEventSink(

@@ -228,6 +228,23 @@ evidence, and selected static evidence. An oversized context fails before any
 model call or provenance write. This check belongs above storage, so SQLite and
 future MongoDB assemblies have the same provider boundary.
 
+## Terminal presentation boundary
+
+Cobra commands continue to produce plain human-readable bodies or explicit JSON.
+At the executable boundary, terminal detection selects a shared Bubble Tea
+presenter for human output. The presenter buffers only stdout, then renders a
+compact inline result with the same Lip Gloss theme used by the investigation
+chat. Terminal errors are rendered through the same component without being
+printed a second time by `main`.
+
+The full-window investigation chat bypasses this outer presenter and owns its
+Bubble Tea program directly. Redirected stdout, JSON, deterministic evaluation,
+and shell completion bypass presentation entirely. This keeps command
+application logic independent of terminal state and preserves stable output for
+automation. The UI layer does not access storage, providers, or domain services,
+so a future MongoDB backend or remote API does not alter the presentation
+contract.
+
 ## Agent-driven investigation
 
 The interactive path is optimized for incident pressure and is exposed as

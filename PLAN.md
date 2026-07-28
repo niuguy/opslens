@@ -94,6 +94,10 @@ Implemented and verified:
   lifecycle, cancellation of the active reasoning run, follow-ups in the same
   window, and explicit exit. `--once`, `--json`, and piped input retain stable
   non-interactive behavior.
+- Human-readable terminal commands share an inline Bubble Tea presenter and Lip
+  Gloss theme with the chat. JSON, redirected output, deterministic evaluation,
+  and shell completion bypass presentation and remain ANSI-free; application
+  commands continue to emit backend-neutral plain bodies.
 - A reusable conversation controller owns start/resume plus one bounded ReAct
   cycle, so the TUI, human one-shot output, and JSON automation share identical
   persistence, model, tool, and authorization boundaries.
@@ -545,6 +549,8 @@ internal/chunk/chunk.go              deterministic chunking
 internal/ingest/ingest.go            file discovery and incremental ingestion
 internal/investigation/              evidence assembly, agent runner, and tools
 internal/tui/investigation/          Bubble Tea investigation conversation UI
+internal/tui/output/                 inline Bubble Tea command presentation
+internal/tui/theme/                  shared terminal visual system
 internal/remediation/service.go      issue update/close application lifecycle
 internal/model/openai.go             embeddings and Responses HTTP client
 internal/model/openai_agent.go       OpenAI provider-neutral agent adapter

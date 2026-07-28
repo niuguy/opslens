@@ -14,6 +14,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/niuguy/opslens/internal/domain"
 	"github.com/niuguy/opslens/internal/investigation"
+	"github.com/niuguy/opslens/internal/tui/theme"
 )
 
 type Backend interface {
@@ -381,16 +382,12 @@ func (m model) View() tea.View {
 	if session == "" {
 		session = "not saved yet"
 	}
-	header := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("63")).Render("OpsLens") +
-		" · " + headerTitle + " · " + session
-	statusStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
-	helpStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
 	content := lipgloss.NewStyle().Padding(1, 2).Width(m.width).Render(
-		header + "\n\n" +
+		theme.Header(headerTitle, session) + "\n\n" +
 			m.viewport.View() + "\n\n" +
-			statusStyle.Render(m.status) + "\n" +
+			theme.Muted.Render(m.status) + "\n" +
 			m.input.View() + "\n" +
-			helpStyle.Render("Enter send · Ctrl+J newline · Ctrl+C cancel/exit · /help"),
+			theme.Subtle.Render("Enter send · Ctrl+J newline · Ctrl+C cancel/exit · /help"),
 	)
 	view := tea.NewView(content)
 	view.AltScreen = true
@@ -403,23 +400,21 @@ func renderEntries(entries []transcriptEntry, width int) string {
 	for _, entry := range entries {
 		switch entry.role {
 		case "user":
-			label := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39")).Render("You")
-			rendered = append(rendered, label+"\n"+entry.text)
+			rendered = append(rendered, theme.User.Render("You")+"\n"+entry.text)
 		case "assistant":
-			label := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("63")).Render("Agent")
-			rendered = append(rendered, label+"\n"+entry.text)
+			rendered = append(rendered, theme.Agent.Render("Agent")+"\n"+entry.text)
 		case "tool":
 			marker := "…"
 			if entry.status == domain.ToolExecutionSucceeded {
-				marker = "✓"
+				marker = theme.Success.Render("✓")
 			} else if entry.status == domain.ToolExecutionFailed {
-				marker = "✗"
+				marker = theme.Error.Render("✗")
 			}
 			rendered = append(rendered, fmt.Sprintf("  %s %s · %s", marker, entry.text, entry.status))
 		case "error":
-			rendered = append(rendered, lipgloss.NewStyle().Foreground(lipgloss.Color("196")).Render("Error\n"+entry.text))
+			rendered = append(rendered, theme.Error.Render("Error\n"+entry.text))
 		case "system":
-			rendered = append(rendered, lipgloss.NewStyle().Foreground(lipgloss.Color("244")).Render(entry.text))
+			rendered = append(rendered, theme.Muted.Render(entry.text))
 		}
 	}
 	return lipgloss.NewStyle().Width(width).Render(strings.Join(rendered, "\n\n"))

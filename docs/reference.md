@@ -140,6 +140,19 @@ opslens inv payment connection refused
 kubectl logs deployment/checkout | opslens inv
 ```
 
+Attach a new session to an existing open incident when one has already been
+created:
+
+```bash
+opslens inv --incident <incident-id> "payment connection refused"
+```
+
+The durable session stores the incident association. Every agent turn includes
+the incident's current title, summary, and status as operator-supplied context,
+and incident/investigation detail exposes the relationship in both directions.
+Missing or closed incidents are rejected. `--incident` cannot be combined with
+`--session`.
+
 With terminal input and output, `inv` opens a Bubble Tea chat and remains open
 for follow-ups. Piped input, `--once`, and `--json` execute one bounded agent
 turn and exit. `--interactive` can force the chat when terminal detection is not
@@ -198,11 +211,15 @@ opslens inv resolve <session-id> --as session
 opslens inv resolve <session-id> --as incident
 opslens inv resolve <session-id> --as bug
 opslens inv resolve <session-id> --as incident --as follow-up
+opslens inv resolve <session-id> --as incident --incident-id <existing-id>
 ```
 
 The command invocation is the authorization boundary; the agent cannot call it.
-Incident and remediation-issue creation, outcome links, and session completion
-are committed in one transaction. Titles default to the investigation title and
+Incident creation or attachment, remediation-issue creation, outcome links, and
+session completion are committed in one transaction. A session linked at intake
+reuses that incident automatically when resolved as an incident. An explicit
+`--incident-id` attaches an unlinked session when the ID already exists, or
+creates that exact ID otherwise. Titles default to the investigation title and
 summaries/descriptions default to the latest assistant finding. Remediation
 issues are typed as `bug`, `task`, `follow_up`, or `problem`, participate in
 history search, and can be inspected with `opslens issue list` and
@@ -591,7 +608,7 @@ opslens doctor                 Check SQLite, OpenAI credentials, and model acces
 opslens ingest [path]          Incrementally ingest supported files
 opslens search <query>         Run lexical, vector, or hybrid retrieval
 opslens ask <question>         Generate a cited answer through the OpenAI API
-opslens inv [symptom...]       Open an iterative evidence-seeking investigation
+opslens inv [symptom...]       Open an investigation, optionally with --incident
 opslens inv list               List active or completed investigation sessions
 opslens inv show               Show messages, tools, and linked outcomes
 opslens inv resolve            Complete a session with explicit selected outcomes
@@ -601,10 +618,10 @@ opslens catalog import-prometheus  Import a checked-in Prometheus rule file
 opslens catalog list           List cataloged services, signals, and queries
 opslens incident create        Create an open incident
 opslens incident list          List incidents, optionally filtered by status
-opslens incident show          Show an incident and its bounded observations
+opslens incident show          Show an incident, investigations, and observations
 opslens incident close         Close an incident and update its summary
 opslens issue list             List remediation issues recorded from investigations
-opslens issue show             Show a remediation issue
+opslens issue show             Show an issue and its source investigations
 opslens issue update           Update an open remediation issue
 opslens issue close            Close an open remediation issue
 opslens eval investigation     Replay and score golden agent trajectories

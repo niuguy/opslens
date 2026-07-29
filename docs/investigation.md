@@ -64,6 +64,20 @@ opslens inv --title "Checkout payment failure" "connection refused"
 opslens inv --record-only < error.log
 ```
 
+If an open incident already exists, attach the new session at intake:
+
+```bash
+opslens inv --incident <incident-id> "checkout errors increased"
+kubectl logs deployment/checkout --since=10m |
+  opslens inv --incident <incident-id>
+```
+
+OpsLens validates the incident before storing the session. The agent receives
+the incident ID, current title, summary, and status as operator-supplied context,
+while continuing to treat root cause as unproven. Closed or missing incidents
+are rejected. Resume the resulting session normally with `inv -s`; `--incident`
+cannot be used to change an existing session's association.
+
 ## What the agent can do
 
 The agent can call only registered read-only tools:
@@ -124,7 +138,9 @@ opslens inv show <session-id> --json
 
 `inv show --json` exposes the session, redacted messages, assistant tool calls,
 tool results or errors, arguments, read-only side-effect classification,
-authorization state, timestamps, and any linked outcomes.
+authorization state, timestamps, its linked incident, and any completed
+outcomes. `incident show` exposes all associated investigations, while
+`issue show` exposes investigations that produced that issue.
 
 An empty search returns guidance rather than silently implying evidence exists.
 An unavailable optional telemetry backend is retained as a failed tool audit so
@@ -146,6 +162,9 @@ opslens inv resolve latest --as session
 # Create an open local incident.
 opslens inv resolve latest --as incident
 
+# Attach an unlinked completed investigation to an existing open incident.
+opslens inv resolve latest --as incident --incident-id <incident-id>
+
 # Create one typed local remediation issue.
 opslens inv resolve latest --as bug
 opslens inv resolve latest --as task
@@ -156,9 +175,11 @@ opslens inv resolve latest --as problem
 opslens inv resolve latest --as incident --as follow-up
 ```
 
-You may override the derived title and summary, IDs, or incident start time with
-the documented flags. The selected records, outcome links, and session
-completion are committed in one SQLite transaction.
+When a session was started with `--incident`, resolving it as an incident reuses
+that record. For an unlinked session, `--incident-id` reuses an existing open
+incident when found or creates that exact ID otherwise. `--start` applies only
+when creating an incident. The selected records, outcome links, association, and
+session completion are committed in one SQLite transaction.
 
 Issues can subsequently be inspected, updated, or closed:
 

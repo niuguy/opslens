@@ -1,6 +1,6 @@
 # OpsLens Continuation Plan
 
-Last updated: 2026-07-28
+Last updated: 2026-07-29
 
 This file is the handoff context for continuing OpsLens in a new Codex task or a
 fresh development session. Start by reading `README.md`, this file, and
@@ -8,14 +8,22 @@ fresh development session. Start by reading `README.md`, this file, and
 
 ## Product objective
 
-OpsLens is a language-independent, local-first operational knowledge and incident
-assistant. It should ingest selected project documentation and source code,
-retrieve relevant evidence with lexical and semantic search, and produce cited,
-grounded answers. Later phases add bounded live-telemetry queries, controlled
-failure scenarios, evaluation, and an optional shared MongoDB backend.
+OpsLens is a language-independent, local-first incident and issue investigation
+workbench. It starts with whatever an operator has—an alert, symptom, exact
+error, log dump, or existing incident—uses read-only tools to investigate, and
+turns the result into a durable incident, linked remediation issue, or retained
+investigation session.
+
+The v0.1 product is intentionally for one operator and one project. It is not a
+team incident-coordination platform: paging, escalation, chat channels, roles,
+and stakeholder communication are outside the initial promise. Selected project
+knowledge, prior investigations, and an optional service/query context layer can
+improve findings, but no catalog or telemetry setup may be required before the
+first useful investigation.
 
 The distribution goal is a single Go CLI binary. SQLite is the default embedded
-store; MongoDB is a phase-two backend for shared and larger deployments.
+store; a future MongoDB backend supports shared incident, investigation, issue,
+and optional operational-context data when real multi-user demand exists.
 
 ## Current MVP state
 
@@ -147,9 +155,18 @@ Implemented and verified:
   assigned the next message sequence; provider/model mismatches and completed
   sessions are rejected. Integration and built-binary E2E tests cover a fresh
   history-search tool turn after resume.
+- `opslens inv --incident <incident-id>` starts a session linked to an existing
+  open incident. The association is stored independently of completion
+  outcomes, every agent turn receives the current incident record as explicitly
+  labeled operator context, and missing/closed incidents are rejected.
+- Investigation, incident, and remediation-issue detail expose their associated
+  sessions. The zero-catalog built-binary E2E verifies the active link, reverse
+  incident lookup, and reuse of the incident at disposition.
 - Explicit `opslens inv resolve <session-id> --as ...` disposition with
   session-only, incident, or typed `bug`/`task`/`follow_up`/`problem` remediation
-  outcomes. Repeated `--as` records an incident plus one issue.
+  outcomes. Repeated `--as` records an incident plus one issue. A linked
+  incident is reused, and `--incident-id` can attach an unlinked session to an
+  existing open incident instead of creating a duplicate.
 - One SQLite transaction creates selected source-of-truth outcomes, links them to
   the investigation, and completes the active session. Conflicts roll back the
   entire disposition; the agent has no write tool.
@@ -177,11 +194,12 @@ Implemented and verified:
   findings, durable follow-up and audit display, session-only and incident
   outcomes, every remediation issue kind, combined outcomes, credential/model
   failures, and unavailable optional telemetry.
-- The public README now centers on the three-command `init` → `ingest` → `inv`
-  path. Focused investigation and data-boundary guides document follow-up,
-  audits, outcomes, local-only modes, exact OpenAI request content, and v0.1
-  support limits; catalog and telemetry details live in an optional advanced
-  reference.
+- The current public README centers on the three-command `init` → `ingest` →
+  `inv` path. This accurately documents the implemented flow, but the revised
+  v0.1 onboarding milestone must remove ingestion as a prerequisite. Focused
+  investigation and data-boundary guides already document follow-up, audits,
+  outcomes, local-only modes, exact OpenAI request content, and v0.1 support
+  limits; catalog and telemetry details live in an optional advanced reference.
 - Human `init` and successful `inv` output print safe, copyable next commands.
   JSON output remains stable and contains no presentation-only guidance.
 - Build-time version, commit, and RFC3339 date metadata are injected through
@@ -240,70 +258,190 @@ opslens telemetry show <observation-id>
 
 ### Product promise
 
-OpsLens v0.1 is a local investigation assistant for one project and one operator.
-It turns selected project knowledge plus a pasted symptom, error, alert, or log
-dump into a grounded investigation, preserves follow-up context, audits every
-read-only tool call, and lets the operator explicitly choose whether the result
-remains a session or becomes an incident or remediation issue.
+OpsLens v0.1 is a local-first investigation and follow-up management workbench
+for one project and one operator. It turns an alert, symptom, exact error, log
+dump, or existing incident into an auditable investigation; preserves follow-up
+context; and lets the operator explicitly retain the session, create or update
+an incident, and create linked work that needs to be fixed.
+
+The release should not claim to replace a shared incident-management or issue
+tracker. Its wedge is the time-critical path from raw evidence to a grounded,
+managed local record:
+
+```text
+available evidence
+  → iterative read-only investigation
+  → operator conclusion
+  → retain session, create/attach incident, create linked issue, or both
+  → update notes/status and close the local records
+```
 
 The release topology is deliberately small:
 
 ```text
 one CGo-free opslens binary
   + project-local .opslens/config.json and SQLite
-  + OpenAI API for embeddings and investigation reasoning
-  + selected local project files as authoritative knowledge
+  + OpenAI API for investigation reasoning
+  + optional selected project knowledge and saved query context
 ```
 
-No hosted OpsLens service, Docker, MongoDB, Grafana, or telemetry backend is
-required for the v0.1 product promise.
+No ingestion, service catalog, hosted OpsLens service, Docker, MongoDB, Grafana,
+or telemetry backend is required to begin or manage a v0.1 investigation.
+Without project knowledge, the agent must distinguish general reasoning from
+local evidence and say what remains unproven.
+
+### v0.1 scope rule
+
+Every release-critical capability must directly improve this daily loop:
+
+```text
+capture → investigate → decide → track → close
+```
+
+Capabilities that mainly improve retrieval experiments, telemetry coverage, or
+future shared deployments may remain implemented and tested, but are not part of
+the onboarding promise.
 
 ### Primary v0.1 command surface
 
-The onboarding and compatibility promise should focus on:
+The target onboarding and compatibility promise should focus on:
 
 ```text
 opslens init [directory]
 opslens doctor
-opslens ingest [selected-path]
-opslens search <query>
-opslens stats
 opslens inv [symptom...]
+opslens inv --incident <incident-id> [evidence...]
 opslens inv -s <session-id|latest> [follow-up...]
 opslens inv list
 opslens inv show <session-id|latest>
 opslens inv resolve <session-id|latest> --as <outcome>
-opslens incident list|show|close
-opslens issue list|show|update|close
+opslens incident create|list|show|update|note|close
+opslens issue create|list|show|update|close
 ```
 
-`ask`, catalog, telemetry, and deterministic evaluation may remain in the
-binary, but they are advanced or preview capabilities rather than prerequisites
-for adopting v0.1. Their presence must not make the first-run documentation more
-complex.
+The new or changed commands in that target surface are:
 
-The public quickstart should require only an API key and three commands:
+- `inv --incident <id>` starts or resumes investigation work already associated
+  with an existing open incident.
+- `incident update` changes mutable incident fields while preserving creation
+  time and audit ordering.
+- `incident note` appends timestamped operational facts or actions without
+  rewriting prior history.
+- `issue create` records work directly, even when no agent session is needed.
+- Incident, investigation, and issue views expose their links in both human and
+  JSON output.
+
+`ingest`, `search`, `stats`, `ask`, catalog, telemetry, and deterministic
+evaluation may remain in the binary as utilities or preview capabilities. They
+must not make first-run help or onboarding look like required setup.
+
+The public quickstart should require only an API key and two commands:
 
 ```bash
 export OPENAI_API_KEY="your-api-key"
 opslens init .
-opslens ingest <safe-docs-or-runbooks-path>
 opslens inv "paste the symptom or exact error here"
 ```
 
-Follow-up, audit, and disposition should then be discoverable without restarting:
+Optional project evidence can be added before or after the first investigation:
 
 ```bash
-opslens inv -s latest "What remains unproven?"
+opslens ingest runbooks --dry-run
+opslens ingest runbooks
+```
+
+Follow-up, audit, disposition, and record management should then be discoverable:
+
+```bash
+opslens inv -s latest
 opslens inv show latest
 opslens inv resolve latest --as incident
+opslens incident note <incident-id> "Rollback started"
+opslens issue create "Fix stale payment endpoint" --kind bug --incident <incident-id>
 ```
+
+### Catalog and telemetry policy for daily use
+
+The current typed service, signal, query, and observation model remains useful,
+but manual `opslens.catalog.json` construction is not a v0.1 prerequisite.
+
+- An absent catalog must never block local investigation, history search,
+  incident management, issue management, or release acceptance.
+- If catalog data exists, the agent may use service aliases, source-backed
+  context, and governed read-only telemetry queries.
+- Prefer importing existing authoritative sources—Prometheus rules, checked-in
+  dashboards/queries, OpenTelemetry configuration, and later Backstage or other
+  service catalogs—over asking users to duplicate them.
+- Treat saved PromQL, LogQL, TraceQL, and Jaeger definitions as optional
+  investigation recipes. Keep explicit bounds and read-only execution policy.
+- Signal inventory is preview enrichment, not a form the operator must maintain
+  during daily incident work.
+- Catalog freshness problems should produce diagnostics, never stop an
+  investigation that can continue from supplied evidence, runbooks, or history.
+- Preserve the backend-neutral records and reconciliation code for later shared
+  MongoDB use; demote the setup, not the architectural boundary.
 
 ### Required work before tagging v0.1.0
 
-Complete these release milestones in order.
+Complete these remaining release milestones in order.
 
-#### 1. Safe and predictable ingestion
+#### 1. Existing-incident investigation and relationship model
+
+- [x] Add an explicit durable link from an investigation session to an existing
+  incident without completing the session.
+- [x] Add `opslens inv --incident <incident-id>` with open-incident validation,
+  history inclusion, human/JSON output, and built-binary E2E coverage.
+- [x] Allow disposition to attach a completed investigation to an existing
+  incident instead of always constructing a new incident.
+- [x] Make `inv show`, `incident show`, and `issue show` expose their directly
+  associated investigation/incident records. Explicit incident-to-issue links
+  remain part of milestone 3.
+- [x] Preserve the rule that agent tools are read-only and every record mutation
+  is an explicit user command.
+
+#### 2. Minimum useful incident lifecycle
+
+- [ ] Add `incident update` for mutable title, summary, severity, and affected
+  service references; reject updates to closed incidents. Service references may
+  be free-form or catalog-backed and must not require catalog membership.
+- [ ] Add append-only timestamped incident notes for observations, decisions,
+  mitigations, and operator actions.
+- [ ] Add `incident note <id> [text...]` with stdin/JSON support and ensure notes
+  appear in chronological `incident show` output.
+- [ ] Decide the minimum status model after exercising real workflows. Do not add
+  a configurable workflow engine in v0.1; `open` and `closed` may remain
+  sufficient if severity plus notes carry the daily state.
+- [ ] Include incident changes and notes in rebuildable history evidence so later
+  investigations can retrieve what actually happened.
+
+#### 3. Minimum useful issue lifecycle
+
+- [ ] Add direct `issue create` with kind, title, description, and optional source
+  incident/investigation links.
+- [ ] Preserve existing issue update/close behavior and ensure link records remain
+  stable when issue kind or description changes.
+- [ ] Show source incident and investigation provenance in issue detail and expose
+  linked issues from incident detail.
+- [ ] Keep local issue status deliberately small for v0.1. Priority, assignment,
+  due dates, reopening, external synchronization, and custom workflows require
+  observed user demand.
+
+#### 4. Zero-catalog onboarding and product language
+
+- [ ] Make a clean `init` → `inv` flow useful and explicit when no documents,
+  embeddings, catalog, incidents, or telemetry are present.
+- [ ] Rewrite README/root help around investigation and local follow-up
+  management; move ingestion to optional enrichment and catalog/telemetry to an
+  advanced preview section.
+- [ ] Ensure empty local evidence produces a grounded “insufficient local
+  evidence” answer rather than presenting model knowledge as an observation.
+- [ ] Consider renaming the public catalog concept to `context` or `recipes`
+  after validating user language. Do not churn the storage/domain names before
+  that validation.
+- [ ] Add one built-binary onboarding E2E proving no catalog or ingestion command
+  is needed before the first durable investigation.
+
+#### 5. Completed safety, investigation, and packaging foundation
 
 - [x] Deny `.env`, private keys, credential files, databases, binaries, archives,
   and `.opslens/` by default even when the user selects a broad directory.
@@ -314,9 +452,6 @@ Complete these release milestones in order.
   until the safe-selection tests pass.
 - [x] Preserve content-hash incremental behavior and verify that a second ingest
   performs no model work.
-
-#### 2. Investigation release hardening
-
 - [x] Treat `opslens inv` as the primary product path in help and documentation.
 - [x] Verify fresh intake, stdin/log dumps, redaction, bounded tool use, cited
   findings, durable follow-up, `latest`, audit display, and every supported
@@ -336,10 +471,7 @@ Complete these release milestones in order.
   JSON output.
 - [x] Make terminal `inv` an iterative chat that stays open for follow-ups and
   cancellation; preserve one-shot, JSON, and piped automation paths.
-
-#### 3. Onboarding, privacy, and support boundaries
-
-- [x] Rewrite the README opening around the three-command investigation quickstart.
+- [x] Rewrite the README opening around the investigation quickstart.
 - [x] Add a focused investigation guide covering intake, follow-ups, audit, and
   outcomes; move catalog and telemetry setup into optional advanced guides.
 - [x] Document exactly what remains local in SQLite and what content is sent to
@@ -349,9 +481,6 @@ Complete these release milestones in order.
   mirroring.
 - [x] Have `init` and successful `inv` output concise next commands for ingestion,
   follow-up, audit, and resolution.
-
-#### 4. Public release packaging
-
 - [x] Release under the MIT License.
 - [x] Set the public repository/module path to `github.com/niuguy/opslens`.
   The private GitHub repository is configured as `origin` and `main` is pushed;
@@ -373,12 +502,18 @@ Complete these release milestones in order.
 ```text
 a downloaded binary runs without Go, CGo, Docker, or a system SQLite install
 init creates only the documented project-local OpsLens state
-sensitive files are excluded and visible in ingest --dry-run
-selected runbooks/docs ingest successfully and a second ingest does no model work
+init followed directly by inv works without ingestion or catalog setup
 inv accepts a pasted error or stdin and returns evidence-grounded findings
 a follow-up resumes the same durable provider-neutral session
+an investigation can start from or attach to an existing open incident
 inv show exposes messages, tool calls, bounds, results, and outcome links
-the agent cannot create records; inv resolve explicitly records selected outcomes
+an active incident can be updated and receive append-only timestamped notes
+an issue can be created directly or from an investigation and linked to an incident
+incident and issue detail expose their linked investigations and each other
+optional runbook ingestion improves evidence but is not required for first use
+catalog absence never blocks investigation or local record management
+the agent cannot create records; explicit commands authorize every mutation
+JSON and redirected output remain stable and ANSI-free
 the complete fake-provider release suite passes from a clean checkout
 one real-OpenAI investigation acceptance run passes and is reported separately
 release archives report v0.1.0 and have published checksums
@@ -388,22 +523,33 @@ release archives report v0.1.0 and have published checksums
 
 - Prometheus, Loki, Tempo, Jaeger, Grafana, and multi-provider incident capture
   as a supported onboarding path. Existing adapters remain preview features.
+- A mandatory OpsLens-owned service/signal catalog. Existing catalog and saved
+  query support remains optional preview enrichment.
 - MongoDB and shared/multi-user deployments.
+- Paging, escalation policies, responder roles, chat-channel automation,
+  stakeholder updates, configurable incident workflows, and collaborative
+  coordination.
 - Anthropic and other model-provider adapters.
 - Controlled fault scenarios and the OpenTelemetry Astronomy Shop lab.
 - Retrieval benchmark-driven vector-index replacement.
-- Full Recall@k/MRR/live-model evaluation, external issue export, release
+- Priority, assignment, due dates, issue reopening, external issue export, and
+  bidirectional Jira/GitHub synchronization.
+- Full Recall@k/MRR/live-model evaluation, release
   signing, SBOMs, Homebrew, and other package-manager automation.
 - Language-aware source chunking, session archival, and long-session
   summarization.
 
 ### Release verdict
 
-The core investigation workflow, safe ingestion, onboarding, license, module
-identity, and packaging automation are implemented and well tested. The
-repository is currently private and has no release tag or published artifacts;
-visibility and the final release-candidate verification remain explicit gates
-before a public v0.1.0 release. No hosted deployment is required.
+The investigation engine, safe optional ingestion, local records, terminal UI,
+license, module identity, and packaging automation are implemented and well
+tested. Under the revised product promise, v0.1 is not ready to tag until the
+incident update/note path, direct issue creation and incident-to-issue links,
+and zero-catalog onboarding acceptance are complete.
+
+The repository is currently private and has no release tag or published
+artifacts. Visibility and final release-candidate verification remain explicit
+later gates. No hosted deployment is required.
 
 ## Verification baseline
 
@@ -583,6 +729,16 @@ docs/releasing.md                    guarded v0.1 release procedure
 
 ## Known MVP gaps
 
+- Incidents can be created, listed, shown, and closed, but cannot be updated or
+  receive append-only operational notes during response.
+- Remediation issues cannot be created directly or explicitly linked to an
+  incident outside the common investigation outcome.
+- Incident and issue detail expose their investigation sessions, but there is no
+  explicit incident-to-issue link or complete bidirectional view between those
+  two record types.
+- The public quickstart still presents ingestion as required enrichment, and the
+  advanced manifest/catalog workflow is more prominent than the revised
+  zero-catalog daily-use promise permits.
 - Deleted or renamed source files are not pruned from the index.
 - `.gitignore` is not parsed and Git tracked/untracked state is not considered.
   `.opslensignore` supports the common patterns documented in the README, but is
@@ -629,9 +785,11 @@ docs/releasing.md                    guarded v0.1 release procedure
   `main` has been pushed. Repository visibility, tagging, and artifact
   publication remain explicit release actions.
 
-## Post-v0.1: v0.2 retrieval hardening
+## Post-v0.1 backlog: retrieval hardening
 
-Keep the next release narrow. Complete these in order:
+Do not start this work until the revised v0.1 daily management loop is complete
+and exercised by real operators. When retrieval becomes the measured bottleneck,
+complete these in order:
 
 ### 1. Index reconciliation
 
@@ -689,13 +847,18 @@ ask produces citations that map to existing path/line ranges
 evaluation JSON is stable enough for CI thresholds
 ```
 
-## Next vertical slice: service and telemetry context
+## Implemented preview: optional service and telemetry context
 
-Build a static telemetry catalog before connecting live observability systems.
-The catalog explains which operational signals the codebase intends to emit;
-bounded live queries later attach incident-time observations to those definitions.
-This keeps the implementation language-independent and makes offline fixtures,
-SQLite, and a future shared MongoDB backend use the same domain records.
+This section records an already implemented preview slice; it is not the next
+v0.1 milestone. The typed context explains which services, signals, and governed
+queries exist, while bounded live queries can attach incident-time observations
+to those definitions. The architecture remains language-independent and shared
+by offline fixtures, SQLite, and a future MongoDB backend.
+
+For daily use, the catalog is optional enrichment. A user must be able to
+investigate and manage local incidents/issues when every catalog table is empty.
+Prefer importing existing authoritative configuration over requiring a second
+OpsLens-owned inventory.
 
 ### Identity and domain records
 
@@ -747,19 +910,22 @@ Signal kinds begin with `log`, `metric`, `span`, and `alert`. Definitions descri
 instrumentation; observations contain bounded evidence captured during an
 investigation.
 
-### Static catalog inputs
+### Optional context inputs
 
-Start with explicit and deterministic inputs, then add language-aware extractors:
+Prefer existing explicit and deterministic inputs; add heuristic extractors only
+when their confidence and maintenance burden are visible:
 
-1. An OpsLens project/service manifest.
-2. Prometheus rules and alert definitions.
-3. OpenTelemetry Collector and service configuration.
-4. Dashboard and checked-in PromQL/LogQL query definitions.
-5. Conservative source-code extraction for known logging, metric, and tracing
+1. Prometheus rules and alert definitions.
+2. OpenTelemetry Collector and service configuration.
+3. Dashboard and checked-in PromQL/LogQL/TraceQL definitions.
+4. Existing Backstage or other service-catalog descriptors when configured.
+5. An optional OpsLens project/service manifest for missing local context.
+6. Conservative source-code extraction for known logging, metric, and tracing
    APIs, always retaining confidence and source references.
 
 Never infer a production fact solely from a source-code match. The catalog should
-distinguish explicit configuration from heuristic extraction.
+distinguish imported explicit configuration from heuristic extraction. Do not
+ask users to maintain a complete signal inventory merely to unlock investigation.
 
 ### Live telemetry boundary
 
@@ -804,7 +970,10 @@ not call SQLite or MongoDB directly.
 - Retrieve exact log templates, metric names, label keys, and identifiers
   lexically; use vector search for symptoms, intent, and related concepts.
 
-### Incremental delivery plan
+### Historical delivery plan
+
+The following sequence describes how the preview was built; it does not set the
+current product priority:
 
 1. Add backend-neutral catalog and observation records plus small store
    capabilities.
@@ -819,7 +988,7 @@ not call SQLite or MongoDB directly.
    identity, labels, and source references.
 9. Add incident workflows and evaluate answers against hidden scenario truth.
 
-Initial commands:
+Preview commands:
 
 ```text
 opslens catalog build
@@ -922,17 +1091,19 @@ Implementation started on 2026-07-26:
 
 The agent now has registered read-only catalog/history/runbook,
 stored-observation, bounded Loki, Prometheus/alert-query, Tempo, and Jaeger
-tools. Live
-tool results are stored in the audited session trajectory but are not
+tools. Live tool results are stored in the audited session trajectory but are not
 automatically promoted into `observation_windows` or attached to an incident.
 Deterministic trajectory evaluation is now implemented as a versioned golden
 corpus replayed through the production runner. It scores tool choice, bounded
 query arguments, evidence use, unsupported claims, disposition restraint, and
 runner limits without contacting a model or observability backend. This is a
-conformance baseline, not a live-model quality claim. The next executable step is
-incident capture orchestration that coordinates a small catalog-selected set of
-logs, metrics, and traces into one explicitly persisted evidence bundle. The
-Anthropic adapter is explicitly deferred.
+conformance baseline, not a live-model quality claim.
+
+Further incident-capture orchestration is paused until real daily use shows that
+catalog-selected log/metric/trace bundles are more valuable than the remaining
+v0.1 management gaps. The next executable work is incident updates and
+append-only notes, followed by direct issue creation and explicit
+incident-to-issue links. The Anthropic adapter is explicitly deferred.
 External issue tracker export remains a separate explicitly authorized adapter;
 local disposition never silently contacts a third-party system.
 
@@ -971,9 +1142,12 @@ Start with three scenarios:
 
 ## MongoDB phase two
 
-Do not begin until SQLite retrieval and evaluation are stable enough to provide a
-meaningful comparison. MongoDB is the shared catalog, operational-knowledge, and
-incident-evidence store; it is not the primary log, metric, or trace backend.
+Do not begin until the SQLite investigation/incident/issue lifecycle is stable
+and real usage demonstrates a need for shared access, multiple operators, or
+cross-project history. MongoDB is first the shared incident, investigation,
+issue, and operational-knowledge store. Catalog and compact telemetry records
+remain optional context; MongoDB is not the primary log, metric, or trace
+backend.
 
 ### Collection model
 
@@ -981,20 +1155,22 @@ Use typed source-of-truth collections:
 
 ```text
 projects                 workspace and repository configuration
-services                 canonical service identities and ownership
-signal_definitions       log, metric, span, and alert definitions
 documents / chunks       existing documentation and code evidence
-query_definitions        checked-in PromQL, LogQL, trace, and dashboard queries
 incidents                 incident lifecycle and conclusions
+incident_notes            append-only response facts, decisions, and actions
 remediation_issues        bugs, tasks, follow-ups, or external issue references
 incident_answers          generated answers and exact evidence provenance
-observation_windows       bounded, compact evidence captured from live sources
-evaluations               retrieval and answer-quality results
 investigation_sessions    neutral investigation scope, state, and provider/model
 session_messages          provider-neutral user/assistant/tool content
 tool_executions           arguments, bounds, authorization, results, and latency
 investigation_outcomes    typed links from a session to incidents and/or issues
+record_links              explicit incident/session/issue relationships
 search_documents          rebuildable projection for unified lexical/vector search
+services                  optional canonical service identities and ownership
+signal_definitions        optional log, metric, span, and alert definitions
+query_definitions         optional governed observability query recipes
+observation_windows       optional bounded evidence captured from live sources
+evaluations               retrieval and answer-quality results
 telemetry_events_ephemeral  optional short-TTL replay or fallback data
 ```
 
@@ -1012,25 +1188,29 @@ measurements justify it.
 
 ### MongoDB implementation outline
 
-1. Split the current broad store contract into small knowledge, catalog, incident,
-   and search capabilities without making telemetry adapters storage-aware.
-2. Build backend-neutral store conformance fixtures and run them against SQLite.
-3. Extend storage config with a tagged SQLite/MongoDB union.
-4. Add `internal/store/mongodb` implementing document, catalog reconciliation,
-   observation-window, incident, and statistics capabilities.
-5. Create unique indexes for stable record identities and compound scope indexes
+1. Complete and stabilize backend-neutral incident update/note, direct issue
+   creation, and record-link capabilities in SQLite.
+2. Split the current broad store contract into small knowledge, investigation,
+   incident, issue, link, optional-context, and search capabilities.
+3. Build backend-neutral store conformance fixtures and run them against SQLite.
+4. Extend storage config with a tagged SQLite/MongoDB union.
+5. Add `internal/store/mongodb` for the core project, document, investigation,
+   incident, incident-note, remediation-issue, link, and search capabilities.
+6. Create unique indexes for stable record identities and compound scope indexes
    beginning with `workspace_id` and `project_id`.
-6. Maintain the derived `search_documents` projection transactionally or with an
+7. Maintain the derived `search_documents` projection transactionally or with an
    explicit, retryable indexing job.
-7. Implement lexical retrieval with MongoDB Search and semantic retrieval with
+8. Implement lexical retrieval with MongoDB Search and semantic retrieval with
    MongoDB Vector Search, including mandatory tenant prefilters.
-8. Initially keep reciprocal-rank fusion in Go to preserve identical behaviour
+9. Add optional catalog reconciliation and observation-window capabilities only
+   after the core management conformance suite passes.
+10. Initially keep reciprocal-rank fusion in Go to preserve identical behaviour
    across backends.
-9. Add native `$rankFusion` and reranking only as capability-gated strategies
+11. Add native `$rankFusion` and reranking only as capability-gated strategies
    where the selected deployment supports them.
-10. Run the same evaluation corpus against SQLite and MongoDB and compare recall,
-    citation accuracy, ingestion time, freshness, p95 latency, storage, tenant
-    isolation, and operational complexity.
+12. Run the same lifecycle and evaluation corpus against SQLite and MongoDB and
+    compare lifecycle correctness, tenant isolation, recall, citation accuracy,
+    ingestion time, freshness, p95 latency, storage, and operational complexity.
 
 An optional `telemetry_events_ephemeral` collection may use MongoDB time-series
 storage and TTL retention for bounded replay/demo data. Do not depend on change
@@ -1061,17 +1241,21 @@ When opening a new task:
 2. Read `README.md`, `PLAN.md`, and `docs/architecture.md`.
 3. Run the verification baseline.
 4. Check `git status` before editing; preserve unrelated user changes.
-5. Choose the next milestone explicitly: finish v0.1 release-candidate
-   verification or begin v0.2 index reconciliation. Do not change repository
-   visibility, tag, or publish without deliberate authorization.
-6. Re-run the demo smoke test as soon as the first change is executable.
-7. Keep the final answer explicit about what was verified with the real OpenAI
+5. Continue the revised v0.1 management slice in order: incident update/note,
+   direct issue creation and explicit incident-to-issue links, then zero-catalog
+   onboarding.
+6. Do not begin retrieval hardening, more telemetry orchestration, MongoDB,
+   repository visibility changes, tagging, or publication without deliberate
+   authorization.
+7. Re-run the demo smoke test as soon as the first change is executable.
+8. Keep the final answer explicit about what was verified with the real OpenAI
    API versus fakes.
 
 Suggested continuation prompt:
 
-> Continue OpsLens from PLAN.md. Start v0.2 index reconciliation with
-> `opslens ingest --prune`, deletion/rename integration coverage, and an early
-> demo smoke test. Preserve the provider-neutral investigation loop and
-> SQLite/MongoDB boundary. Do not change repository visibility, tag, or publish
-> without explicit authorization.
+> Continue OpsLens from PLAN.md. Implement the minimum useful incident lifecycle:
+> add `incident update`, append-only incident notes, and
+> `incident note <id> [text...]` with persistence, human/JSON output, history
+> projection, and built-binary E2E coverage. Preserve the read-only agent
+> boundary and optional catalog/telemetry architecture. Do not change repository
+> visibility, tag, or publish without explicit authorization.

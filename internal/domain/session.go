@@ -20,6 +20,7 @@ type InvestigationSession struct {
 	ID          string                     `json:"id"`
 	WorkspaceID string                     `json:"workspaceId"`
 	ProjectID   string                     `json:"projectId"`
+	IncidentID  string                     `json:"incidentId,omitempty"`
 	Status      InvestigationSessionStatus `json:"status"`
 	Title       string                     `json:"title,omitempty"`
 	Provider    string                     `json:"provider"`
@@ -32,6 +33,7 @@ type InvestigationSession struct {
 type InvestigationSessionFilter struct {
 	WorkspaceID string
 	ProjectID   string
+	IncidentID  string
 	Status      InvestigationSessionStatus
 	Limit       int
 }

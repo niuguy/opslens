@@ -56,10 +56,11 @@ type RemediationIssueFilter struct {
 }
 
 type InvestigationResolution struct {
-	WorkspaceID string            `json:"workspaceId"`
-	ProjectID   string            `json:"projectId"`
-	SessionID   string            `json:"sessionId"`
-	CompletedAt time.Time         `json:"completedAt"`
-	Incident    *Incident         `json:"incident,omitempty"`
-	Issue       *RemediationIssue `json:"issue,omitempty"`
+	WorkspaceID        string            `json:"workspaceId"`
+	ProjectID          string            `json:"projectId"`
+	SessionID          string            `json:"sessionId"`
+	CompletedAt        time.Time         `json:"completedAt"`
+	ExistingIncidentID string            `json:"existingIncidentId,omitempty"`
+	Incident           *Incident         `json:"incident,omitempty"`
+	Issue              *RemediationIssue `json:"issue,omitempty"`
 }

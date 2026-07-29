@@ -73,6 +73,12 @@ opslens inv resolve latest --as bug
 opslens inv resolve latest --as incident --as follow-up
 ```
 
+If an incident already exists, start with
+`opslens inv --incident <incident-id> "symptom"` or attach an unlinked session
+at resolution with
+`opslens inv resolve latest --as incident --incident-id <incident-id>`.
+`incident show` and `inv show` expose the association in both directions.
+
 The agent has no write tool. Only `inv resolve` can create an incident or local
 remediation issue.
 

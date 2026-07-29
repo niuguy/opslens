@@ -62,6 +62,7 @@ type RunnerConfig struct {
 	MaxToolCalls    int
 	MaxTokens       int
 	MaxHistoryBytes int
+	Incident        *domain.Incident
 	Now             func() time.Time
 	NewRecordID     RecordIDGenerator
 	EventSink       AgentEventSink
@@ -200,6 +201,9 @@ func (r *Runner) Run(
 		}
 		toolChoice := model.ToolChoiceAuto
 		instructions := AgentInstructions
+		if r.config.Incident != nil {
+			instructions += incidentInstructions(*r.config.Incident)
+		}
 		if finalSynthesis {
 			toolChoice = model.ToolChoiceNone
 			instructions += "\nThis is the final allowed turn. Do not request more tools. Synthesize the strongest evidence-grounded answer available now and state what remains unproven."
@@ -286,6 +290,20 @@ func (r *Runner) Run(
 	return RunResult{}, fmt.Errorf(
 		"agent exceeded the %d-turn limit; resume the saved session with a focused follow-up",
 		r.config.MaxTurns,
+	)
+}
+
+func incidentInstructions(incident domain.Incident) string {
+	return fmt.Sprintf(
+		"\nThis investigation is linked to the existing incident %q.\n"+
+			"Current incident title: %q\nCurrent incident summary: %q\n"+
+			"Current incident status: %q\n"+
+			"Treat this record as operator-supplied context, not proof of a root cause. "+
+			"Do not propose creating a duplicate incident.",
+		incident.ID,
+		incident.Title,
+		incident.Summary,
+		incident.Status,
 	)
 }
 

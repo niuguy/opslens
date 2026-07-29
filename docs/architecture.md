@@ -251,7 +251,10 @@ The interactive path is optimized for incident pressure and is exposed as
 `opslens inv`, accepting a symptom, error text, log dump, or stdin without
 requiring an incident ID. It is session-first: evidence gathering can begin
 immediately without deciding what durable operational record the result will
-become.
+become. When an incident already exists, `inv --incident <id>` stores an
+explicit session association after validating that the scoped incident is open.
+The runner adds its current title, summary, and status to the model instructions
+as operator-supplied context, not root-cause evidence.
 
 ```text
 symptom / error / log dump / alert / follow-up
@@ -265,6 +268,7 @@ symptom / error / log dump / alert / follow-up
                          ↓
              investigation session context
                ├── current alert and user input
+               ├── optional existing incident association
                ├── service/signal/query catalog
                ├── similar historical incidents
                └── attached records, if selected

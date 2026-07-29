@@ -177,6 +177,9 @@ func (s *Store) ResolveInvestigationSession(
 			"investigation resolution scope, session, and completion time are required",
 		)
 	}
+	if resolution.Incident != nil && strings.TrimSpace(resolution.ExistingIncidentID) != "" {
+		return errors.New("resolution cannot create and attach an incident at the same time")
+	}
 	if resolution.Incident != nil {
 		if err := validateIncident(*resolution.Incident); err != nil {
 			return err
@@ -201,7 +204,7 @@ func (s *Store) ResolveInvestigationSession(
 	}
 	defer tx.Rollback()
 	session, err := scanInvestigationSession(tx.QueryRowContext(ctx, `
-SELECT id, workspace_id, project_id, status, title, provider, model,
+SELECT id, workspace_id, project_id, incident_id, status, title, provider, model,
        created_at, updated_at, completed_at
 FROM investigation_sessions
 WHERE workspace_id = ? AND project_id = ? AND id = ?`,
@@ -220,6 +223,43 @@ WHERE workspace_id = ? AND project_id = ? AND id = ?`,
 	}
 	if resolution.CompletedAt.Before(session.UpdatedAt) {
 		return errors.New("resolution time cannot precede the session update time")
+	}
+	incidentID := strings.TrimSpace(resolution.ExistingIncidentID)
+	if resolution.Incident != nil {
+		incidentID = resolution.Incident.ID
+	}
+	if session.IncidentID != "" &&
+		incidentID != "" &&
+		session.IncidentID != incidentID {
+		return fmt.Errorf(
+			"investigation session %q is already linked to incident %q",
+			session.ID,
+			session.IncidentID,
+		)
+	}
+	if incidentID != "" && resolution.Incident == nil {
+		incident, err := scanIncident(tx.QueryRowContext(ctx, `
+SELECT id, workspace_id, project_id, status, title, summary,
+       started_at, updated_at, closed_at
+FROM incident_records
+WHERE workspace_id = ? AND project_id = ? AND id = ?`,
+			resolution.WorkspaceID,
+			resolution.ProjectID,
+			incidentID,
+		))
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("incident %q was not found", incidentID)
+		}
+		if err != nil {
+			return err
+		}
+		if incident.Status != domain.IncidentStatusOpen {
+			return fmt.Errorf(
+				"incident %q is %s; investigations can only attach to open incidents",
+				incident.ID,
+				incident.Status,
+			)
+		}
 	}
 	if resolution.Incident != nil {
 		incident := resolution.Incident
@@ -248,6 +288,22 @@ INSERT INTO incident_records(
 				SessionID:   resolution.SessionID,
 				Kind:        domain.InvestigationOutcomeIncident,
 				OutcomeID:   incident.ID,
+				CreatedAt:   resolution.CompletedAt,
+			},
+		); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(resolution.ExistingIncidentID) != "" {
+		if err := putResolutionOutcome(
+			ctx,
+			tx,
+			domain.InvestigationOutcome{
+				WorkspaceID: resolution.WorkspaceID,
+				ProjectID:   resolution.ProjectID,
+				SessionID:   resolution.SessionID,
+				Kind:        domain.InvestigationOutcomeIncident,
+				OutcomeID:   resolution.ExistingIncidentID,
 				CreatedAt:   resolution.CompletedAt,
 			},
 		); err != nil {
@@ -292,8 +348,11 @@ INSERT INTO remediation_issues(
 	}
 	result, err := tx.ExecContext(ctx, `
 UPDATE investigation_sessions
-SET status = ?, updated_at = ?, completed_at = ?
+SET incident_id = CASE WHEN ? = '' THEN incident_id ELSE ? END,
+    status = ?, updated_at = ?, completed_at = ?
 WHERE workspace_id = ? AND project_id = ? AND id = ? AND status = ?`,
+		incidentID,
+		incidentID,
 		domain.InvestigationSessionCompleted,
 		formatTime(resolution.CompletedAt),
 		formatTime(resolution.CompletedAt),

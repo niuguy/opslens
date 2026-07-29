@@ -114,6 +114,43 @@ func TestRunnerExecutesReadOnlyToolAndPersistsConversation(t *testing.T) {
 	}
 }
 
+func TestRunnerIncludesLinkedIncidentContextWithoutClaimingItAsProof(t *testing.T) {
+	session, initial := runnerFixture()
+	session.IncidentID = "incident-1"
+	runStore := &recordingRunStore{messages: []domain.InvestigationMessage{initial}}
+	agent := &scriptedAgent{responses: []model.AgentResponse{textResponse("Investigating.")}}
+	runner := NewRunner(agent, runStore, nil, RunnerConfig{
+		MaxTurns:    1,
+		MaxTokens:   100,
+		Now:         time.Now,
+		NewRecordID: sequentialRecordID(),
+		Incident: &domain.Incident{
+			ID:      "incident-1",
+			Status:  domain.IncidentStatusOpen,
+			Title:   "Checkout unavailable",
+			Summary: "Payment requests are timing out.",
+		},
+	})
+	if _, err := runner.Run(t.Context(), session); err != nil {
+		t.Fatal(err)
+	}
+	if len(agent.requests) != 1 {
+		t.Fatalf("agent request count = %d, want 1", len(agent.requests))
+	}
+	instructions := agent.requests[0].Instructions
+	for _, expected := range []string{
+		`existing incident "incident-1"`,
+		"Checkout unavailable",
+		"Payment requests are timing out.",
+		"operator-supplied context, not proof",
+		"Do not propose creating a duplicate incident",
+	} {
+		if !strings.Contains(instructions, expected) {
+			t.Fatalf("incident instructions missing %q:\n%s", expected, instructions)
+		}
+	}
+}
+
 func TestRunnerRejectsToolCallsBeyondBound(t *testing.T) {
 	session, initial := runnerFixture()
 	runStore := &recordingRunStore{messages: []domain.InvestigationMessage{initial}}

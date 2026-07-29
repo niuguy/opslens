@@ -77,6 +77,54 @@ func TestSessionStartServicePersistsRedactedInitialMessage(t *testing.T) {
 	}
 }
 
+func TestSessionStartServiceLinksOnlyOpenExistingIncident(t *testing.T) {
+	now := time.Date(2026, 7, 29, 9, 0, 0, 0, time.UTC)
+	incident := domain.Incident{
+		ID:          "incident-1",
+		WorkspaceID: "workspace",
+		ProjectID:   "project",
+		Status:      domain.IncidentStatusOpen,
+		Title:       "Checkout unavailable",
+		StartedAt:   now.Add(-time.Hour),
+		UpdatedAt:   now.Add(-time.Minute),
+	}
+	store := &recordingSessionStarter{incident: incident, found: true}
+	service := NewSessionStartService(store, SessionStartConfig{
+		WorkspaceID: "workspace",
+		ProjectID:   "project",
+		Provider:    "openai",
+		Model:       "agent-model",
+		IncidentID:  incident.ID,
+		Now:         func() time.Time { return now },
+		NewRecordID: func(prefix string, _ time.Time) (string, error) {
+			return prefix + "-1", nil
+		},
+	})
+	result, err := service.Start(t.Context(), "payment connection refused", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Session.IncidentID != incident.ID ||
+		store.session.IncidentID != incident.ID ||
+		store.calls != 1 {
+		t.Fatalf("unexpected linked session: %+v", result.Session)
+	}
+
+	store.calls = 0
+	store.incident.Status = domain.IncidentStatusClosed
+	if _, err := service.Start(t.Context(), "another symptom", ""); err == nil ||
+		!strings.Contains(err.Error(), "only attach to open incidents") ||
+		store.calls != 0 {
+		t.Fatalf("expected closed incident rejection before persistence, got %v", err)
+	}
+
+	store.found = false
+	if _, err := service.Start(t.Context(), "another symptom", ""); err == nil ||
+		!strings.Contains(err.Error(), "was not found") {
+		t.Fatalf("expected missing incident rejection, got %v", err)
+	}
+}
+
 func TestSessionFollowUpServiceAppendsRedactedMessage(t *testing.T) {
 	now := time.Date(2026, 7, 26, 18, 0, 0, 0, time.UTC)
 	store := &recordingSessionFollowUp{
@@ -150,9 +198,20 @@ func TestSessionFollowUpServiceRejectsModelMismatch(t *testing.T) {
 }
 
 type recordingSessionStarter struct {
-	session domain.InvestigationSession
-	message domain.InvestigationMessage
-	calls   int
+	incident domain.Incident
+	found    bool
+	session  domain.InvestigationSession
+	message  domain.InvestigationMessage
+	calls    int
+}
+
+func (s *recordingSessionStarter) Incident(
+	context.Context,
+	string,
+	string,
+	string,
+) (domain.Incident, bool, error) {
+	return s.incident, s.found, nil
 }
 
 func (s *recordingSessionStarter) StartInvestigationSession(

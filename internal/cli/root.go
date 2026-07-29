@@ -209,6 +209,7 @@ func (r *runtime) close() { _ = r.store.Close() }
 func newInvestigationCommand() *cobra.Command {
 	var title string
 	var sessionID string
+	var incidentID string
 	var outputJSON bool
 	var recordOnly bool
 	var interactive bool
@@ -224,6 +225,7 @@ piped through stdin. A terminal opens an interactive chat by default; --once,
 read-only. Use "inv resolve" separately when you decide to create an incident
 or remediation issue.`,
 		Example: `  opslens inv "payment connection refused"
+  opslens inv --incident incident-123 "checkout errors increased"
   opslens inv -s latest
   opslens inv --once "payment connection refused"
   kubectl logs deployment/checkout | opslens inv
@@ -232,6 +234,9 @@ or remediation issue.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if interactive && (once || outputJSON || recordOnly) {
 				return errors.New("--interactive cannot be combined with --once, --json, or --record-only")
+			}
+			if strings.TrimSpace(sessionID) != "" && strings.TrimSpace(incidentID) != "" {
+				return errors.New("--incident cannot be used when resuming a session")
 			}
 			initialText := strings.TrimSpace(strings.Join(args, " "))
 			useTUI := interactive ||
@@ -262,7 +267,7 @@ or remediation issue.`,
 			if useTUI {
 				chat, err := investigationtui.Run(
 					cmd.Context(),
-					newInvestigationConversation(r),
+					newInvestigationConversation(r, incidentID),
 					investigationtui.Config{
 						SessionID:   sessionID,
 						InitialText: initialText,
@@ -304,6 +309,7 @@ or remediation issue.`,
 					cmd.Context(),
 					r,
 					sessionID,
+					incidentID,
 					raw,
 					title,
 				)
@@ -318,7 +324,7 @@ or remediation issue.`,
 				printInvestigationInput(cmd, result, nil)
 				return nil
 			}
-			turn, err := newInvestigationConversation(r).Submit(
+			turn, err := newInvestigationConversation(r, incidentID).Submit(
 				cmd.Context(),
 				sessionID,
 				raw,
@@ -360,6 +366,12 @@ or remediation issue.`,
 		"",
 		"resume an active investigation session",
 	)
+	cmd.Flags().StringVar(
+		&incidentID,
+		"incident",
+		"",
+		"attach a new investigation session to an existing open incident",
+	)
 	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
 	cmd.Flags().BoolVar(&interactive, "interactive", false, "force the interactive investigation chat")
 	cmd.Flags().BoolVar(&once, "once", false, "run one agent turn and exit")
@@ -377,7 +389,10 @@ or remediation issue.`,
 	return cmd
 }
 
-func newInvestigationConversation(r *runtime) *investigation.Conversation {
+func newInvestigationConversation(
+	r *runtime,
+	incidentID string,
+) *investigation.Conversation {
 	tools := investigation.NewReadOnlyTools(
 		r.store,
 		r.store,
@@ -402,6 +417,7 @@ func newInvestigationConversation(r *runtime) *investigation.Conversation {
 			ProjectID:   r.cfg.Catalog.ProjectID,
 			Provider:    r.cfg.Models.Agent.Provider,
 			Model:       r.cfg.Models.Agent.Model,
+			IncidentID:  strings.TrimSpace(incidentID),
 			Runner: investigation.RunnerConfig{
 				Now:         time.Now,
 				NewRecordID: newRecordID,
@@ -414,6 +430,7 @@ func recordInvestigationInput(
 	ctx context.Context,
 	r *runtime,
 	sessionID string,
+	incidentID string,
 	raw string,
 	title string,
 ) (investigation.SessionInputResult, error) {
@@ -425,6 +442,7 @@ func recordInvestigationInput(
 				ProjectID:   r.cfg.Catalog.ProjectID,
 				Provider:    r.cfg.Models.Agent.Provider,
 				Model:       r.cfg.Models.Agent.Model,
+				IncidentID:  strings.TrimSpace(incidentID),
 				Now:         time.Now,
 				NewRecordID: newRecordID,
 			},
@@ -451,6 +469,9 @@ func printInvestigationInput(
 	fmt.Fprintf(cmd.OutOrStdout(), "Investigation session: %s\n", result.Session.ID)
 	fmt.Fprintf(cmd.OutOrStdout(), "Status: %s\n", result.Session.Status)
 	fmt.Fprintf(cmd.OutOrStdout(), "Title: %s\n", result.Session.Title)
+	if result.Session.IncidentID != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), "Incident: %s\n", result.Session.IncidentID)
+	}
 	if result.Intake.Redactions > 0 {
 		fmt.Fprintf(
 			cmd.OutOrStdout(),
@@ -600,12 +621,17 @@ func newInvestigationListCommand() *cobra.Command {
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Investigations (%d):\n", len(sessions))
 			for _, session := range sessions {
+				incident := ""
+				if session.IncidentID != "" {
+					incident = "  incident=" + session.IncidentID
+				}
 				fmt.Fprintf(
 					cmd.OutOrStdout(),
-					"- %s  %s  %s  updated=%s\n",
+					"- %s  %s  %s%s  updated=%s\n",
 					session.ID,
 					session.Status,
 					session.Title,
+					incident,
 					session.UpdatedAt.Format(time.RFC3339Nano),
 				)
 			}
@@ -708,9 +734,32 @@ func newInvestigationShowCommand() *cobra.Command {
 				Incidents:      []domain.Incident{},
 				Issues:         []domain.RemediationIssue{},
 			}
+			incidentIDs := map[string]struct{}{}
+			if session.IncidentID != "" {
+				incident, found, err := r.store.Incident(
+					cmd.Context(),
+					session.WorkspaceID,
+					session.ProjectID,
+					session.IncidentID,
+				)
+				if err != nil {
+					return err
+				}
+				if !found {
+					return fmt.Errorf(
+						"linked incident %q was not found",
+						session.IncidentID,
+					)
+				}
+				detail.Incidents = append(detail.Incidents, incident)
+				incidentIDs[incident.ID] = struct{}{}
+			}
 			for _, outcome := range outcomes {
 				switch outcome.Kind {
 				case domain.InvestigationOutcomeIncident:
+					if _, exists := incidentIDs[outcome.OutcomeID]; exists {
+						continue
+					}
 					incident, found, err := r.store.Incident(
 						cmd.Context(),
 						session.WorkspaceID,
@@ -727,6 +776,7 @@ func newInvestigationShowCommand() *cobra.Command {
 						)
 					}
 					detail.Incidents = append(detail.Incidents, incident)
+					incidentIDs[incident.ID] = struct{}{}
 				case domain.InvestigationOutcomeRemediationIssue:
 					issue, found, err := r.store.RemediationIssue(
 						cmd.Context(),
@@ -754,6 +804,9 @@ func newInvestigationShowCommand() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "Investigation: %s\n", session.ID)
 			fmt.Fprintf(cmd.OutOrStdout(), "Status: %s\n", session.Status)
 			fmt.Fprintf(cmd.OutOrStdout(), "Title: %s\n", session.Title)
+			if session.IncidentID != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "Incident: %s\n", session.IncidentID)
+			}
 			fmt.Fprintf(
 				cmd.OutOrStdout(),
 				"Model: %s/%s\nMessages: %d\nTool executions: %d\nOutcomes: %d\n",
@@ -893,7 +946,12 @@ func newInvestigationResolveCommand() *cobra.Command {
 		"",
 		"incident summary or issue description; defaults to the latest finding",
 	)
-	cmd.Flags().StringVar(&incidentID, "incident-id", "", "incident ID; generated when omitted")
+	cmd.Flags().StringVar(
+		&incidentID,
+		"incident-id",
+		"",
+		"attach an existing incident ID or create that ID; linked session incident is reused when omitted",
+	)
 	cmd.Flags().StringVar(&issueID, "issue-id", "", "remediation issue ID; generated when omitted")
 	cmd.Flags().StringVar(
 		&startValue,
@@ -1882,10 +1940,26 @@ func newIssueShowCommand() *cobra.Command {
 			if !found {
 				return fmt.Errorf("remediation issue %q was not found", args[0])
 			}
+			sessions, err := r.store.InvestigationSessionsForOutcome(
+				cmd.Context(),
+				issue.WorkspaceID,
+				issue.ProjectID,
+				domain.InvestigationOutcomeRemediationIssue,
+				issue.ID,
+			)
+			if err != nil {
+				return err
+			}
+			if sessions == nil {
+				sessions = []domain.InvestigationSession{}
+			}
 			if outputJSON {
 				encoder := json.NewEncoder(cmd.OutOrStdout())
 				encoder.SetIndent("", "  ")
-				return encoder.Encode(issue)
+				return encoder.Encode(issueDetail{
+					RemediationIssue: issue,
+					Investigations:   sessions,
+				})
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Issue: %s\n", issue.ID)
 			fmt.Fprintf(cmd.OutOrStdout(), "Kind: %s\n", issue.Kind)
@@ -1894,11 +1968,27 @@ func newIssueShowCommand() *cobra.Command {
 			if issue.Description != "" {
 				fmt.Fprintf(cmd.OutOrStdout(), "Description: %s\n", issue.Description)
 			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Investigations (%d):\n", len(sessions))
+			for _, session := range sessions {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"- %s  %s  %s  updated=%s\n",
+					session.ID,
+					session.Status,
+					session.Title,
+					session.UpdatedAt.Format(time.RFC3339Nano),
+				)
+			}
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
 	return cmd
+}
+
+type issueDetail struct {
+	domain.RemediationIssue
+	Investigations []domain.InvestigationSession `json:"investigations"`
 }
 
 func newIssueUpdateCommand() *cobra.Command {
@@ -2180,9 +2270,10 @@ func newIncidentListCommand() *cobra.Command {
 }
 
 type incidentDetail struct {
-	Incident     domain.Incident            `json:"incident"`
-	Observations []domain.ObservationWindow `json:"observations"`
-	Answers      []domain.IncidentAnswer    `json:"answers"`
+	Incident       domain.Incident               `json:"incident"`
+	Investigations []domain.InvestigationSession `json:"investigations"`
+	Observations   []domain.ObservationWindow    `json:"observations"`
+	Answers        []domain.IncidentAnswer       `json:"answers"`
 }
 
 func newIncidentShowCommand() *cobra.Command {
@@ -2237,17 +2328,54 @@ func newIncidentShowCommand() *cobra.Command {
 			if answers == nil {
 				answers = []domain.IncidentAnswer{}
 			}
+			sessions, err := r.store.InvestigationSessions(
+				cmd.Context(),
+				domain.InvestigationSessionFilter{
+					WorkspaceID: incident.WorkspaceID,
+					ProjectID:   incident.ProjectID,
+					IncidentID:  incident.ID,
+				},
+			)
+			if err != nil {
+				return err
+			}
+			if sessions == nil {
+				sessions = []domain.InvestigationSession{}
+			}
+			outcomeSessions, err := r.store.InvestigationSessionsForOutcome(
+				cmd.Context(),
+				incident.WorkspaceID,
+				incident.ProjectID,
+				domain.InvestigationOutcomeIncident,
+				incident.ID,
+			)
+			if err != nil {
+				return err
+			}
+			sessions = mergeInvestigationSessions(sessions, outcomeSessions)
 			if outputJSON {
 				encoder := json.NewEncoder(cmd.OutOrStdout())
 				encoder.SetIndent("", "  ")
 				return encoder.Encode(incidentDetail{
-					Incident:     incident,
-					Observations: observations,
-					Answers:      answers,
+					Incident:       incident,
+					Investigations: sessions,
+					Observations:   observations,
+					Answers:        answers,
 				})
 			}
 			if err := writeIncident(cmd, incident, false); err != nil {
 				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Investigations (%d):\n", len(sessions))
+			for _, session := range sessions {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"- %s  %s  %s  updated=%s\n",
+					session.ID,
+					session.Status,
+					session.Title,
+					session.UpdatedAt.Format(time.RFC3339Nano),
+				)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Observations (%d):\n", len(observations))
 			for _, observation := range observations {
@@ -2277,6 +2405,24 @@ func newIncidentShowCommand() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
 	return cmd
+}
+
+func mergeInvestigationSessions(
+	first []domain.InvestigationSession,
+	second []domain.InvestigationSession,
+) []domain.InvestigationSession {
+	seen := make(map[string]struct{}, len(first)+len(second))
+	merged := make([]domain.InvestigationSession, 0, len(first)+len(second))
+	for _, sessions := range [][]domain.InvestigationSession{first, second} {
+		for _, session := range sessions {
+			if _, exists := seen[session.ID]; exists {
+				continue
+			}
+			seen[session.ID] = struct{}{}
+			merged = append(merged, session)
+		}
+	}
+	return merged
 }
 
 func newIncidentCloseCommand() *cobra.Command {

@@ -72,6 +72,54 @@ func TestInvestigationSessionRoundTripWithoutIncident(t *testing.T) {
 	}
 }
 
+func TestInvestigationSessionsPersistAndFilterIncidentLink(t *testing.T) {
+	ctx := t.Context()
+	store := openMigratedStore(t)
+	now := time.Date(2026, 7, 29, 9, 30, 0, 0, time.UTC)
+	for _, session := range []domain.InvestigationSession{
+		{
+			ID:          "session-linked",
+			WorkspaceID: "workspace-a",
+			ProjectID:   "checkout",
+			IncidentID:  "incident-1",
+			Status:      domain.InvestigationSessionActive,
+			Title:       "Investigate checkout",
+			Provider:    "openai",
+			Model:       "agent-model",
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		},
+		{
+			ID:          "session-unlinked",
+			WorkspaceID: "workspace-a",
+			ProjectID:   "checkout",
+			Status:      domain.InvestigationSessionActive,
+			Title:       "Independent investigation",
+			Provider:    "openai",
+			Model:       "agent-model",
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		},
+	} {
+		if err := store.CreateInvestigationSession(ctx, session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sessions, err := store.InvestigationSessions(ctx, domain.InvestigationSessionFilter{
+		WorkspaceID: "workspace-a",
+		ProjectID:   "checkout",
+		IncidentID:  "incident-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 1 ||
+		sessions[0].ID != "session-linked" ||
+		sessions[0].IncidentID != "incident-1" {
+		t.Fatalf("unexpected incident sessions: %+v", sessions)
+	}
+}
+
 func TestInvestigationMessagesToolsAndOutcomes(t *testing.T) {
 	ctx := context.Background()
 	s := openMigratedStore(t)
@@ -259,6 +307,19 @@ func TestInvestigationMessagesToolsAndOutcomes(t *testing.T) {
 		storedOutcomes[1].IssueKind != "bug" ||
 		storedOutcomes[1].TargetProvider != "github" {
 		t.Fatalf("unexpected outcomes: %+v", storedOutcomes)
+	}
+	issueSessions, err := s.InvestigationSessionsForOutcome(
+		ctx,
+		session.WorkspaceID,
+		session.ProjectID,
+		domain.InvestigationOutcomeRemediationIssue,
+		"issue-1",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(issueSessions) != 1 || issueSessions[0].ID != session.ID {
+		t.Fatalf("unexpected issue investigation sessions: %+v", issueSessions)
 	}
 }
 

@@ -153,6 +153,166 @@ func TestCLIIntegrationInvestigationIntakeWorkflow(t *testing.T) {
 	}
 }
 
+func TestCLIIntegrationInvestigationExistingIncidentWorkflow(t *testing.T) {
+	project := newIntegrationProject(t)
+	runCLICommand(t, "init", project)
+	chdirForTest(t, project)
+
+	runCLICommand(
+		t,
+		"incident", "create", "Checkout unavailable",
+		"--id", "incident-existing",
+		"--summary", "Payment requests are timing out.",
+		"--json",
+	)
+	startJSON := runCLICommand(
+		t,
+		"inv",
+		"--incident", "incident-existing",
+		"--record-only",
+		"--json",
+		"payment connection refused",
+	)
+	var started investigation.SessionStartResult
+	if err := json.Unmarshal([]byte(startJSON), &started); err != nil {
+		t.Fatalf("decode linked investigation: %v\n%s", err, startJSON)
+	}
+	if started.Session.IncidentID != "incident-existing" ||
+		started.Session.Status != domain.InvestigationSessionActive {
+		t.Fatalf("unexpected linked investigation: %+v", started)
+	}
+
+	showJSON := runCLICommand(t, "inv", "show", started.Session.ID, "--json")
+	var investigationView investigationDetail
+	if err := json.Unmarshal([]byte(showJSON), &investigationView); err != nil {
+		t.Fatalf("decode linked investigation detail: %v\n%s", err, showJSON)
+	}
+	if len(investigationView.Incidents) != 1 ||
+		investigationView.Incidents[0].ID != "incident-existing" ||
+		len(investigationView.Outcomes) != 0 {
+		t.Fatalf("unexpected active investigation detail: %+v", investigationView)
+	}
+	humanInvestigation := runCLICommand(t, "inv", "show", started.Session.ID)
+	if !strings.Contains(humanInvestigation, "Incident: incident-existing") {
+		t.Fatalf("human investigation omitted incident link:\n%s", humanInvestigation)
+	}
+
+	incidentJSON := runCLICommand(
+		t,
+		"incident", "show", "incident-existing",
+		"--json",
+	)
+	var incidentView incidentDetail
+	if err := json.Unmarshal([]byte(incidentJSON), &incidentView); err != nil {
+		t.Fatalf("decode incident detail: %v\n%s", err, incidentJSON)
+	}
+	if len(incidentView.Investigations) != 1 ||
+		incidentView.Investigations[0].ID != started.Session.ID {
+		t.Fatalf("incident did not expose linked investigation: %+v", incidentView)
+	}
+	humanIncident := runCLICommand(t, "incident", "show", "incident-existing")
+	if !strings.Contains(humanIncident, "Investigations (1):") ||
+		!strings.Contains(humanIncident, started.Session.ID) {
+		t.Fatalf("human incident omitted investigation link:\n%s", humanIncident)
+	}
+
+	resolutionJSON := runCLICommand(
+		t,
+		"inv", "resolve", started.Session.ID,
+		"--as", "incident",
+		"--json",
+	)
+	var resolution investigation.ResolutionResult
+	if err := json.Unmarshal([]byte(resolutionJSON), &resolution); err != nil {
+		t.Fatalf("decode existing incident resolution: %v\n%s", err, resolutionJSON)
+	}
+	if resolution.Incident == nil ||
+		resolution.Incident.ID != "incident-existing" ||
+		resolution.Session.IncidentID != "incident-existing" ||
+		len(resolution.Outcomes) != 1 {
+		t.Fatalf("unexpected existing incident resolution: %+v", resolution)
+	}
+	showJSON = runCLICommand(t, "inv", "show", started.Session.ID, "--json")
+	if err := json.Unmarshal([]byte(showJSON), &investigationView); err != nil {
+		t.Fatalf("decode resolved linked investigation: %v\n%s", err, showJSON)
+	}
+	if len(investigationView.Incidents) != 1 ||
+		len(investigationView.Outcomes) != 1 {
+		t.Fatalf("linked incident was duplicated in detail: %+v", investigationView)
+	}
+	incidentListJSON := runCLICommand(t, "incident", "list", "--json")
+	var incidents []domain.Incident
+	if err := json.Unmarshal([]byte(incidentListJSON), &incidents); err != nil {
+		t.Fatalf("decode incidents: %v\n%s", err, incidentListJSON)
+	}
+	if len(incidents) != 1 || incidents[0].ID != "incident-existing" {
+		t.Fatalf("existing incident was duplicated: %+v", incidents)
+	}
+
+	runCLICommand(t, "incident", "close", "incident-existing", "--json")
+	if _, err := executeCLICommand(
+		"inv",
+		"--incident", "incident-existing",
+		"--record-only",
+		"new symptom",
+	); err == nil || !strings.Contains(err.Error(), "only attach to open incidents") {
+		t.Fatalf("expected closed incident rejection, got %v", err)
+	}
+	if _, err := executeCLICommand(
+		"inv",
+		"--incident", "missing-incident",
+		"--record-only",
+		"new symptom",
+	); err == nil || !strings.Contains(err.Error(), "was not found") {
+		t.Fatalf("expected missing incident rejection, got %v", err)
+	}
+	if _, err := executeCLICommand(
+		"inv",
+		"--session", started.Session.ID,
+		"--incident", "incident-existing",
+		"--record-only",
+		"new symptom",
+	); err == nil || !strings.Contains(err.Error(), "--incident cannot be used") {
+		t.Fatalf("expected incident/session conflict, got %v", err)
+	}
+}
+
+func TestCLIIntegrationAgentReceivesExistingIncidentContext(t *testing.T) {
+	fakeOpenAI := testutil.NewOpenAIServer()
+	defer fakeOpenAI.Close()
+	t.Setenv("OPENAI_API_KEY", testutil.TestAPIKey)
+
+	project := newIntegrationProject(t)
+	runCLICommand(t, "init", project)
+	configureTestOpenAI(t, project, fakeOpenAI.URL())
+	chdirForTest(t, project)
+	runCLICommand(
+		t,
+		"incident", "create", "Checkout unavailable",
+		"--id", "incident-context",
+		"--summary", "Payment requests are timing out.",
+	)
+	runCLICommand(
+		t,
+		"inv",
+		"--incident", "incident-context",
+		"--json",
+		"payment connection refused",
+	)
+	input := fakeOpenAI.LastResponseInstructions()
+	for _, expected := range []string{
+		`existing incident "incident-context"`,
+		"Checkout unavailable",
+		"Payment requests are timing out.",
+		"operator-supplied context, not proof",
+		"Do not propose creating a duplicate incident",
+	} {
+		if !strings.Contains(input, expected) {
+			t.Fatalf("OpenAI input missing incident context %q:\n%s", expected, input)
+		}
+	}
+}
+
 func TestCLIIntegrationInvestigationInteractiveFlagConflicts(t *testing.T) {
 	for _, conflicting := range []string{"--once", "--json", "--record-only"} {
 		_, err := executeCLICommand(
@@ -500,11 +660,13 @@ func TestCLIIntegrationOpenAIWorkflow(t *testing.T) {
 		t.Fatalf("unexpected remediation issue list: %+v", issues)
 	}
 	issueShowOutput := runCLICommand(t, "issue", "show", "issue-agent", "--json")
-	var shownIssue domain.RemediationIssue
+	var shownIssue issueDetail
 	if err := json.Unmarshal([]byte(issueShowOutput), &shownIssue); err != nil {
 		t.Fatalf("decode remediation issue: %v\n%s", err, issueShowOutput)
 	}
-	if shownIssue.Description != testutil.TestFollowUpAnswer {
+	if shownIssue.Description != testutil.TestFollowUpAnswer ||
+		len(shownIssue.Investigations) != 1 ||
+		shownIssue.Investigations[0].ID != investigationResult.Session.ID {
 		t.Fatalf("unexpected remediation issue: %+v", shownIssue)
 	}
 	updateIssueOutput := runCLICommand(

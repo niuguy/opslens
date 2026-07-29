@@ -3,6 +3,7 @@ package investigation
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/niuguy/opslens/internal/domain"
@@ -24,6 +25,7 @@ type ConversationConfig struct {
 	ProjectID   string
 	Provider    string
 	Model       string
+	IncidentID  string
 	Runner      RunnerConfig
 }
 
@@ -74,6 +76,7 @@ func (c *Conversation) Submit(
 			ProjectID:   c.config.ProjectID,
 			Provider:    c.config.Provider,
 			Model:       c.config.Model,
+			IncidentID:  c.config.IncidentID,
 			Now:         c.config.Runner.Now,
 			NewRecordID: c.config.Runner.NewRecordID,
 		}).Start(ctx, raw, title)
@@ -95,6 +98,24 @@ func (c *Conversation) Submit(
 	}
 	runnerConfig := c.config.Runner
 	runnerConfig.EventSink = events
+	if input.Session.IncidentID != "" {
+		incident, found, err := c.store.Incident(
+			ctx,
+			input.Session.WorkspaceID,
+			input.Session.ProjectID,
+			input.Session.IncidentID,
+		)
+		if err != nil {
+			return ConversationTurn{SessionInputResult: input}, err
+		}
+		if !found {
+			return ConversationTurn{SessionInputResult: input}, fmt.Errorf(
+				"linked incident %q was not found",
+				input.Session.IncidentID,
+			)
+		}
+		runnerConfig.Incident = &incident
+	}
 	run, err := NewRunner(c.agent, c.store, c.tools, runnerConfig).Run(ctx, input.Session)
 	if err != nil {
 		return ConversationTurn{SessionInputResult: input}, err

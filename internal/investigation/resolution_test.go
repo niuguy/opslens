@@ -144,12 +144,124 @@ func TestResolutionServiceCompletesSessionOnlyWithoutOutcome(t *testing.T) {
 	}
 }
 
+func TestResolutionServiceReusesLinkedExistingIncident(t *testing.T) {
+	now := time.Date(2026, 7, 29, 10, 0, 0, 0, time.UTC)
+	incident := domain.Incident{
+		ID:          "incident-existing",
+		WorkspaceID: "workspace",
+		ProjectID:   "project",
+		Status:      domain.IncidentStatusOpen,
+		Title:       "Checkout unavailable",
+		Summary:     "Payment requests are failing.",
+		StartedAt:   now.Add(-time.Hour),
+		UpdatedAt:   now.Add(-time.Minute),
+	}
+	store := &recordingResolutionStore{
+		session: domain.InvestigationSession{
+			ID:          "session-linked",
+			WorkspaceID: "workspace",
+			ProjectID:   "project",
+			IncidentID:  incident.ID,
+			Status:      domain.InvestigationSessionActive,
+			Title:       "Investigate checkout",
+			Provider:    "openai",
+			Model:       "agent-model",
+			CreatedAt:   now.Add(-30 * time.Minute),
+			UpdatedAt:   now.Add(-time.Minute),
+		},
+		incidents: map[string]domain.Incident{incident.ID: incident},
+	}
+	service := NewResolutionService(store, ResolutionConfig{
+		WorkspaceID: "workspace",
+		ProjectID:   "project",
+		Now:         func() time.Time { return now },
+		NewRecordID: func(prefix string, _ time.Time) (string, error) {
+			return prefix + "-unexpected", nil
+		},
+	})
+	result, err := service.Resolve(t.Context(), ResolutionRequest{
+		SessionID:      store.session.ID,
+		RecordIncident: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.resolution.Incident != nil ||
+		store.resolution.ExistingIncidentID != incident.ID ||
+		result.Incident == nil ||
+		result.Incident.ID != incident.ID ||
+		result.Session.IncidentID != incident.ID ||
+		len(result.Outcomes) != 1 ||
+		len(store.projections) != 0 {
+		t.Fatalf("unexpected existing-incident resolution: store=%+v result=%+v", store.resolution, result)
+	}
+}
+
+func TestResolutionServiceAttachesUnlinkedSessionToRequestedExistingIncident(t *testing.T) {
+	now := time.Date(2026, 7, 29, 10, 15, 0, 0, time.UTC)
+	incident := domain.Incident{
+		ID:          "incident-requested",
+		WorkspaceID: "workspace",
+		ProjectID:   "project",
+		Status:      domain.IncidentStatusOpen,
+		Title:       "Checkout unavailable",
+		StartedAt:   now.Add(-time.Hour),
+		UpdatedAt:   now.Add(-time.Minute),
+	}
+	store := &recordingResolutionStore{
+		session: domain.InvestigationSession{
+			ID:          "session-unlinked",
+			WorkspaceID: "workspace",
+			ProjectID:   "project",
+			Status:      domain.InvestigationSessionActive,
+			Title:       "Investigate checkout",
+			Provider:    "openai",
+			Model:       "agent-model",
+			CreatedAt:   now.Add(-30 * time.Minute),
+			UpdatedAt:   now.Add(-time.Minute),
+		},
+		incidents: map[string]domain.Incident{incident.ID: incident},
+	}
+	service := NewResolutionService(store, ResolutionConfig{
+		WorkspaceID: "workspace",
+		ProjectID:   "project",
+		Now:         func() time.Time { return now },
+		NewRecordID: func(prefix string, _ time.Time) (string, error) {
+			return prefix + "-unexpected", nil
+		},
+	})
+	result, err := service.Resolve(t.Context(), ResolutionRequest{
+		SessionID:      store.session.ID,
+		RecordIncident: true,
+		IncidentID:     incident.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.resolution.ExistingIncidentID != incident.ID ||
+		store.resolution.Incident != nil ||
+		result.Session.IncidentID != incident.ID {
+		t.Fatalf("unexpected requested incident attachment: store=%+v result=%+v", store.resolution, result)
+	}
+}
+
 type recordingResolutionStore struct {
 	session     domain.InvestigationSession
 	messages    []domain.InvestigationMessage
+	incidents   map[string]domain.Incident
 	resolution  domain.InvestigationResolution
 	projections []domain.EvidenceProjection
 	calls       int
+}
+
+func (s *recordingResolutionStore) Incident(
+	_ context.Context,
+	_ string,
+	_ string,
+	id string,
+) (domain.Incident, bool, error) {
+	incident, found := s.incidents[id]
+	return incident, found, nil
 }
 
 func (s *recordingResolutionStore) InvestigationSession(

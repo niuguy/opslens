@@ -30,6 +30,7 @@ type OpenAIServer struct {
 	embeddingRequests int
 	responseRequests  int
 	lastResponseInput string
+	lastInstructions  string
 }
 
 type OpenAIRequestCounts struct {
@@ -66,6 +67,12 @@ func (f *OpenAIServer) LastResponseInput() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.lastResponseInput
+}
+
+func (f *OpenAIServer) LastResponseInstructions() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastInstructions
 }
 
 func (f *OpenAIServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
@@ -167,6 +174,7 @@ func (f *OpenAIServer) serveResponse(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.responseRequests++
 	f.lastResponseInput = string(request.Input)
+	f.lastInstructions = request.Instructions
 	f.mu.Unlock()
 	if len(request.Tools) > 0 {
 		f.serveAgentResponse(w, request.Input, request.ToolChoice)

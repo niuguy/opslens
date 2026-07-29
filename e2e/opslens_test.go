@@ -113,6 +113,121 @@ func TestOpsLensBinaryUnifiedTerminalPresentation(t *testing.T) {
 	}
 }
 
+func TestOpsLensBinaryInvestigatesExistingIncidentWithoutCatalog(t *testing.T) {
+	repoRoot := repositoryRoot(t)
+	binary := filepath.Join(t.TempDir(), "opslens")
+	build := exec.Command("go", "build", "-trimpath", "-o", binary, "./cmd/opslens")
+	build.Dir = repoRoot
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build opslens: %v\n%s", err, output)
+	}
+	project := t.TempDir()
+	environment := os.Environ()
+	runBinary(t, binary, repoRoot, environment, "init", project)
+	runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"incident", "create", "Checkout unavailable",
+		"--id", "incident-existing",
+		"--summary", "Payment requests are timing out.",
+	)
+	startJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv",
+		"--incident", "incident-existing",
+		"--record-only",
+		"--json",
+		"payment connection refused",
+	)
+	var started investigation.SessionStartResult
+	if err := json.Unmarshal([]byte(startJSON), &started); err != nil {
+		t.Fatalf("decode linked investigation: %v\n%s", err, startJSON)
+	}
+	if started.Session.IncidentID != "incident-existing" {
+		t.Fatalf("investigation was not linked: %+v", started.Session)
+	}
+
+	showJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv", "show", started.Session.ID,
+		"--json",
+	)
+	var investigationView struct {
+		Session   domain.InvestigationSession   `json:"session"`
+		Incidents []domain.Incident             `json:"incidents"`
+		Outcomes  []domain.InvestigationOutcome `json:"outcomes"`
+	}
+	if err := json.Unmarshal([]byte(showJSON), &investigationView); err != nil {
+		t.Fatalf("decode investigation detail: %v\n%s", err, showJSON)
+	}
+	if len(investigationView.Incidents) != 1 ||
+		investigationView.Incidents[0].ID != "incident-existing" ||
+		len(investigationView.Outcomes) != 0 {
+		t.Fatalf("unexpected active investigation links: %+v", investigationView)
+	}
+
+	incidentJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"incident", "show", "incident-existing",
+		"--json",
+	)
+	var incidentView struct {
+		Investigations []domain.InvestigationSession `json:"investigations"`
+	}
+	if err := json.Unmarshal([]byte(incidentJSON), &incidentView); err != nil {
+		t.Fatalf("decode incident detail: %v\n%s", err, incidentJSON)
+	}
+	if len(incidentView.Investigations) != 1 ||
+		incidentView.Investigations[0].ID != started.Session.ID {
+		t.Fatalf("incident did not expose investigation: %+v", incidentView)
+	}
+
+	resolutionJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv", "resolve", started.Session.ID,
+		"--as", "incident",
+		"--json",
+	)
+	var resolution investigation.ResolutionResult
+	if err := json.Unmarshal([]byte(resolutionJSON), &resolution); err != nil {
+		t.Fatalf("decode investigation resolution: %v\n%s", err, resolutionJSON)
+	}
+	if resolution.Incident == nil ||
+		resolution.Incident.ID != "incident-existing" ||
+		len(resolution.Outcomes) != 1 {
+		t.Fatalf("existing incident was not reused: %+v", resolution)
+	}
+	incidentsJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"incident", "list",
+		"--json",
+	)
+	var incidents []domain.Incident
+	if err := json.Unmarshal([]byte(incidentsJSON), &incidents); err != nil {
+		t.Fatalf("decode incident list: %v\n%s", err, incidentsJSON)
+	}
+	if len(incidents) != 1 {
+		t.Fatalf("resolution duplicated existing incident: %+v", incidents)
+	}
+}
+
 func TestOpsLensBinaryInvestigationLoopHardening(t *testing.T) {
 	repoRoot := repositoryRoot(t)
 	binary := filepath.Join(t.TempDir(), "opslens")

@@ -24,6 +24,12 @@ type ResolutionStore interface {
 		string,
 		string,
 	) ([]domain.InvestigationMessage, error)
+	Incident(
+		context.Context,
+		string,
+		string,
+		string,
+	) (domain.Incident, bool, error)
 	ResolveInvestigationSession(context.Context, domain.InvestigationResolution) error
 	ReplaceEvidenceProjection(context.Context, domain.EvidenceProjection) error
 }
@@ -149,27 +155,78 @@ func (s *ResolutionService) Resolve(
 		SessionID:   session.ID,
 		CompletedAt: now,
 	}
+	createdIncident := false
+	var linkedIncident *domain.Incident
 	if request.RecordIncident {
-		id := strings.TrimSpace(request.IncidentID)
+		requestedID := strings.TrimSpace(request.IncidentID)
+		if session.IncidentID != "" &&
+			requestedID != "" &&
+			requestedID != session.IncidentID {
+			return ResolutionResult{}, fmt.Errorf(
+				"investigation session %q is already linked to incident %q",
+				session.ID,
+				session.IncidentID,
+			)
+		}
+		id := requestedID
 		if id == "" {
-			id, err = s.config.NewRecordID("incident", now)
+			id = session.IncidentID
+		}
+		if id != "" {
+			existing, found, err := s.store.Incident(
+				ctx,
+				session.WorkspaceID,
+				session.ProjectID,
+				id,
+			)
 			if err != nil {
-				return ResolutionResult{}, fmt.Errorf("create incident ID: %w", err)
+				return ResolutionResult{}, err
+			}
+			if found {
+				if existing.Status != domain.IncidentStatusOpen {
+					return ResolutionResult{}, fmt.Errorf(
+						"incident %q is %s; investigations can only attach to open incidents",
+						id,
+						existing.Status,
+					)
+				}
+				if request.IncidentStart != nil {
+					return ResolutionResult{}, errors.New(
+						"--start cannot be used when attaching to an existing incident",
+					)
+				}
+				resolution.ExistingIncidentID = id
+				linkedIncident = &existing
+			} else if session.IncidentID != "" {
+				return ResolutionResult{}, fmt.Errorf(
+					"linked incident %q was not found",
+					session.IncidentID,
+				)
 			}
 		}
-		startedAt := session.CreatedAt
-		if request.IncidentStart != nil {
-			startedAt = request.IncidentStart.UTC()
-		}
-		resolution.Incident = &domain.Incident{
-			ID:          id,
-			WorkspaceID: session.WorkspaceID,
-			ProjectID:   session.ProjectID,
-			Status:      domain.IncidentStatusOpen,
-			Title:       title,
-			Summary:     summary,
-			StartedAt:   startedAt,
-			UpdatedAt:   now,
+		if linkedIncident == nil {
+			if id == "" {
+				id, err = s.config.NewRecordID("incident", now)
+				if err != nil {
+					return ResolutionResult{}, fmt.Errorf("create incident ID: %w", err)
+				}
+			}
+			startedAt := session.CreatedAt
+			if request.IncidentStart != nil {
+				startedAt = request.IncidentStart.UTC()
+			}
+			resolution.Incident = &domain.Incident{
+				ID:          id,
+				WorkspaceID: session.WorkspaceID,
+				ProjectID:   session.ProjectID,
+				Status:      domain.IncidentStatusOpen,
+				Title:       title,
+				Summary:     summary,
+				StartedAt:   startedAt,
+				UpdatedAt:   now,
+			}
+			linkedIncident = resolution.Incident
+			createdIncident = true
 		}
 	}
 	if request.IssueKind != "" {
@@ -202,24 +259,29 @@ func (s *ResolutionService) Resolve(
 	session.Status = domain.InvestigationSessionCompleted
 	session.UpdatedAt = now
 	session.CompletedAt = &completedAt
+	if linkedIncident != nil {
+		session.IncidentID = linkedIncident.ID
+	}
 	result := ResolutionResult{
 		Session:  session,
-		Incident: resolution.Incident,
+		Incident: linkedIncident,
 		Issue:    resolution.Issue,
 		Outcomes: []domain.InvestigationOutcome{},
 	}
-	if resolution.Incident != nil {
+	if linkedIncident != nil {
 		result.Outcomes = append(result.Outcomes, domain.InvestigationOutcome{
 			WorkspaceID: session.WorkspaceID,
 			ProjectID:   session.ProjectID,
 			SessionID:   session.ID,
 			Kind:        domain.InvestigationOutcomeIncident,
-			OutcomeID:   resolution.Incident.ID,
+			OutcomeID:   linkedIncident.ID,
 			CreatedAt:   now,
 		})
+	}
+	if createdIncident {
 		if err := s.store.ReplaceEvidenceProjection(
 			ctx,
-			evidence.Incident(*resolution.Incident),
+			evidence.Incident(*linkedIncident),
 		); err != nil {
 			result.Warnings = append(
 				result.Warnings,

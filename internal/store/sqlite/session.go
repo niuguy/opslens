@@ -24,10 +24,10 @@ func (s *Store) CreateInvestigationSession(
 	}
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO investigation_sessions(
-  workspace_id, project_id, id, status, title, provider, model,
+  workspace_id, project_id, id, incident_id, status, title, provider, model,
   created_at, updated_at, completed_at
-) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		session.WorkspaceID, session.ProjectID, session.ID, session.Status,
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		session.WorkspaceID, session.ProjectID, session.ID, session.IncidentID, session.Status,
 		session.Title, session.Provider, session.Model, formatTime(session.CreatedAt),
 		formatTime(session.UpdatedAt), completedAt,
 	)
@@ -68,10 +68,10 @@ func (s *Store) StartInvestigationSession(
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO investigation_sessions(
-  workspace_id, project_id, id, status, title, provider, model,
+  workspace_id, project_id, id, incident_id, status, title, provider, model,
   created_at, updated_at, completed_at
-) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
-		session.WorkspaceID, session.ProjectID, session.ID, session.Status,
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+		session.WorkspaceID, session.ProjectID, session.ID, session.IncidentID, session.Status,
 		session.Title, session.Provider, session.Model, formatTime(session.CreatedAt),
 		formatTime(session.UpdatedAt),
 	); err != nil {
@@ -102,9 +102,10 @@ func (s *Store) UpdateInvestigationSession(
 	}
 	result, err := s.db.ExecContext(ctx, `
 UPDATE investigation_sessions
-SET status = ?, title = ?, provider = ?, model = ?, updated_at = ?, completed_at = ?
+SET incident_id = ?, status = ?, title = ?, provider = ?, model = ?,
+    updated_at = ?, completed_at = ?
 WHERE workspace_id = ? AND project_id = ? AND id = ?`,
-		session.Status, session.Title, session.Provider, session.Model,
+		session.IncidentID, session.Status, session.Title, session.Provider, session.Model,
 		formatTime(session.UpdatedAt), completedAt, session.WorkspaceID,
 		session.ProjectID, session.ID,
 	)
@@ -131,7 +132,7 @@ func (s *Store) InvestigationSession(
 		return domain.InvestigationSession{}, false, err
 	}
 	row := s.db.QueryRowContext(ctx, `
-SELECT id, workspace_id, project_id, status, title, provider, model,
+SELECT id, workspace_id, project_id, incident_id, status, title, provider, model,
        created_at, updated_at, completed_at
 FROM investigation_sessions
 WHERE workspace_id = ? AND project_id = ? AND id = ?`,
@@ -163,15 +164,18 @@ func (s *Store) InvestigationSessions(
 		limit = 1000
 	}
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, workspace_id, project_id, status, title, provider, model,
+SELECT id, workspace_id, project_id, incident_id, status, title, provider, model,
        created_at, updated_at, completed_at
 FROM investigation_sessions
 WHERE workspace_id = ? AND project_id = ?
+  AND (? = '' OR incident_id = ?)
   AND (? = '' OR status = ?)
 ORDER BY updated_at DESC, created_at DESC, id
 LIMIT ?`,
 		filter.WorkspaceID,
 		filter.ProjectID,
+		filter.IncidentID,
+		filter.IncidentID,
 		filter.Status,
 		filter.Status,
 		limit,
@@ -245,7 +249,7 @@ func (s *Store) AppendInvestigationUserMessage(
 	}
 	defer tx.Rollback()
 	row := tx.QueryRowContext(ctx, `
-SELECT id, workspace_id, project_id, status, title, provider, model,
+SELECT id, workspace_id, project_id, incident_id, status, title, provider, model,
        created_at, updated_at, completed_at
 FROM investigation_sessions
 WHERE workspace_id = ? AND project_id = ? AND id = ?`,
@@ -578,6 +582,51 @@ ORDER BY created_at, kind, outcome_id`,
 	return outcomes, rows.Err()
 }
 
+func (s *Store) InvestigationSessionsForOutcome(
+	ctx context.Context,
+	workspaceID string,
+	projectID string,
+	kind domain.InvestigationOutcomeKind,
+	outcomeID string,
+) ([]domain.InvestigationSession, error) {
+	if strings.TrimSpace(workspaceID) == "" ||
+		strings.TrimSpace(projectID) == "" ||
+		!kind.Valid() ||
+		strings.TrimSpace(outcomeID) == "" {
+		return nil, errors.New(
+			"workspace, project, valid outcome kind, and outcome ID are required",
+		)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT s.id, s.workspace_id, s.project_id, s.incident_id, s.status, s.title,
+       s.provider, s.model, s.created_at, s.updated_at, s.completed_at
+FROM investigation_sessions AS s
+JOIN investigation_outcomes AS o
+  ON o.workspace_id = s.workspace_id
+ AND o.project_id = s.project_id
+ AND o.session_id = s.id
+WHERE o.workspace_id = ? AND o.project_id = ? AND o.kind = ? AND o.outcome_id = ?
+ORDER BY s.updated_at DESC, s.created_at DESC, s.id`,
+		workspaceID,
+		projectID,
+		kind,
+		outcomeID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var sessions []domain.InvestigationSession
+	for rows.Next() {
+		session, err := scanInvestigationSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, session)
+	}
+	return sessions, rows.Err()
+}
+
 func (s *Store) requireInvestigationSession(
 	ctx context.Context,
 	workspaceID string,
@@ -599,7 +648,7 @@ func scanInvestigationSession(row scanner) (domain.InvestigationSession, error) 
 	var status, createdAt, updatedAt string
 	var completedAt sql.NullString
 	if err := row.Scan(
-		&session.ID, &session.WorkspaceID, &session.ProjectID, &status,
+		&session.ID, &session.WorkspaceID, &session.ProjectID, &session.IncidentID, &status,
 		&session.Title, &session.Provider, &session.Model,
 		&createdAt, &updatedAt, &completedAt,
 	); err != nil {

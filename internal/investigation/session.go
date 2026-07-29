@@ -16,6 +16,12 @@ type SessionStarterStore interface {
 		domain.InvestigationSession,
 		domain.InvestigationMessage,
 	) error
+	Incident(
+		context.Context,
+		string,
+		string,
+		string,
+	) (domain.Incident, bool, error)
 }
 
 type SessionStartConfig struct {
@@ -23,6 +29,7 @@ type SessionStartConfig struct {
 	ProjectID   string
 	Provider    string
 	Model       string
+	IncidentID  string
 	Now         func() time.Time
 	NewRecordID RecordIDGenerator
 }
@@ -67,6 +74,28 @@ func (s *SessionStartService) Start(
 	if err != nil {
 		return SessionStartResult{}, err
 	}
+	incidentID := strings.TrimSpace(s.config.IncidentID)
+	if incidentID != "" {
+		incident, found, err := s.store.Incident(
+			ctx,
+			s.config.WorkspaceID,
+			s.config.ProjectID,
+			incidentID,
+		)
+		if err != nil {
+			return SessionStartResult{}, fmt.Errorf("read incident %q: %w", incidentID, err)
+		}
+		if !found {
+			return SessionStartResult{}, fmt.Errorf("incident %q was not found", incidentID)
+		}
+		if incident.Status != domain.IncidentStatusOpen {
+			return SessionStartResult{}, fmt.Errorf(
+				"incident %q is %s; investigations can only attach to open incidents",
+				incidentID,
+				incident.Status,
+			)
+		}
+	}
 	now := s.config.Now().UTC()
 	sessionID, err := s.config.NewRecordID("session", now)
 	if err != nil {
@@ -83,6 +112,7 @@ func (s *SessionStartService) Start(
 		ID:          sessionID,
 		WorkspaceID: s.config.WorkspaceID,
 		ProjectID:   s.config.ProjectID,
+		IncidentID:  incidentID,
 		Status:      domain.InvestigationSessionActive,
 		Title:       strings.TrimSpace(title),
 		Provider:    s.config.Provider,

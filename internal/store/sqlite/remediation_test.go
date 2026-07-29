@@ -171,6 +171,98 @@ func TestResolveInvestigationSessionCreatesSelectedOutcomesAtomically(t *testing
 	}
 }
 
+func TestResolveInvestigationSessionAttachesExistingIncident(t *testing.T) {
+	ctx := t.Context()
+	store := openMigratedStore(t)
+	now := time.Date(2026, 7, 29, 10, 30, 0, 0, time.UTC)
+	incident := domain.Incident{
+		ID:          "incident-existing",
+		WorkspaceID: "workspace",
+		ProjectID:   "project",
+		Status:      domain.IncidentStatusOpen,
+		Title:       "Checkout unavailable",
+		StartedAt:   now.Add(-time.Hour),
+		UpdatedAt:   now.Add(-time.Minute),
+	}
+	if err := store.CreateIncident(ctx, incident); err != nil {
+		t.Fatal(err)
+	}
+	session := domain.InvestigationSession{
+		ID:          "session-linked",
+		WorkspaceID: incident.WorkspaceID,
+		ProjectID:   incident.ProjectID,
+		IncidentID:  incident.ID,
+		Status:      domain.InvestigationSessionActive,
+		Title:       "Investigate checkout",
+		Provider:    "openai",
+		Model:       "agent-model",
+		CreatedAt:   now.Add(-30 * time.Minute),
+		UpdatedAt:   now.Add(-time.Minute),
+	}
+	initial := domain.InvestigationMessage{
+		ID:          "message-initial",
+		WorkspaceID: session.WorkspaceID,
+		ProjectID:   session.ProjectID,
+		SessionID:   session.ID,
+		Role:        domain.SessionMessageUser,
+		Content: []domain.SessionContent{{
+			Type: domain.SessionContentText,
+			Text: "payment connection refused",
+		}},
+		CreatedAt: session.CreatedAt,
+	}
+	if err := store.StartInvestigationSession(ctx, session, initial); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ResolveInvestigationSession(ctx, domain.InvestigationResolution{
+		WorkspaceID:        session.WorkspaceID,
+		ProjectID:          session.ProjectID,
+		SessionID:          session.ID,
+		CompletedAt:        now,
+		ExistingIncidentID: incident.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stored, found, err := store.InvestigationSession(
+		ctx,
+		session.WorkspaceID,
+		session.ProjectID,
+		session.ID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found ||
+		stored.Status != domain.InvestigationSessionCompleted ||
+		stored.IncidentID != incident.ID {
+		t.Fatalf("unexpected resolved session: %+v", stored)
+	}
+	outcomes, err := store.InvestigationOutcomes(
+		ctx,
+		session.WorkspaceID,
+		session.ProjectID,
+		session.ID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(outcomes) != 1 ||
+		outcomes[0].Kind != domain.InvestigationOutcomeIncident ||
+		outcomes[0].OutcomeID != incident.ID {
+		t.Fatalf("unexpected existing incident outcome: %+v", outcomes)
+	}
+	incidents, err := store.Incidents(ctx, domain.IncidentFilter{
+		WorkspaceID: session.WorkspaceID,
+		ProjectID:   session.ProjectID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(incidents) != 1 {
+		t.Fatalf("existing incident was duplicated: %+v", incidents)
+	}
+}
+
 func TestResolveInvestigationSessionRollsBackOnOutcomeConflict(t *testing.T) {
 	ctx := t.Context()
 	store := openMigratedStore(t)

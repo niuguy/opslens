@@ -54,6 +54,16 @@ WHERE name = 'run_id'`).Scan(&runIDColumnCount); err != nil {
 	if runIDColumnCount != 1 {
 		t.Fatalf("run_id column count = %d, want 1", runIDColumnCount)
 	}
+	var incidentIDColumnCount int
+	if err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*)
+FROM pragma_table_info('investigation_sessions')
+WHERE name = 'incident_id'`).Scan(&incidentIDColumnCount); err != nil {
+		t.Fatal(err)
+	}
+	if incidentIDColumnCount != 1 {
+		t.Fatalf("incident_id column count = %d, want 1", incidentIDColumnCount)
+	}
 }
 
 func TestMigrateAdoptsExistingUnversionedSchema(t *testing.T) {

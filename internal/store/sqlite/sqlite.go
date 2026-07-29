@@ -370,6 +370,16 @@ CREATE INDEX idx_investigation_tool_executions_run_time
   );
 `,
 	},
+	{
+		Version: 6,
+		Name:    "investigation_incident_link",
+		Schema: `
+ALTER TABLE investigation_sessions
+  ADD COLUMN incident_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX idx_investigation_sessions_incident
+  ON investigation_sessions(workspace_id, project_id, incident_id, updated_at);
+`,
+	},
 }
 
 func (s *Store) Migrate(ctx context.Context) error {

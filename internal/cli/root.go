@@ -19,6 +19,7 @@ import (
 	"github.com/niuguy/opslens/internal/domain"
 	"github.com/niuguy/opslens/internal/evaluation"
 	evidencepkg "github.com/niuguy/opslens/internal/evidence"
+	incidentpkg "github.com/niuguy/opslens/internal/incident"
 	"github.com/niuguy/opslens/internal/ingest"
 	"github.com/niuguy/opslens/internal/investigation"
 	"github.com/niuguy/opslens/internal/model"
@@ -1825,6 +1826,8 @@ func newIncidentCommand() *cobra.Command {
 		newIncidentCreateCommand(),
 		newIncidentListCommand(),
 		newIncidentShowCommand(),
+		newIncidentUpdateCommand(),
+		newIncidentNoteCommand(),
 		newIncidentCloseCommand(),
 	)
 	return cmd
@@ -2162,6 +2165,8 @@ func writeRemediationResult(
 func newIncidentCreateCommand() *cobra.Command {
 	var id string
 	var summary string
+	var severityName string
+	var services []string
 	var startValue string
 	var outputJSON bool
 	cmd := &cobra.Command{
@@ -2183,20 +2188,30 @@ func newIncidentCreateCommand() *cobra.Command {
 					return err
 				}
 			}
+			severity, err := parseIncidentSeverity(severityName)
+			if err != nil {
+				return err
+			}
+			affectedServices, err := incidentpkg.NormalizeAffectedServices(services)
+			if err != nil {
+				return err
+			}
 			r, err := openRuntime(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer r.close()
 			incident := domain.Incident{
-				ID:          id,
-				WorkspaceID: r.cfg.Catalog.WorkspaceID,
-				ProjectID:   r.cfg.Catalog.ProjectID,
-				Status:      domain.IncidentStatusOpen,
-				Title:       args[0],
-				Summary:     summary,
-				StartedAt:   startedAt.UTC(),
-				UpdatedAt:   startedAt.UTC(),
+				ID:               id,
+				WorkspaceID:      r.cfg.Catalog.WorkspaceID,
+				ProjectID:        r.cfg.Catalog.ProjectID,
+				Status:           domain.IncidentStatusOpen,
+				Severity:         severity,
+				Title:            args[0],
+				Summary:          summary,
+				AffectedServices: affectedServices,
+				StartedAt:        startedAt.UTC(),
+				UpdatedAt:        startedAt.UTC(),
 			}
 			if err := r.store.CreateIncident(cmd.Context(), incident); err != nil {
 				return err
@@ -2212,6 +2227,18 @@ func newIncidentCreateCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&id, "id", "", "incident ID; generated when omitted")
 	cmd.Flags().StringVar(&summary, "summary", "", "initial incident summary")
+	cmd.Flags().StringVar(
+		&severityName,
+		"severity",
+		"",
+		"severity: critical, high, medium, or low",
+	)
+	cmd.Flags().StringSliceVar(
+		&services,
+		"service",
+		nil,
+		"affected service reference; repeat to add more",
+	)
 	cmd.Flags().StringVar(&startValue, "start", "", "RFC3339 incident start; defaults to now")
 	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
 	return cmd
@@ -2252,11 +2279,16 @@ func newIncidentListCommand() *cobra.Command {
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Incidents (%d):\n", len(incidents))
 			for _, incident := range incidents {
+				severity := ""
+				if incident.Severity != "" {
+					severity = "  severity=" + string(incident.Severity)
+				}
 				fmt.Fprintf(
 					cmd.OutOrStdout(),
-					"- %s  %s  %s  started=%s\n",
+					"- %s  %s%s  %s  started=%s\n",
 					incident.ID,
 					incident.Status,
+					severity,
 					incident.Title,
 					incident.StartedAt.Format(time.RFC3339Nano),
 				)
@@ -2269,8 +2301,154 @@ func newIncidentListCommand() *cobra.Command {
 	return cmd
 }
 
+func newIncidentUpdateCommand() *cobra.Command {
+	var title string
+	var summary string
+	var severityName string
+	var services []string
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "update <incident-id>",
+		Short: "Update mutable fields on an open incident",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var titleValue *string
+			if cmd.Flags().Changed("title") {
+				titleValue = &title
+			}
+			var summaryValue *string
+			if cmd.Flags().Changed("summary") {
+				summaryValue = &summary
+			}
+			var severityValue *domain.IncidentSeverity
+			if cmd.Flags().Changed("severity") {
+				value, err := parseIncidentSeverity(severityName)
+				if err != nil {
+					return err
+				}
+				severityValue = &value
+			}
+			var serviceValues *[]string
+			if cmd.Flags().Changed("service") {
+				serviceValues = &services
+			}
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			service := incidentpkg.NewService(
+				r.store,
+				incidentpkg.Config{
+					WorkspaceID: r.cfg.Catalog.WorkspaceID,
+					ProjectID:   r.cfg.Catalog.ProjectID,
+					Now:         time.Now,
+				},
+			)
+			result, err := service.Update(
+				cmd.Context(),
+				incidentpkg.UpdateRequest{
+					ID:               args[0],
+					Title:            titleValue,
+					Summary:          summaryValue,
+					Severity:         severityValue,
+					AffectedServices: serviceValues,
+				},
+			)
+			if err != nil {
+				return err
+			}
+			return writeIncidentResult(cmd, result, outputJSON)
+		},
+	}
+	cmd.Flags().StringVar(&title, "title", "", "new incident title")
+	cmd.Flags().StringVar(&summary, "summary", "", "new incident summary; may be empty")
+	cmd.Flags().StringVar(
+		&severityName,
+		"severity",
+		"",
+		"new severity: critical, high, medium, low, or empty",
+	)
+	cmd.Flags().StringSliceVar(
+		&services,
+		"service",
+		nil,
+		"replacement affected service reference; repeat to add more",
+	)
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	return cmd
+}
+
+func newIncidentNoteCommand() *cobra.Command {
+	var kindName string
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "note <incident-id> [text...]",
+		Short: "Append an immutable timestamped note to an open incident",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			body := strings.TrimSpace(strings.Join(args[1:], " "))
+			if body == "" {
+				if terminalFile(cmd.InOrStdin()) {
+					return errors.New("incident note body is required as an argument or stdin")
+				}
+				input, err := io.ReadAll(io.LimitReader(
+					cmd.InOrStdin(),
+					incidentpkg.MaxNoteBytes+1,
+				))
+				if err != nil {
+					return fmt.Errorf("read incident note: %w", err)
+				}
+				if len(input) > incidentpkg.MaxNoteBytes {
+					return errors.New("incident note body exceeds 64 KiB")
+				}
+				body = string(input)
+			}
+			kind, err := parseIncidentNoteKind(kindName)
+			if err != nil {
+				return err
+			}
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			service := incidentpkg.NewService(
+				r.store,
+				incidentpkg.Config{
+					WorkspaceID: r.cfg.Catalog.WorkspaceID,
+					ProjectID:   r.cfg.Catalog.ProjectID,
+					Now:         time.Now,
+					NewRecordID: newRecordID,
+				},
+			)
+			result, err := service.AddNote(
+				cmd.Context(),
+				incidentpkg.NoteRequest{
+					IncidentID: args[0],
+					Kind:       kind,
+					Body:       body,
+				},
+			)
+			if err != nil {
+				return err
+			}
+			return writeIncidentNoteResult(cmd, result, outputJSON)
+		},
+	}
+	cmd.Flags().StringVar(
+		&kindName,
+		"kind",
+		string(domain.IncidentNoteObservation),
+		"note kind: observation, decision, mitigation, or action",
+	)
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	return cmd
+}
+
 type incidentDetail struct {
 	Incident       domain.Incident               `json:"incident"`
+	Notes          []domain.IncidentNote         `json:"notes"`
 	Investigations []domain.InvestigationSession `json:"investigations"`
 	Observations   []domain.ObservationWindow    `json:"observations"`
 	Answers        []domain.IncidentAnswer       `json:"answers"`
@@ -2299,6 +2477,18 @@ func newIncidentShowCommand() *cobra.Command {
 			}
 			if !found {
 				return fmt.Errorf("incident %q was not found", args[0])
+			}
+			notes, err := r.store.IncidentNotes(
+				cmd.Context(),
+				incident.WorkspaceID,
+				incident.ProjectID,
+				incident.ID,
+			)
+			if err != nil {
+				return err
+			}
+			if notes == nil {
+				notes = []domain.IncidentNote{}
 			}
 			observations, err := r.store.ObservationWindows(
 				cmd.Context(),
@@ -2358,6 +2548,7 @@ func newIncidentShowCommand() *cobra.Command {
 				encoder.SetIndent("", "  ")
 				return encoder.Encode(incidentDetail{
 					Incident:       incident,
+					Notes:          notes,
 					Investigations: sessions,
 					Observations:   observations,
 					Answers:        answers,
@@ -2365,6 +2556,17 @@ func newIncidentShowCommand() *cobra.Command {
 			}
 			if err := writeIncident(cmd, incident, false); err != nil {
 				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Notes (%d):\n", len(notes))
+			for _, note := range notes {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"- %s  %s  %s  %s\n",
+					note.CreatedAt.Format(time.RFC3339Nano),
+					note.Kind,
+					note.ID,
+					note.Body,
+				)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Investigations (%d):\n", len(sessions))
 			for _, session := range sessions {
@@ -2458,9 +2660,18 @@ func newIncidentCloseCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			notes, err := r.store.IncidentNotes(
+				cmd.Context(),
+				incident.WorkspaceID,
+				incident.ProjectID,
+				incident.ID,
+			)
+			if err != nil {
+				return err
+			}
 			if err := r.store.ReplaceEvidenceProjection(
 				cmd.Context(),
-				evidencepkg.Incident(incident),
+				evidencepkg.Incident(incident, notes...),
 			); err != nil {
 				return err
 			}
@@ -2487,6 +2698,16 @@ func writeIncident(cmd *cobra.Command, incident domain.Incident, outputJSON bool
 		incident.Title,
 		incident.StartedAt.Format(time.RFC3339Nano),
 	)
+	if incident.Severity != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), "Severity: %s\n", incident.Severity)
+	}
+	if len(incident.AffectedServices) > 0 {
+		fmt.Fprintf(
+			cmd.OutOrStdout(),
+			"Affected services: %s\n",
+			strings.Join(incident.AffectedServices, ", "),
+		)
+	}
 	if incident.ClosedAt != nil {
 		fmt.Fprintf(cmd.OutOrStdout(), "Closed: %s\n", incident.ClosedAt.Format(time.RFC3339Nano))
 	}
@@ -2494,6 +2715,69 @@ func writeIncident(cmd *cobra.Command, incident domain.Incident, outputJSON bool
 		fmt.Fprintf(cmd.OutOrStdout(), "Summary: %s\n", incident.Summary)
 	}
 	return nil
+}
+
+func writeIncidentResult(
+	cmd *cobra.Command,
+	result incidentpkg.Result,
+	outputJSON bool,
+) error {
+	for _, warning := range result.Warnings {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
+	}
+	if outputJSON {
+		encoder := json.NewEncoder(cmd.OutOrStdout())
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(result)
+	}
+	return writeIncident(cmd, result.Incident, false)
+}
+
+func writeIncidentNoteResult(
+	cmd *cobra.Command,
+	result incidentpkg.NoteResult,
+	outputJSON bool,
+) error {
+	for _, warning := range result.Warnings {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
+	}
+	if outputJSON {
+		encoder := json.NewEncoder(cmd.OutOrStdout())
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(result)
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Incident: %s\n", result.Incident.ID)
+	fmt.Fprintf(cmd.OutOrStdout(), "Note: %s\n", result.Note.ID)
+	fmt.Fprintf(cmd.OutOrStdout(), "Kind: %s\n", result.Note.Kind)
+	fmt.Fprintf(
+		cmd.OutOrStdout(),
+		"Created: %s\n",
+		result.Note.CreatedAt.Format(time.RFC3339Nano),
+	)
+	fmt.Fprintf(cmd.OutOrStdout(), "Body: %s\n", result.Note.Body)
+	return nil
+}
+
+func parseIncidentSeverity(value string) (domain.IncidentSeverity, error) {
+	severity := domain.IncidentSeverity(strings.ToLower(strings.TrimSpace(value)))
+	if severity != "" && !severity.Valid() {
+		return "", fmt.Errorf(
+			"invalid incident severity %q; expected critical, high, medium, low, or empty",
+			value,
+		)
+	}
+	return severity, nil
+}
+
+func parseIncidentNoteKind(value string) (domain.IncidentNoteKind, error) {
+	kind := domain.IncidentNoteKind(strings.ToLower(strings.TrimSpace(value)))
+	if !kind.Valid() {
+		return "", fmt.Errorf(
+			"invalid incident note kind %q; expected observation, decision, mitigation, or action",
+			value,
+		)
+	}
+	return kind, nil
 }
 
 func newIncidentID(startedAt time.Time) (string, error) {

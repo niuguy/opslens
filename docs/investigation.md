@@ -190,6 +190,40 @@ opslens issue update <issue-id> --kind task
 opslens issue close <issue-id>
 ```
 
+## Maintain the incident timeline
+
+Open incidents have a small mutable header and an append-only timeline:
+
+```bash
+opslens incident update <incident-id> \
+  --title "Checkout payment unavailable" \
+  --summary "Checkout cannot reach the payment endpoint." \
+  --severity critical \
+  --service shop/checkout \
+  --service shop/payment
+
+opslens incident note <incident-id> --kind observation \
+  "Payment connection refusals confirmed."
+opslens incident note <incident-id> --kind decision \
+  "Keep the rollback while validating recovery."
+opslens incident note <incident-id> --kind mitigation < mitigation.txt
+opslens incident note <incident-id> --kind action \
+  "Asked the payment owner to validate the endpoint."
+```
+
+Severity is optional and limited to `critical`, `high`, `medium`, or `low`.
+Repeated `--service` values replace the affected-service list; they are
+free-form references and do not require catalog membership. Title, summary,
+severity, and services may change only while the incident is open. Notes are
+immutable, ordered by timestamp, limited to 64 KiB of UTF-8, and also reject
+closed incidents.
+
+`incident show` returns notes in chronological order. Every update or note
+rebuilds the incident's lexical history projection, so later investigations can
+retrieve the current incident fields and its recorded observations, decisions,
+mitigations, and actions. Mutable-field changes are not a separate audit log;
+use notes for facts or decisions that must remain chronological.
+
 ## Failure recovery
 
 - Missing API key: export the environment variable named in the error and run

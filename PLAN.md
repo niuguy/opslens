@@ -162,6 +162,17 @@ Implemented and verified:
 - Investigation, incident, and remediation-issue detail expose their associated
   sessions. The zero-catalog built-binary E2E verifies the active link, reverse
   incident lookup, and reuse of the incident at disposition.
+- Incidents have an optional fixed severity, free-form affected-service
+  references, mutable title/summary fields, and an `incident update` command.
+  Closed incidents reject further header changes.
+- `incident note` appends immutable timestamped observations, decisions,
+  mitigations, or actions from argument text or bounded UTF-8 stdin. Notes are
+  returned chronologically by `incident show`; adding a note atomically refreshes
+  the incident update time.
+- Incident creation, update, notes, and close rebuild one incident-owned lexical
+  projection containing current fields and chronological notes. Integration and
+  zero-catalog built-binary E2E coverage verify later history retrieval and note
+  retention after close.
 - Explicit `opslens inv resolve <session-id> --as ...` disposition with
   session-only, incident, or typed `bug`/`task`/`follow_up`/`problem` remediation
   outcomes. Repeated `--as` records an incident plus one issue. A linked
@@ -401,17 +412,17 @@ Complete these remaining release milestones in order.
 
 #### 2. Minimum useful incident lifecycle
 
-- [ ] Add `incident update` for mutable title, summary, severity, and affected
+- [x] Add `incident update` for mutable title, summary, severity, and affected
   service references; reject updates to closed incidents. Service references may
   be free-form or catalog-backed and must not require catalog membership.
-- [ ] Add append-only timestamped incident notes for observations, decisions,
+- [x] Add append-only timestamped incident notes for observations, decisions,
   mitigations, and operator actions.
-- [ ] Add `incident note <id> [text...]` with stdin/JSON support and ensure notes
+- [x] Add `incident note <id> [text...]` with stdin/JSON support and ensure notes
   appear in chronological `incident show` output.
-- [ ] Decide the minimum status model after exercising real workflows. Do not add
-  a configurable workflow engine in v0.1; `open` and `closed` may remain
-  sufficient if severity plus notes carry the daily state.
-- [ ] Include incident changes and notes in rebuildable history evidence so later
+- [x] Keep the v0.1 status model at `open` and `closed`; severity plus typed
+  append-only notes carry the daily response state without a configurable
+  workflow engine.
+- [x] Include incident changes and notes in rebuildable history evidence so later
   investigations can retrieve what actually happened.
 
 #### 3. Minimum useful issue lifecycle
@@ -544,8 +555,8 @@ release archives report v0.1.0 and have published checksums
 The investigation engine, safe optional ingestion, local records, terminal UI,
 license, module identity, and packaging automation are implemented and well
 tested. Under the revised product promise, v0.1 is not ready to tag until the
-incident update/note path, direct issue creation and incident-to-issue links,
-and zero-catalog onboarding acceptance are complete.
+direct issue creation and incident-to-issue links plus zero-catalog onboarding
+acceptance are complete.
 
 The repository is currently private and has no release tag or published
 artifacts. Visibility and final release-candidate verification remain explicit
@@ -693,6 +704,7 @@ internal/domain/investigation.go    answer provenance and evidence references
 internal/domain/remediation.go      typed issues and investigation resolution
 internal/chunk/chunk.go              deterministic chunking
 internal/ingest/ingest.go            file discovery and incremental ingestion
+internal/incident/service.go         incident update/note application lifecycle
 internal/investigation/              evidence assembly, agent runner, and tools
 internal/tui/investigation/          Bubble Tea investigation conversation UI
 internal/tui/output/                 inline Bubble Tea command presentation
@@ -729,8 +741,6 @@ docs/releasing.md                    guarded v0.1 release procedure
 
 ## Known MVP gaps
 
-- Incidents can be created, listed, shown, and closed, but cannot be updated or
-  receive append-only operational notes during response.
 - Remediation issues cannot be created directly or explicitly linked to an
   incident outside the common investigation outcome.
 - Incident and issue detail expose their investigation sessions, but there is no
@@ -1101,9 +1111,9 @@ conformance baseline, not a live-model quality claim.
 
 Further incident-capture orchestration is paused until real daily use shows that
 catalog-selected log/metric/trace bundles are more valuable than the remaining
-v0.1 management gaps. The next executable work is incident updates and
-append-only notes, followed by direct issue creation and explicit
-incident-to-issue links. The Anthropic adapter is explicitly deferred.
+v0.1 management gaps. The next executable work is direct issue creation and
+explicit incident-to-issue links, followed by zero-catalog onboarding. The
+Anthropic adapter is explicitly deferred.
 External issue tracker export remains a separate explicitly authorized adapter;
 local disposition never silently contacts a third-party system.
 
@@ -1241,9 +1251,8 @@ When opening a new task:
 2. Read `README.md`, `PLAN.md`, and `docs/architecture.md`.
 3. Run the verification baseline.
 4. Check `git status` before editing; preserve unrelated user changes.
-5. Continue the revised v0.1 management slice in order: incident update/note,
-   direct issue creation and explicit incident-to-issue links, then zero-catalog
-   onboarding.
+5. Continue the revised v0.1 management slice with direct issue creation and
+   explicit incident-to-issue links, then zero-catalog onboarding.
 6. Do not begin retrieval hardening, more telemetry orchestration, MongoDB,
    repository visibility changes, tagging, or publication without deliberate
    authorization.
@@ -1253,9 +1262,9 @@ When opening a new task:
 
 Suggested continuation prompt:
 
-> Continue OpsLens from PLAN.md. Implement the minimum useful incident lifecycle:
-> add `incident update`, append-only incident notes, and
-> `incident note <id> [text...]` with persistence, human/JSON output, history
+> Continue OpsLens from PLAN.md. Implement the minimum useful issue lifecycle:
+> add direct `issue create`, explicit incident/investigation links, and
+> bidirectional linked detail views with persistence, human/JSON output, search
 > projection, and built-binary E2E coverage. Preserve the read-only agent
 > boundary and optional catalog/telemetry architecture. Do not change repository
 > visibility, tag, or publish without explicit authorization.

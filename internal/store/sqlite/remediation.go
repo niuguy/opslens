@@ -239,8 +239,8 @@ WHERE workspace_id = ? AND project_id = ? AND id = ?`,
 	}
 	if incidentID != "" && resolution.Incident == nil {
 		incident, err := scanIncident(tx.QueryRowContext(ctx, `
-SELECT id, workspace_id, project_id, status, title, summary,
-       started_at, updated_at, closed_at
+SELECT id, workspace_id, project_id, status, severity, title, summary,
+       affected_services_json, started_at, updated_at, closed_at
 FROM incident_records
 WHERE workspace_id = ? AND project_id = ? AND id = ?`,
 			resolution.WorkspaceID,

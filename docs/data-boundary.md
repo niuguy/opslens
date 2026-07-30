@@ -91,6 +91,9 @@ OpsLens does not automatically upload:
 - An incident or issue record merely because the agent suggested one.
 
 Only `inv resolve` creates selected outcome records, and that operation is local.
+`incident update` and `incident note` are also explicit local mutations. Notes
+become part of searchable incident history and may later be included in an
+OpenAI-backed investigation when the history tool retrieves them.
 
 ## Safety limitations
 
@@ -119,6 +122,8 @@ opslens inv --record-only < error.log
 opslens inv list
 opslens inv show latest
 opslens inv resolve latest --as session
+opslens incident update <incident-id> --severity high
+opslens incident note <incident-id> --kind observation "Operator note"
 ```
 
 Catalog building, local issue/incident lifecycle commands, deterministic

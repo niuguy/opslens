@@ -244,22 +244,98 @@ func (s *Store) CreateIncident(ctx context.Context, incident domain.Incident) er
 	if err := validateIncident(incident); err != nil {
 		return err
 	}
+	affectedServices, err := json.Marshal(incident.AffectedServices)
+	if err != nil {
+		return fmt.Errorf("encode incident affected services: %w", err)
+	}
 	var closedAt any
 	if incident.ClosedAt != nil {
 		closedAt = formatTime(*incident.ClosedAt)
 	}
-	_, err := s.db.ExecContext(ctx, `
+	_, err = s.db.ExecContext(ctx, `
 INSERT INTO incident_records(
-  workspace_id, project_id, id, status, title, summary, started_at, updated_at,
-  closed_at
-) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  workspace_id, project_id, id, status, severity, title, summary,
+  affected_services_json, started_at, updated_at, closed_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		incident.WorkspaceID, incident.ProjectID, incident.ID,
-		string(incident.Status), incident.Title, incident.Summary,
+		string(incident.Status), string(incident.Severity), incident.Title,
+		incident.Summary, string(affectedServices),
 		formatTime(incident.StartedAt), formatTime(incident.UpdatedAt), closedAt)
 	if err != nil {
 		return fmt.Errorf("create incident %q: %w", incident.ID, err)
 	}
 	return nil
+}
+
+func (s *Store) UpdateIncident(
+	ctx context.Context,
+	incident domain.Incident,
+) error {
+	if err := validateIncident(incident); err != nil {
+		return err
+	}
+	if incident.Status != domain.IncidentStatusOpen {
+		return errors.New("only open incidents can be updated")
+	}
+	affectedServices, err := json.Marshal(incident.AffectedServices)
+	if err != nil {
+		return fmt.Errorf("encode incident affected services: %w", err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	current, err := scanIncident(tx.QueryRowContext(ctx, `
+SELECT id, workspace_id, project_id, status, severity, title, summary,
+       affected_services_json, started_at, updated_at, closed_at
+FROM incident_records
+WHERE workspace_id = ? AND project_id = ? AND id = ?`,
+		incident.WorkspaceID,
+		incident.ProjectID,
+		incident.ID,
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("incident %q was not found", incident.ID)
+	}
+	if err != nil {
+		return err
+	}
+	if current.Status != domain.IncidentStatusOpen {
+		return fmt.Errorf("incident %q is already %s", incident.ID, current.Status)
+	}
+	if !incident.StartedAt.Equal(current.StartedAt) {
+		return errors.New("incident start time cannot be changed")
+	}
+	if incident.UpdatedAt.Before(current.UpdatedAt) {
+		return errors.New("incident update time cannot move backwards")
+	}
+	result, err := tx.ExecContext(ctx, `
+UPDATE incident_records
+SET severity = ?, title = ?, summary = ?, affected_services_json = ?,
+    updated_at = ?
+WHERE workspace_id = ? AND project_id = ? AND id = ? AND status = ?`,
+		incident.Severity,
+		incident.Title,
+		incident.Summary,
+		string(affectedServices),
+		formatTime(incident.UpdatedAt),
+		incident.WorkspaceID,
+		incident.ProjectID,
+		incident.ID,
+		domain.IncidentStatusOpen,
+	)
+	if err != nil {
+		return fmt.Errorf("update incident %q: %w", incident.ID, err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed != 1 {
+		return fmt.Errorf("incident %q is no longer open", incident.ID)
+	}
+	return tx.Commit()
 }
 
 func (s *Store) Incident(
@@ -274,8 +350,8 @@ func (s *Store) Incident(
 		return domain.Incident{}, false, errors.New("workspace, project, and incident ID are required")
 	}
 	incident, err := scanIncident(s.db.QueryRowContext(ctx, `
-SELECT id, workspace_id, project_id, status, title, summary, started_at,
-       updated_at, closed_at
+SELECT id, workspace_id, project_id, status, severity, title, summary,
+       affected_services_json, started_at, updated_at, closed_at
 FROM incident_records
 WHERE workspace_id = ? AND project_id = ? AND id = ?`,
 		workspaceID, projectID, id))
@@ -300,8 +376,8 @@ func (s *Store) Incidents(
 		return nil, fmt.Errorf("invalid incident status %q", filter.Status)
 	}
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, workspace_id, project_id, status, title, summary, started_at,
-       updated_at, closed_at
+SELECT id, workspace_id, project_id, status, severity, title, summary,
+       affected_services_json, started_at, updated_at, closed_at
 FROM incident_records
 WHERE workspace_id = ? AND project_id = ?
   AND (? = '' OR status = ?)
@@ -321,6 +397,143 @@ ORDER BY started_at DESC, id`,
 		incidents = append(incidents, incident)
 	}
 	return incidents, rows.Err()
+}
+
+func (s *Store) AddIncidentNote(
+	ctx context.Context,
+	note domain.IncidentNote,
+) (domain.Incident, error) {
+	if err := validateIncidentNote(note); err != nil {
+		return domain.Incident{}, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.Incident{}, err
+	}
+	defer tx.Rollback()
+	incident, err := scanIncident(tx.QueryRowContext(ctx, `
+SELECT id, workspace_id, project_id, status, severity, title, summary,
+       affected_services_json, started_at, updated_at, closed_at
+FROM incident_records
+WHERE workspace_id = ? AND project_id = ? AND id = ?`,
+		note.WorkspaceID,
+		note.ProjectID,
+		note.IncidentID,
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Incident{}, fmt.Errorf("incident %q was not found", note.IncidentID)
+	}
+	if err != nil {
+		return domain.Incident{}, err
+	}
+	if incident.Status != domain.IncidentStatusOpen {
+		return domain.Incident{}, fmt.Errorf(
+			"incident %q is already %s",
+			incident.ID,
+			incident.Status,
+		)
+	}
+	if note.CreatedAt.Before(incident.StartedAt) {
+		return domain.Incident{}, errors.New("incident note time cannot precede incident start")
+	}
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO incident_notes(
+  workspace_id, project_id, id, incident_id, kind, body, created_at
+) VALUES(?, ?, ?, ?, ?, ?, ?)`,
+		note.WorkspaceID,
+		note.ProjectID,
+		note.ID,
+		note.IncidentID,
+		note.Kind,
+		note.Body,
+		formatTime(note.CreatedAt),
+	); err != nil {
+		return domain.Incident{}, fmt.Errorf("add incident note %q: %w", note.ID, err)
+	}
+	result, err := tx.ExecContext(ctx, `
+UPDATE incident_records
+SET updated_at = CASE WHEN updated_at < ? THEN ? ELSE updated_at END
+WHERE workspace_id = ? AND project_id = ? AND id = ? AND status = ?`,
+		formatTime(note.CreatedAt),
+		formatTime(note.CreatedAt),
+		note.WorkspaceID,
+		note.ProjectID,
+		note.IncidentID,
+		domain.IncidentStatusOpen,
+	)
+	if err != nil {
+		return domain.Incident{}, fmt.Errorf(
+			"refresh incident %q after note: %w",
+			note.IncidentID,
+			err,
+		)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return domain.Incident{}, err
+	}
+	if changed != 1 {
+		return domain.Incident{}, fmt.Errorf(
+			"incident %q is no longer open",
+			note.IncidentID,
+		)
+	}
+	if err := tx.Commit(); err != nil {
+		return domain.Incident{}, err
+	}
+	if note.CreatedAt.After(incident.UpdatedAt) {
+		incident.UpdatedAt = note.CreatedAt
+	}
+	return incident, nil
+}
+
+func (s *Store) IncidentNotes(
+	ctx context.Context,
+	workspaceID string,
+	projectID string,
+	incidentID string,
+) ([]domain.IncidentNote, error) {
+	if strings.TrimSpace(workspaceID) == "" ||
+		strings.TrimSpace(projectID) == "" ||
+		strings.TrimSpace(incidentID) == "" {
+		return nil, errors.New("workspace, project, and incident ID are required")
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, workspace_id, project_id, incident_id, kind, body, created_at
+FROM incident_notes
+WHERE workspace_id = ? AND project_id = ? AND incident_id = ?
+ORDER BY created_at, id`,
+		workspaceID,
+		projectID,
+		incidentID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var notes []domain.IncidentNote
+	for rows.Next() {
+		var note domain.IncidentNote
+		var kind, createdAt string
+		if err := rows.Scan(
+			&note.ID,
+			&note.WorkspaceID,
+			&note.ProjectID,
+			&note.IncidentID,
+			&kind,
+			&note.Body,
+			&createdAt,
+		); err != nil {
+			return nil, err
+		}
+		note.Kind = domain.IncidentNoteKind(kind)
+		note.CreatedAt, err = parseTime(createdAt)
+		if err != nil {
+			return nil, fmt.Errorf("decode incident note %q time: %w", note.ID, err)
+		}
+		notes = append(notes, note)
+	}
+	return notes, rows.Err()
 }
 
 func (s *Store) CloseIncident(
@@ -387,15 +600,20 @@ type scanner interface {
 
 func scanIncident(row scanner) (domain.Incident, error) {
 	var incident domain.Incident
-	var status, startedAt, updatedAt string
+	var status, severity, affectedServices, startedAt, updatedAt string
 	var closedAt sql.NullString
 	if err := row.Scan(
-		&incident.ID, &incident.WorkspaceID, &incident.ProjectID, &status,
-		&incident.Title, &incident.Summary, &startedAt, &updatedAt, &closedAt,
+		&incident.ID, &incident.WorkspaceID, &incident.ProjectID, &status, &severity,
+		&incident.Title, &incident.Summary, &affectedServices, &startedAt,
+		&updatedAt, &closedAt,
 	); err != nil {
 		return domain.Incident{}, err
 	}
 	incident.Status = domain.IncidentStatus(status)
+	incident.Severity = domain.IncidentSeverity(severity)
+	if err := json.Unmarshal([]byte(affectedServices), &incident.AffectedServices); err != nil {
+		return domain.Incident{}, fmt.Errorf("decode incident affected services: %w", err)
+	}
 	var err error
 	if incident.StartedAt, err = parseTime(startedAt); err != nil {
 		return domain.Incident{}, fmt.Errorf("decode incident start: %w", err)
@@ -678,6 +896,30 @@ func validateIncident(incident domain.Incident) error {
 	if !incident.Status.Valid() {
 		return fmt.Errorf("incident %q has invalid status %q", incident.ID, incident.Status)
 	}
+	if incident.Severity != "" && !incident.Severity.Valid() {
+		return fmt.Errorf(
+			"incident %q has invalid severity %q",
+			incident.ID,
+			incident.Severity,
+		)
+	}
+	if len(incident.AffectedServices) > 100 {
+		return errors.New("incident cannot reference more than 100 affected services")
+	}
+	services := make(map[string]struct{}, len(incident.AffectedServices))
+	for _, service := range incident.AffectedServices {
+		if strings.TrimSpace(service) == "" ||
+			service != strings.TrimSpace(service) ||
+			len(service) > 256 {
+			return errors.New(
+				"incident affected services must be trimmed and between 1 and 256 bytes",
+			)
+		}
+		if _, exists := services[service]; exists {
+			return fmt.Errorf("incident affected service %q is duplicated", service)
+		}
+		services[service] = struct{}{}
+	}
 	if incident.StartedAt.IsZero() || incident.UpdatedAt.IsZero() {
 		return errors.New("incident start and update times are required")
 	}
@@ -694,6 +936,25 @@ func validateIncident(incident domain.Incident) error {
 		if incident.ClosedAt.Before(incident.StartedAt) {
 			return errors.New("incident close time cannot precede start time")
 		}
+	}
+	return nil
+}
+
+func validateIncidentNote(note domain.IncidentNote) error {
+	if strings.TrimSpace(note.ID) == "" ||
+		strings.TrimSpace(note.WorkspaceID) == "" ||
+		strings.TrimSpace(note.ProjectID) == "" ||
+		strings.TrimSpace(note.IncidentID) == "" ||
+		!note.Kind.Valid() ||
+		strings.TrimSpace(note.Body) == "" ||
+		note.Body != strings.TrimSpace(note.Body) ||
+		note.CreatedAt.IsZero() {
+		return errors.New(
+			"incident note ID, scope, incident, kind, trimmed body, and creation time are required",
+		)
+	}
+	if len(note.Body) > 64*1024 {
+		return errors.New("incident note body exceeds 64 KiB")
 	}
 	return nil
 }

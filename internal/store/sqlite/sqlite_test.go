@@ -64,6 +64,26 @@ WHERE name = 'incident_id'`).Scan(&incidentIDColumnCount); err != nil {
 	if incidentIDColumnCount != 1 {
 		t.Fatalf("incident_id column count = %d, want 1", incidentIDColumnCount)
 	}
+	var incidentManagementColumns int
+	if err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*)
+FROM pragma_table_info('incident_records')
+WHERE name IN ('severity', 'affected_services_json')`).Scan(&incidentManagementColumns); err != nil {
+		t.Fatal(err)
+	}
+	if incidentManagementColumns != 2 {
+		t.Fatalf("incident management column count = %d, want 2", incidentManagementColumns)
+	}
+	var incidentNotesTable int
+	if err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*)
+FROM sqlite_master
+WHERE type = 'table' AND name = 'incident_notes'`).Scan(&incidentNotesTable); err != nil {
+		t.Fatal(err)
+	}
+	if incidentNotesTable != 1 {
+		t.Fatalf("incident_notes table count = %d, want 1", incidentNotesTable)
+	}
 }
 
 func TestMigrateAdoptsExistingUnversionedSchema(t *testing.T) {

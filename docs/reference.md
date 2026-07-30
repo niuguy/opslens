@@ -375,10 +375,19 @@ Create an incident before attaching telemetry to it:
 opslens incident create "Checkout cannot reach payment" \
   --id incident-123 \
   --start 2026-07-26T09:00:00Z \
-  --summary "Payment requests are failing."
+  --summary "Payment requests are failing." \
+  --severity high \
+  --service shop/checkout \
+  --service shop/payment
 
 # Run one or more bounded telemetry captures with --incident incident-123.
 
+opslens incident update incident-123 \
+  --severity critical \
+  --summary "Checkout cannot reach the payment endpoint."
+opslens incident note incident-123 --kind observation \
+  "Payment connection refusals confirmed."
+opslens incident note incident-123 --kind mitigation < mitigation.txt
 opslens incident show incident-123 --json
 opslens ask --mode lexical \
   --incident incident-123 \
@@ -392,17 +401,25 @@ opslens incident list --status closed
 
 Incident IDs are scoped to the configured workspace and project. A capture that
 uses `--incident` must reference an existing open incident; closed incidents
-reject new observations. `incident show` returns the lifecycle record together
-with every bounded observation and recorded answer attached to it.
+reject new observations, updates, and notes. Severity is optional and one of
+`critical`, `high`, `medium`, or `low`. Affected services are free-form
+references; repeated `--service` flags replace the list without requiring a
+catalog entry.
+
+Incident notes accept argument text or stdin, are limited to 64 KiB of UTF-8,
+and use one of `observation`, `decision`, `mitigation`, or `action`. They are
+append-only and returned chronologically by `incident show`, together with the
+lifecycle record, investigations, bounded observations, and recorded answers.
 
 `ask --incident <id>` without an evidence-kind restriction assembles a complete
 investigation context: the lifecycle record, every attached compact observation,
 and question-relevant runbook and service-catalog evidence. After OpenAI returns,
 OpsLens records the answer, model, retrieval mode, exact evidence references,
 and observation IDs. This provenance is local in SQLite now and maps directly to
-the future shared MongoDB backend. Creating and closing an incident also
-refreshes searchable incident evidence, while the original observation
-projections remain independently citable.
+the future shared MongoDB backend. Creating, updating, annotating, and closing
+an incident refreshes searchable incident evidence. Notes remain in that
+projection after close, while the original observation projections remain
+independently citable.
 
 Incident answer assembly has a 256 KiB context ceiling covering instructions,
 the question, incident lifecycle, compact observations, and selected static
@@ -541,8 +558,8 @@ document or vector index.
 
 Catalog commands create rebuildable search records for services, signal
 definitions, and query definitions. Incident lifecycle and telemetry capture
-commands do the same for incident summaries and compact observations, never for
-complete provider responses or raw JSONL events.
+commands do the same for incident fields, append-only notes, and compact
+observations, never for complete provider responses or raw JSONL events.
 
 ```bash
 opslens search --mode lexical \
@@ -618,7 +635,9 @@ opslens catalog import-prometheus  Import a checked-in Prometheus rule file
 opslens catalog list           List cataloged services, signals, and queries
 opslens incident create        Create an open incident
 opslens incident list          List incidents, optionally filtered by status
-opslens incident show          Show an incident, investigations, and observations
+opslens incident show          Show an incident, notes, investigations, and observations
+opslens incident update        Update an open incident's mutable fields
+opslens incident note          Append a typed immutable incident note
 opslens incident close         Close an incident and update its summary
 opslens issue list             List remediation issues recorded from investigations
 opslens issue show             Show an issue and its source investigations

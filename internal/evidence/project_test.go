@@ -138,11 +138,24 @@ func TestIncidentProjectionPreservesLifecycleAndScope(t *testing.T) {
 		WorkspaceID: "workspace-a",
 		ProjectID:   "checkout",
 		Status:      domain.IncidentStatusClosed,
+		Severity:    domain.IncidentSeverityCritical,
 		Title:       "Checkout payment failures",
 		Summary:     "Payment recovered after the endpoint was corrected.",
-		StartedAt:   start,
-		UpdatedAt:   closed,
-		ClosedAt:    &closed,
+		AffectedServices: []string{
+			"shop/checkout",
+			"shop/payment",
+		},
+		StartedAt: start,
+		UpdatedAt: closed,
+		ClosedAt:  &closed,
+	}, domain.IncidentNote{
+		ID:          "note-1",
+		WorkspaceID: "workspace-a",
+		ProjectID:   "checkout",
+		IncidentID:  "incident-1",
+		Kind:        domain.IncidentNoteMitigation,
+		Body:        "Rolled back the payment endpoint.",
+		CreatedAt:   start.Add(30 * time.Minute),
 	})
 	if projection.OwnerKind != OwnerKindIncident ||
 		projection.OwnerID != "incident-1" ||
@@ -154,6 +167,9 @@ func TestIncidentProjectionPreservesLifecycleAndScope(t *testing.T) {
 		document.IncidentID != "incident-1" ||
 		document.Path != "incident:incident-1" ||
 		!strings.Contains(document.Content, "Status: closed") ||
+		!strings.Contains(document.Content, "Severity: critical") ||
+		!strings.Contains(document.Content, "Affected service: shop/payment") ||
+		!strings.Contains(document.Content, "[mitigation]: Rolled back") ||
 		!strings.Contains(document.Content, "Payment recovered") {
 		t.Fatalf("unexpected incident evidence: %+v", document)
 	}

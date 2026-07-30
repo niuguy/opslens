@@ -156,12 +156,21 @@ func Catalog(snapshot domain.CatalogSnapshot) domain.EvidenceProjection {
 	return projection
 }
 
-func Incident(incident domain.Incident) domain.EvidenceProjection {
+func Incident(
+	incident domain.Incident,
+	notes ...domain.IncidentNote,
+) domain.EvidenceProjection {
 	title := "Incident " + incident.ID + ": " + incident.Title
 	var content strings.Builder
 	fmt.Fprintf(&content, "Incident: %s\n", incident.ID)
 	fmt.Fprintf(&content, "Status: %s\n", incident.Status)
+	if incident.Severity != "" {
+		fmt.Fprintf(&content, "Severity: %s\n", incident.Severity)
+	}
 	fmt.Fprintf(&content, "Title: %s\n", incident.Title)
+	for _, service := range incident.AffectedServices {
+		fmt.Fprintf(&content, "Affected service: %s\n", service)
+	}
 	fmt.Fprintf(
 		&content,
 		"Started: %s\n",
@@ -177,6 +186,19 @@ func Incident(incident domain.Incident) domain.EvidenceProjection {
 	if incident.Summary != "" {
 		fmt.Fprintf(&content, "Summary: %s\n", incident.Summary)
 	}
+	updatedAt := incident.UpdatedAt
+	for _, note := range notes {
+		fmt.Fprintf(
+			&content,
+			"Note %s [%s]: %s\n",
+			note.CreatedAt.UTC().Format(time.RFC3339Nano),
+			note.Kind,
+			note.Body,
+		)
+		if note.CreatedAt.After(updatedAt) {
+			updatedAt = note.CreatedAt
+		}
+	}
 	document := domain.SearchEvidence{
 		ID:          "evidence:incident:" + incident.ID,
 		WorkspaceID: incident.WorkspaceID,
@@ -189,7 +211,7 @@ func Incident(incident domain.Incident) domain.EvidenceProjection {
 		Content:     content.String(),
 		Path:        "incident:" + incident.ID,
 		ContentHash: hash(title + "\x00" + content.String()),
-		UpdatedAt:   incident.UpdatedAt,
+		UpdatedAt:   updatedAt,
 	}
 	return domain.EvidenceProjection{
 		WorkspaceID: incident.WorkspaceID,

@@ -79,6 +79,25 @@ at resolution with
 `opslens inv resolve latest --as incident --incident-id <incident-id>`.
 `incident show` and `inv show` expose the association in both directions.
 
+Keep the active incident current without opening an editor:
+
+```bash
+opslens incident update <incident-id> \
+  --severity critical \
+  --service shop/checkout \
+  --service shop/payment \
+  --summary "Checkout cannot reach payment."
+opslens incident note <incident-id> --kind observation \
+  "Payment connection refusals confirmed."
+opslens incident note <incident-id> --kind mitigation \
+  "Rolled back the payment endpoint configuration."
+opslens incident show <incident-id>
+```
+
+Affected service references are free-form and do not require a catalog.
+Incident notes are immutable, timestamped, and searchable with the rest of the
+incident history.
+
 The agent has no write tool. Only `inv resolve` can create an incident or local
 remediation issue.
 

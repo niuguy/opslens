@@ -226,6 +226,86 @@ func TestOpsLensBinaryInvestigatesExistingIncidentWithoutCatalog(t *testing.T) {
 	if len(incidents) != 1 {
 		t.Fatalf("resolution duplicated existing incident: %+v", incidents)
 	}
+
+	updatedJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"incident", "update", "incident-existing",
+		"--severity", "critical",
+		"--service", "shop/checkout",
+		"--service", "shop/payment",
+		"--summary", "Checkout cannot reach the payment endpoint.",
+		"--json",
+	)
+	var updated struct {
+		Incident domain.Incident `json:"incident"`
+	}
+	if err := json.Unmarshal([]byte(updatedJSON), &updated); err != nil {
+		t.Fatalf("decode incident update: %v\n%s", err, updatedJSON)
+	}
+	if updated.Incident.Severity != domain.IncidentSeverityCritical ||
+		len(updated.Incident.AffectedServices) != 2 {
+		t.Fatalf("unexpected incident update: %+v", updated)
+	}
+	noteJSON := runBinaryWithInput(
+		t,
+		binary,
+		project,
+		environment,
+		"Rolled back the payment endpoint configuration.\n",
+		"incident", "note", "incident-existing",
+		"--kind", "mitigation",
+		"--json",
+	)
+	var note struct {
+		Note domain.IncidentNote `json:"note"`
+	}
+	if err := json.Unmarshal([]byte(noteJSON), &note); err != nil {
+		t.Fatalf("decode incident note: %v\n%s", err, noteJSON)
+	}
+	if note.Note.Kind != domain.IncidentNoteMitigation {
+		t.Fatalf("unexpected incident note: %+v", note)
+	}
+	incidentJSON = runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"incident", "show", "incident-existing",
+		"--json",
+	)
+	var managedIncident struct {
+		Incident domain.Incident       `json:"incident"`
+		Notes    []domain.IncidentNote `json:"notes"`
+	}
+	if err := json.Unmarshal([]byte(incidentJSON), &managedIncident); err != nil {
+		t.Fatalf("decode managed incident: %v\n%s", err, incidentJSON)
+	}
+	if len(managedIncident.Notes) != 1 ||
+		managedIncident.Incident.Severity != domain.IncidentSeverityCritical {
+		t.Fatalf("managed incident state was not retained: %+v", managedIncident)
+	}
+	searchJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "incident",
+		"--json",
+		"rolled back payment endpoint",
+	)
+	var searchResults []domain.SearchResult
+	if err := json.Unmarshal([]byte(searchJSON), &searchResults); err != nil {
+		t.Fatalf("decode incident history search: %v\n%s", err, searchJSON)
+	}
+	if len(searchResults) != 1 ||
+		searchResults[0].DocumentID != "incident-existing" {
+		t.Fatalf("incident note was not searchable: %+v", searchResults)
+	}
 }
 
 func TestOpsLensBinaryInvestigationLoopHardening(t *testing.T) {

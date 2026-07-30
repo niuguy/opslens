@@ -380,6 +380,30 @@ CREATE INDEX idx_investigation_sessions_incident
   ON investigation_sessions(workspace_id, project_id, incident_id, updated_at);
 `,
 	},
+	{
+		Version: 7,
+		Name:    "incident_management",
+		Schema: `
+ALTER TABLE incident_records
+  ADD COLUMN severity TEXT NOT NULL DEFAULT '';
+ALTER TABLE incident_records
+  ADD COLUMN affected_services_json TEXT NOT NULL DEFAULT '[]';
+CREATE TABLE incident_notes (
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  incident_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(workspace_id, project_id, id),
+  FOREIGN KEY(workspace_id, project_id, incident_id)
+    REFERENCES incident_records(workspace_id, project_id, id) ON DELETE CASCADE
+);
+CREATE INDEX idx_incident_notes_incident_time
+  ON incident_notes(workspace_id, project_id, incident_id, created_at, id);
+`,
+	},
 }
 
 func (s *Store) Migrate(ctx context.Context) error {

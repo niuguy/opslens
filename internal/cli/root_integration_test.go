@@ -14,6 +14,7 @@ import (
 	"github.com/niuguy/opslens/internal/config"
 	"github.com/niuguy/opslens/internal/domain"
 	"github.com/niuguy/opslens/internal/evaluation"
+	incidentpkg "github.com/niuguy/opslens/internal/incident"
 	"github.com/niuguy/opslens/internal/ingest"
 	"github.com/niuguy/opslens/internal/investigation"
 	storesqlite "github.com/niuguy/opslens/internal/store/sqlite"
@@ -274,6 +275,160 @@ func TestCLIIntegrationInvestigationExistingIncidentWorkflow(t *testing.T) {
 		"new symptom",
 	); err == nil || !strings.Contains(err.Error(), "--incident cannot be used") {
 		t.Fatalf("expected incident/session conflict, got %v", err)
+	}
+}
+
+func TestCLIIntegrationIncidentUpdateAndNotes(t *testing.T) {
+	project := newIntegrationProject(t)
+	runCLICommand(t, "init", project)
+	chdirForTest(t, project)
+
+	createdJSON := runCLICommand(
+		t,
+		"incident", "create", "Checkout failures",
+		"--id", "incident-managed",
+		"--summary", "Customers report checkout errors.",
+		"--severity", "high",
+		"--service", "shop/checkout",
+		"--service", "shop/payment",
+		"--json",
+	)
+	var created domain.Incident
+	if err := json.Unmarshal([]byte(createdJSON), &created); err != nil {
+		t.Fatalf("decode created incident: %v\n%s", err, createdJSON)
+	}
+	if created.Severity != domain.IncidentSeverityHigh ||
+		len(created.AffectedServices) != 2 {
+		t.Fatalf("unexpected created incident: %+v", created)
+	}
+
+	updatedJSON := runCLICommand(
+		t,
+		"incident", "update", "incident-managed",
+		"--title", "Checkout payment unavailable",
+		"--summary", "Checkout cannot reach the payment endpoint.",
+		"--severity", "critical",
+		"--service", "shop/checkout",
+		"--service", "shop/payment",
+		"--service", "infra/dns",
+		"--json",
+	)
+	var updated incidentpkg.Result
+	if err := json.Unmarshal([]byte(updatedJSON), &updated); err != nil {
+		t.Fatalf("decode updated incident: %v\n%s", err, updatedJSON)
+	}
+	if updated.Incident.Title != "Checkout payment unavailable" ||
+		updated.Incident.Severity != domain.IncidentSeverityCritical ||
+		len(updated.Incident.AffectedServices) != 3 {
+		t.Fatalf("unexpected incident update: %+v", updated)
+	}
+
+	mitigationJSON := runCLICommand(
+		t,
+		"incident", "note", "incident-managed",
+		"--kind", "mitigation",
+		"--json",
+		"Rolled back the payment endpoint configuration.",
+	)
+	var mitigation incidentpkg.NoteResult
+	if err := json.Unmarshal([]byte(mitigationJSON), &mitigation); err != nil {
+		t.Fatalf("decode mitigation note: %v\n%s", err, mitigationJSON)
+	}
+	if mitigation.Note.Kind != domain.IncidentNoteMitigation ||
+		mitigation.Note.Body != "Rolled back the payment endpoint configuration." {
+		t.Fatalf("unexpected mitigation note: %+v", mitigation)
+	}
+
+	decisionJSON, err := executeCLICommandWithInput(
+		"Keep the rollback while validating payment recovery.\n",
+		"incident", "note", "incident-managed",
+		"--kind", "decision",
+		"--json",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decision incidentpkg.NoteResult
+	if err := json.Unmarshal([]byte(decisionJSON), &decision); err != nil {
+		t.Fatalf("decode stdin decision note: %v\n%s", err, decisionJSON)
+	}
+	if decision.Note.Kind != domain.IncidentNoteDecision ||
+		decision.Note.Body != "Keep the rollback while validating payment recovery." {
+		t.Fatalf("unexpected decision note: %+v", decision)
+	}
+
+	showJSON := runCLICommand(
+		t,
+		"incident", "show", "incident-managed",
+		"--json",
+	)
+	var detail incidentDetail
+	if err := json.Unmarshal([]byte(showJSON), &detail); err != nil {
+		t.Fatalf("decode managed incident detail: %v\n%s", err, showJSON)
+	}
+	if len(detail.Notes) != 2 ||
+		detail.Notes[0].Kind != domain.IncidentNoteMitigation ||
+		detail.Notes[1].Kind != domain.IncidentNoteDecision {
+		t.Fatalf("unexpected incident notes: %+v", detail.Notes)
+	}
+	human := runCLICommand(t, "incident", "show", "incident-managed")
+	for _, expected := range []string{
+		"Severity: critical",
+		"Affected services: shop/checkout, shop/payment, infra/dns",
+		"Notes (2):",
+		"Rolled back the payment endpoint configuration.",
+	} {
+		if !strings.Contains(human, expected) {
+			t.Fatalf("human incident detail missing %q:\n%s", expected, human)
+		}
+	}
+
+	searchJSON := runCLICommand(
+		t,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "incident",
+		"--json",
+		"rolled back payment endpoint",
+	)
+	var results []domain.SearchResult
+	if err := json.Unmarshal([]byte(searchJSON), &results); err != nil {
+		t.Fatalf("decode incident note search: %v\n%s", err, searchJSON)
+	}
+	if len(results) != 1 ||
+		results[0].DocumentID != "incident-managed" ||
+		!strings.Contains(results[0].Content, "Rolled back") {
+		t.Fatalf("incident note was not searchable: %+v", results)
+	}
+
+	runCLICommand(t, "incident", "close", "incident-managed", "--json")
+	closedSearchJSON := runCLICommand(
+		t,
+		"search",
+		"--mode", "lexical",
+		"--evidence-kind", "incident",
+		"--json",
+		"rolled back payment endpoint",
+	)
+	if err := json.Unmarshal([]byte(closedSearchJSON), &results); err != nil {
+		t.Fatalf("decode closed incident history: %v\n%s", err, closedSearchJSON)
+	}
+	if len(results) != 1 ||
+		!strings.Contains(results[0].Content, "Status: closed") ||
+		!strings.Contains(results[0].Content, "Rolled back") {
+		t.Fatalf("closing incident lost note history: %+v", results)
+	}
+	if _, err := executeCLICommand(
+		"incident", "update", "incident-managed",
+		"--title", "Must fail",
+	); err == nil || !strings.Contains(err.Error(), "already closed") {
+		t.Fatalf("expected closed incident update rejection, got %v", err)
+	}
+	if _, err := executeCLICommand(
+		"incident", "note", "incident-managed",
+		"Must fail",
+	); err == nil || !strings.Contains(err.Error(), "already closed") {
+		t.Fatalf("expected closed incident note rejection, got %v", err)
 	}
 }
 

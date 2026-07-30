@@ -264,10 +264,15 @@ func TestIncidentLifecycleRoundTripAndScopeIsolation(t *testing.T) {
 		WorkspaceID: "workspace-a",
 		ProjectID:   "checkout",
 		Status:      domain.IncidentStatusOpen,
+		Severity:    domain.IncidentSeverityHigh,
 		Title:       "Checkout payment failures",
 		Summary:     "Customers cannot complete checkout.",
-		StartedAt:   start,
-		UpdatedAt:   start,
+		AffectedServices: []string{
+			"shop/checkout",
+			"shop/payment",
+		},
+		StartedAt: start,
+		UpdatedAt: start,
 	}
 	if err := s.CreateIncident(ctx, want); err != nil {
 		t.Fatal(err)
@@ -296,6 +301,63 @@ func TestIncidentLifecycleRoundTripAndScopeIsolation(t *testing.T) {
 		t.Fatalf("unexpected incident list: %+v", incidents)
 	}
 
+	updatedAt := start.Add(5 * time.Minute)
+	want.Title = "Checkout payment endpoint unavailable"
+	want.Summary = "Checkout cannot connect to payment."
+	want.Severity = domain.IncidentSeverityCritical
+	want.AffectedServices = []string{"shop/checkout", "shop/payment", "infra/dns"}
+	want.UpdatedAt = updatedAt
+	if err := s.UpdateIncident(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err = s.Incident(ctx, "workspace-a", "checkout", "incident-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found || !reflect.DeepEqual(got, want) {
+		t.Fatalf("incident update mismatch: got=%+v want=%+v", got, want)
+	}
+
+	notes := []domain.IncidentNote{
+		{
+			ID:          "note-2",
+			WorkspaceID: want.WorkspaceID,
+			ProjectID:   want.ProjectID,
+			IncidentID:  want.ID,
+			Kind:        domain.IncidentNoteMitigation,
+			Body:        "Rolled back the endpoint configuration.",
+			CreatedAt:   start.Add(15 * time.Minute),
+		},
+		{
+			ID:          "note-1",
+			WorkspaceID: want.WorkspaceID,
+			ProjectID:   want.ProjectID,
+			IncidentID:  want.ID,
+			Kind:        domain.IncidentNoteObservation,
+			Body:        "Payment connection refused.",
+			CreatedAt:   start.Add(10 * time.Minute),
+		},
+	}
+	for _, note := range notes {
+		if _, err := s.AddIncidentNote(ctx, note); err != nil {
+			t.Fatal(err)
+		}
+	}
+	storedNotes, err := s.IncidentNotes(
+		ctx,
+		want.WorkspaceID,
+		want.ProjectID,
+		want.ID,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(storedNotes) != 2 ||
+		storedNotes[0].ID != "note-1" ||
+		storedNotes[1].ID != "note-2" {
+		t.Fatalf("incident notes are not chronological: %+v", storedNotes)
+	}
+
 	closedAt := start.Add(30 * time.Minute)
 	closed, err := s.CloseIncident(
 		ctx,
@@ -310,6 +372,8 @@ func TestIncidentLifecycleRoundTripAndScopeIsolation(t *testing.T) {
 	}
 	if closed.Status != domain.IncidentStatusClosed ||
 		closed.Summary != "Payment endpoint recovered." ||
+		closed.Severity != domain.IncidentSeverityCritical ||
+		len(closed.AffectedServices) != 3 ||
 		closed.ClosedAt == nil ||
 		!closed.ClosedAt.Equal(closedAt) ||
 		!closed.UpdatedAt.Equal(closedAt) {
@@ -324,6 +388,17 @@ func TestIncidentLifecycleRoundTripAndScopeIsolation(t *testing.T) {
 		closedAt.Add(time.Minute),
 	); err == nil || !strings.Contains(err.Error(), "already closed") {
 		t.Fatalf("expected already-closed error, got %v", err)
+	}
+	if _, err := s.AddIncidentNote(ctx, domain.IncidentNote{
+		ID:          "note-closed",
+		WorkspaceID: want.WorkspaceID,
+		ProjectID:   want.ProjectID,
+		IncidentID:  want.ID,
+		Kind:        domain.IncidentNoteAction,
+		Body:        "Must not append.",
+		CreatedAt:   closedAt.Add(time.Minute),
+	}); err == nil || !strings.Contains(err.Error(), "already closed") {
+		t.Fatalf("expected closed-note rejection, got %v", err)
 	}
 }
 

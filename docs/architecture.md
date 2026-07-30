@@ -175,7 +175,7 @@ write also replaces a rebuildable lexical projection:
 ```text
 services + signal_definitions ─┐
 query_definitions ──────────────┤
-incident_records ───────────────┼─→ search_evidence + FTS5
+incident_records + notes ───────┼─→ search_evidence + FTS5
 observation_windows ────────────┘          │
                                            ↓
                        workspace/project/service/incident/kind filters
@@ -330,6 +330,15 @@ Agent queries impose a one-hour maximum, fixed provider limits, and compact
 results. The result is durably audited in the session tool execution but is not
 automatically inserted into `observation_windows`; promotion to reusable incident
 evidence remains an explicit user workflow.
+
+Incident management retains a small mutable header—title, summary, optional
+fixed severity, and free-form affected-service references—plus append-only typed
+notes for observations, decisions, mitigations, and actions. Notes and their
+incident timestamp update are committed atomically. The application service
+then rebuilds one incident-owned lexical projection containing the current
+header and chronological notes. Closing an incident preserves those notes in
+the projection. Mutable header changes are not an event-sourced audit log;
+operators use notes for facts and decisions that must remain immutable.
 
 Investigation sessions are therefore not children of incidents. A session can
 link to zero or more typed outcomes. Incidents retain the operational timeline

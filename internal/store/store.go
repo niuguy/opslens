@@ -39,8 +39,11 @@ type ObservationStore interface {
 
 type IncidentStore interface {
 	CreateIncident(context.Context, domain.Incident) error
+	UpdateIncident(context.Context, domain.Incident) error
 	Incident(context.Context, string, string, string) (domain.Incident, bool, error)
 	Incidents(context.Context, domain.IncidentFilter) ([]domain.Incident, error)
+	AddIncidentNote(context.Context, domain.IncidentNote) (domain.Incident, error)
+	IncidentNotes(context.Context, string, string, string) ([]domain.IncidentNote, error)
 	CloseIncident(context.Context, string, string, string, string, time.Time) (domain.Incident, error)
 }
 

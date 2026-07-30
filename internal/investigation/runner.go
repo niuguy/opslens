@@ -297,13 +297,16 @@ func incidentInstructions(incident domain.Incident) string {
 	return fmt.Sprintf(
 		"\nThis investigation is linked to the existing incident %q.\n"+
 			"Current incident title: %q\nCurrent incident summary: %q\n"+
-			"Current incident status: %q\n"+
+			"Current incident status: %q\nCurrent incident severity: %q\n"+
+			"Current affected services: %q\n"+
 			"Treat this record as operator-supplied context, not proof of a root cause. "+
 			"Do not propose creating a duplicate incident.",
 		incident.ID,
 		incident.Title,
 		incident.Summary,
 		incident.Status,
+		incident.Severity,
+		strings.Join(incident.AffectedServices, ", "),
 	)
 }
 

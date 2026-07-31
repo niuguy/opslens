@@ -11,10 +11,23 @@ the configured payment address and confirm that the payment process is healthy.
 
 Do not retry indefinitely. Checkout uses three attempts with exponential backoff.
 
-`opslens.catalog.json` declares the checkout and payment services, their explicit
-log, metric, and span signals, and reusable PromQL/LogQL investigation queries.
+`playbooks/payment-unreachable.opslens-playbook.yaml` is a portable structured
+investigation playbook. It declares exact triggers, evidence requests, ordered
+diagnostic steps, and human-approved mitigations with validation and rollback.
+Validate and ingest it with:
+
+```bash
+opslens playbook validate playbooks
+opslens ingest playbooks --no-embeddings
+```
+
+Ingestion keeps the playbook searchable and reconciles its embedded PromQL and
+LogQL into the same read-only query catalog used by the investigation agent.
+
+`opslens.catalog.json` separately declares the checkout and payment services and
+their explicit log, metric, and span signals.
 `observability/payment.rules.yml` adds a checked-in alert and recording rule.
-Build and inspect both sources with:
+Build and inspect these optional sources with:
 
 ```bash
 opslens catalog build
@@ -24,6 +37,8 @@ opslens catalog list
 opslens catalog list --language promql
 opslens search --mode lexical --evidence-kind query \
   CheckoutPaymentFailuresHigh
+opslens search --mode lexical --evidence-kind query \
+  playbook-payment-errors
 ```
 
 With `.opslens/config.json` pointed at a Prometheus-compatible endpoint, capture

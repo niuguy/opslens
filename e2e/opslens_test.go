@@ -21,9 +21,98 @@ import (
 	"github.com/niuguy/opslens/internal/evaluation"
 	"github.com/niuguy/opslens/internal/ingest"
 	"github.com/niuguy/opslens/internal/investigation"
+	playbookpkg "github.com/niuguy/opslens/internal/playbook"
 	storesqlite "github.com/niuguy/opslens/internal/store/sqlite"
 	"github.com/niuguy/opslens/internal/testutil"
 )
+
+func TestOpsLensBinaryStructuredPlaybookWorkflow(t *testing.T) {
+	repoRoot := repositoryRoot(t)
+	binary := filepath.Join(t.TempDir(), "opslens")
+	build := exec.Command("go", "build", "-trimpath", "-o", binary, "./cmd/opslens")
+	build.Dir = repoRoot
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build opslens: %v\n%s", err, output)
+	}
+	project := t.TempDir()
+	runBinary(t, binary, repoRoot, os.Environ(), "init", project)
+	source := filepath.Join(
+		repoRoot,
+		"examples",
+		"demo",
+		"playbooks",
+		"payment-unreachable.opslens-playbook.yaml",
+	)
+	data, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetDir := filepath.Join(project, "playbooks")
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(targetDir, filepath.Base(source))
+	if err := os.WriteFile(target, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	validateJSON := runBinary(
+		t,
+		binary,
+		project,
+		os.Environ(),
+		"playbook",
+		"validate",
+		"playbooks",
+		"--json",
+	)
+	var validations []playbookpkg.ValidationResult
+	if err := json.Unmarshal([]byte(validateJSON), &validations); err != nil {
+		t.Fatalf("decode playbook validation: %v\n%s", err, validateJSON)
+	}
+	if len(validations) != 1 ||
+		validations[0].ID != "payment-unreachable" ||
+		validations[0].Queries != 2 {
+		t.Fatalf("unexpected validations: %+v", validations)
+	}
+	ingestOutput := runBinary(
+		t,
+		binary,
+		project,
+		os.Environ(),
+		"ingest",
+		"playbooks",
+		"--no-embeddings",
+	)
+	if !strings.Contains(ingestOutput, "1 indexed") {
+		t.Fatalf("unexpected playbook ingestion:\n%s", ingestOutput)
+	}
+	searchJSON := runBinary(
+		t,
+		binary,
+		project,
+		os.Environ(),
+		"search",
+		"--mode",
+		"lexical",
+		"--evidence-kind",
+		"query",
+		"--service",
+		"shop/checkout",
+		"--json",
+		"playbook-payment-errors",
+	)
+	var results []domain.SearchResult
+	if err := json.Unmarshal([]byte(searchJSON), &results); err != nil {
+		t.Fatalf("decode playbook query search: %v\n%s", err, searchJSON)
+	}
+	if len(results) == 0 ||
+		results[0].Path != "playbooks/payment-unreachable.opslens-playbook.yaml" ||
+		results[0].EvidenceKind != domain.EvidenceKindQuery ||
+		!strings.Contains(results[0].Content, "Query: playbook-payment-errors") {
+		t.Fatalf("unexpected playbook query results: %+v", results)
+	}
+}
 
 func TestOpsLensBinaryVersionMetadata(t *testing.T) {
 	repoRoot := repositoryRoot(t)

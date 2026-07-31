@@ -9,7 +9,8 @@ appropriate for a project.
 The following remain on the local machine unless a command explicitly selects
 some of their content for an OpenAI request:
 
-- Source files and runbooks, which remain authoritative on disk.
+- Source files, runbooks, and structured playbooks, which remain authoritative
+  on disk.
 - `.opslens/config.json`, containing provider URLs, model names, limits, and
   API-key environment-variable names.
 - `.opslens/opslens.db`, containing selected document chunks, returned
@@ -38,6 +39,17 @@ configured OpenAI embedding endpoint. The embedding request does not include the
 source path or line range. Returned vectors are stored locally in SQLite.
 
 `ingest --no-embeddings` is entirely local.
+
+For a structured playbook, ingestion also parses and validates the local YAML
+and projects embedded telemetry queries into the local query catalog. With
+embeddings enabled, the selected playbook chunks—including query expressions—
+are part of the plaintext sent for embedding. Ingestion never executes an
+embedded query.
+
+### `playbook validate`
+
+`playbook validate` reads and validates only matching local YAML files. It does
+not initialize a project, open the database, call a model, or execute telemetry.
 
 ### `search`
 
@@ -71,6 +83,7 @@ A model-backed investigation sends:
 - A bounded live query result, including compact representative logs, metric
   statistics, trace references, query provenance, and source URLs, when the
   agent invokes an optional telemetry tool.
+- Retrieved structured-playbook excerpts when runbook search selects them.
 
 The OpenAI Responses requests set `store: false`. This is a request setting, not
 a substitute for reviewing OpenAI's current service and retention terms.
@@ -114,6 +127,7 @@ use local-only modes when project policy does not permit provider processing.
 
 ```bash
 opslens init .
+opslens playbook validate playbooks
 opslens ingest runbooks --dry-run
 opslens ingest runbooks --no-embeddings
 opslens search --mode lexical "exact error text"

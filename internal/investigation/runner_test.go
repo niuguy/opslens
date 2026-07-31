@@ -114,6 +114,20 @@ func TestRunnerExecutesReadOnlyToolAndPersistsConversation(t *testing.T) {
 	}
 }
 
+func TestAgentInstructionsTreatPlaybooksAsGuidanceOnly(t *testing.T) {
+	for _, expected := range []string{
+		"InvestigationPlaybook",
+		"does not prove",
+		"Corroborate every",
+		"Never execute a playbook mitigation",
+		"approval decision to the user",
+	} {
+		if !strings.Contains(AgentInstructions, expected) {
+			t.Fatalf("agent instructions missing %q:\n%s", expected, AgentInstructions)
+		}
+	}
+}
+
 func TestRunnerIncludesLinkedIncidentContextWithoutClaimingItAsProof(t *testing.T) {
 	session, initial := runnerFixture()
 	session.IncidentID = "incident-1"

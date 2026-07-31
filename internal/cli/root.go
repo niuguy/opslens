@@ -23,6 +23,7 @@ import (
 	"github.com/niuguy/opslens/internal/ingest"
 	"github.com/niuguy/opslens/internal/investigation"
 	"github.com/niuguy/opslens/internal/model"
+	playbookpkg "github.com/niuguy/opslens/internal/playbook"
 	remediationpkg "github.com/niuguy/opslens/internal/remediation"
 	"github.com/niuguy/opslens/internal/retrieval"
 	storepkg "github.com/niuguy/opslens/internal/store"
@@ -68,6 +69,7 @@ requires an explicit "inv resolve" command before creating an incident or issue.
 		newInitCommand(),
 		newDoctorCommand(),
 		newIngestCommand(),
+		newPlaybookCommand(),
 		newSearchCommand(),
 		newAskCommand(),
 		newInvestigationCommand(),
@@ -79,6 +81,72 @@ requires an explicit "inv resolve" command before creating an incident or issue.
 		newEvaluationCommand(),
 	)
 	return root
+}
+
+func newPlaybookCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "playbook",
+		Short: "Validate portable OpsLens investigation playbooks",
+	}
+	cmd.AddCommand(newPlaybookValidateCommand())
+	return cmd
+}
+
+func newPlaybookValidateCommand() *cobra.Command {
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "validate [path]",
+		Short: "Validate OpsLens playbook YAML without calling a model",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cwd, err := os.Getwd()
+			if err != nil {
+				return err
+			}
+			root := cwd
+			if configuredRoot, findErr := config.FindRoot(cwd); findErr == nil {
+				root = configuredRoot
+			}
+			path := root
+			if len(args) == 1 {
+				path = args[0]
+			}
+			playbooks, err := playbookpkg.Discover(root, path)
+			if err != nil {
+				return err
+			}
+			if len(playbooks) == 0 {
+				return errors.New(
+					"no *.opslens-playbook.yaml or *.opslens-playbook.yml files found",
+				)
+			}
+			results := playbookpkg.ValidationResults(playbooks)
+			if outputJSON {
+				encoder := json.NewEncoder(cmd.OutOrStdout())
+				encoder.SetIndent("", "  ")
+				return encoder.Encode(results)
+			}
+			for _, result := range results {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"valid  %s  %s@%s  queries=%d\n",
+					result.Path,
+					result.ID,
+					result.Version,
+					result.Queries,
+				)
+			}
+			fmt.Fprintf(
+				cmd.OutOrStdout(),
+				"Validated %d %s.\n",
+				len(results),
+				plural(len(results), "playbook", "playbooks"),
+			)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	return cmd
 }
 
 func newEvaluationCommand() *cobra.Command {
@@ -1196,6 +1264,8 @@ func newIngestCommand() *cobra.Command {
 				OverlapLines: r.cfg.Ingestion.OverlapLines,
 				ExcludeDirs:  r.cfg.Ingestion.ExcludeDirs,
 				BatchSize:    batchSize,
+				WorkspaceID:  r.cfg.Catalog.WorkspaceID,
+				ProjectID:    r.cfg.Catalog.ProjectID,
 			}
 			if dryRun {
 				selection, err := ingest.Select(cmd.Context(), r.store, options)

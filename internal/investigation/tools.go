@@ -45,7 +45,7 @@ func NewReadOnlyTools(
 	return []AgentTool{
 		&lexicalSearchTool{
 			name:        "search_runbooks",
-			description: "Search indexed project documentation and runbooks for operational guidance. Returns evidence IDs, paths, line ranges, and bounded excerpts.",
+			description: "Search indexed project documentation and runbooks, including structured OpsLens InvestigationPlaybooks, for operational guidance. Use playbook triggers and investigation steps as a diagnostic plan, not as proof. Returns evidence IDs, paths, line ranges, and bounded excerpts.",
 			search: func(ctx context.Context, query string) ([]domain.SearchResult, error) {
 				return documents.LexicalSearch(ctx, query, agentSearchLimit)
 			},

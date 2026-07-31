@@ -1,6 +1,6 @@
 # OpsLens Continuation Plan
 
-Last updated: 2026-07-30
+Last updated: 2026-07-31
 
 This file is the handoff context for continuing OpsLens in a new Codex task or a
 fresh development session. Start by reading `README.md`, this file, and
@@ -278,7 +278,7 @@ opslens telemetry replay <jsonl> --service <key> --start <time> --end <time>
 opslens telemetry show <observation-id>
 ```
 
-## Release target: v0.1.0
+## Released: v0.1.0
 
 ### Product promise
 
@@ -534,8 +534,7 @@ Complete these remaining release milestones in order.
   follow-up, audit, and resolution.
 - [x] Release under the MIT License.
 - [x] Set the public repository/module path to `github.com/niuguy/opslens`.
-  The private GitHub repository is configured as `origin` and `main` is pushed;
-  repository visibility remains an explicit decision before a public release.
+  The repository is public, configured as `origin`, and `main` is pushed.
 - [x] Inject version, commit, and build date into the binary and require
   `opslens --version` to report `v0.1.0` for release artifacts.
 - [x] Add CI for formatting, vet, unit/integration/E2E tests, deterministic
@@ -595,15 +594,17 @@ release archives report v0.1.0 and have published checksums
 
 ### Release verdict
 
-The investigation engine, safe optional ingestion, local records, terminal UI,
-license, module identity, and packaging automation are implemented and well
-tested. Under the revised product promise, v0.1 is not ready to tag until the
-direct issue creation and incident-to-issue links plus zero-catalog onboarding
-acceptance are complete.
+OpsLens `v0.1.0` was published on 2026-07-31 from commit
+`4b35abad15dc616c27213081c3fc7b12e4367a5d`. GitHub Releases contains six
+CGo-free platform archives, checksums, and the generated Homebrew formula. The
+public `niuguy/homebrew-tap` installed and tested the macOS arm64 artifact
+successfully with `brew install niuguy/tap/opslens`.
 
-The repository is currently private and has no release tag or published
-artifacts. Visibility and final release-candidate verification remain explicit
-later gates. No hosted deployment is required.
+The release intentionally shipped before direct issue creation and explicit
+incident-to-issue links were implemented. Treat those unchecked lifecycle items
+above, together with the zero-catalog onboarding rewrite, as the leading v0.1.x
+follow-ups rather than retroactively describing the published tag as complete.
+No hosted deployment is required.
 
 ## Verification baseline
 
@@ -841,11 +842,10 @@ docs/releasing.md                    guarded v0.1 release procedure
 - The Anthropic agent adapter is intentionally deferred; OpenAI remains the only
   implemented model provider while the runner and durable trajectory stay
   provider-neutral.
-- Release automation exists, but no public artifacts have been published; signing
-  remains intentionally deferred.
-- The module path and private `origin` are `github.com/niuguy/opslens`, and
-  `main` has been pushed. Repository visibility, tagging, and artifact
-  publication remain explicit release actions.
+- Public GitHub and Homebrew release automation is operational; artifact signing
+  and SBOMs remain intentionally deferred.
+- The public module and `origin` are `github.com/niuguy/opslens`; `v0.1.0` and
+  `niuguy/homebrew-tap` are published.
 
 ## Post-v0.1 backlog: retrieval hardening
 
@@ -1293,8 +1293,9 @@ work without Docker or a server.
 
 - Add artifact signing and SBOMs after the first checksummed release workflow is
   stable.
-- Add package-manager distribution such as Homebrew only after the archive names
-  and upgrade path have been exercised.
+- Keep `niuguy/homebrew-tap` synchronized and exercise the upgrade path on every
+  release. Consider `homebrew/core` only after its public-interest and
+  maintenance requirements are met.
 - Keep the default build CGo-free until a measured vector-index requirement
   justifies native extensions.
 - Do not bundle model files in the executable. Use the configured OpenAI API

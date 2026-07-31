@@ -2,9 +2,9 @@
 
 OpsLens v0.1 uses GitHub Actions and a repository-owned Go packaging tool.
 The public module is `github.com/niuguy/opslens`, and the project is released
-under the MIT License. The local `origin` already points to the private
-`github.com/niuguy/opslens` repository and `main` has been pushed. Decide and
-confirm the intended repository visibility before publishing the first tag.
+under the MIT License. The public `github.com/niuguy/opslens` repository and
+`niuguy/homebrew-tap` published `v0.1.0` on 2026-07-31. This document is the
+repeatable process for subsequent releases.
 
 The packaging tool checks the confirmed module against `go.mod` and refuses to
 run without `LICENSE`.
@@ -133,11 +133,13 @@ verification, derives module identity from the GitHub repository, builds all
 archives, verifies checksums and the Linux binary metadata, and publishes the
 tag through GitHub Releases.
 
-After the preflight passes:
+After the preflight passes, choose a new semantic version; published tags are
+immutable:
 
 ```bash
-git tag -a v0.1.0 -m "OpsLens v0.1.0"
-git push origin v0.1.0
+version=v0.1.1
+git tag -a "$version" -m "OpsLens $version"
+git push origin "$version"
 ```
 
 ## Homebrew publication

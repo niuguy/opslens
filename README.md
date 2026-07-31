@@ -11,6 +11,17 @@ The v0.1 release is designed for one operator working in one project. It ships
 as a single CGo-free Go binary, stores durable state in project-local SQLite,
 and uses OpenAI for embeddings and investigation reasoning.
 
+## Install
+
+Install the latest stable release with Homebrew on macOS or Linux:
+
+```bash
+brew install niuguy/tap/opslens
+```
+
+Release archives and checksums remain available from GitHub Releases for manual
+installation.
+
 ## Three-command quickstart
 
 Set the API key, enter the project, then initialize, ingest, and investigate:

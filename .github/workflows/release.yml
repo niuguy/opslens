@@ -60,6 +60,7 @@ jobs:
               exit 1
               ;;
           esac
+          ruby -c dist/release/opslens.rb
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

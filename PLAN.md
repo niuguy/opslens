@@ -228,6 +228,9 @@ Implemented and verified:
   build date, explicit public module identity, README, license, and an empty
   output directory. It creates deterministic macOS/Linux tarballs and Windows
   zip files for amd64/arm64 plus sorted SHA-256 checksums.
+- Deterministic Homebrew formula generation from the same release archives and
+  SHA-256 values, targeting the public `niuguy/homebrew-tap` while OpsLens is too
+  new for `homebrew/core`.
 - GitHub CI definitions cover formatting, vet, all tests, deterministic
   investigation evaluation, demo verification, native CGo-free build, and all
   six cross-compilation targets. A tag workflow repeats verification and
@@ -585,8 +588,8 @@ release archives report v0.1.0 and have published checksums
 - Retrieval benchmark-driven vector-index replacement.
 - Priority, assignment, due dates, issue reopening, external issue export, and
   bidirectional Jira/GitHub synchronization.
-- Full Recall@k/MRR/live-model evaluation, release
-  signing, SBOMs, Homebrew, and other package-manager automation.
+- Full Recall@k/MRR/live-model evaluation, release signing, SBOMs,
+  `homebrew/core` submission, and other package-manager automation.
 - Language-aware source chunking, session archival, and long-session
   summarization.
 

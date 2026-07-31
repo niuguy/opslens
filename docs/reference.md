@@ -257,6 +257,22 @@ A failed check produces both the JSON report and a non-zero exit for CI. Pass
 `--allow-failures` when inspecting a failing report interactively. This is a
 golden-trajectory conformance suite; it does not call or measure a live model.
 
+## Structured playbooks
+
+Structured playbooks can provide the diagnostic procedure and selected query
+definitions together. Validate them locally before ingestion:
+
+```bash
+opslens playbook validate playbooks
+opslens playbook validate playbooks/payment-unreachable.opslens-playbook.yaml --json
+opslens ingest playbooks
+```
+
+Validation requires neither `opslens init` nor an API key. Ingestion indexes the
+source YAML and reconciles its embedded telemetry queries into the same scoped
+catalog used by live investigation tools. The source format is documented in
+[the OpsLens playbook specification](playbook-spec.md).
+
 ## Service, signal, and query catalog
 
 Add `opslens.catalog.json` to the project root:
@@ -622,6 +638,7 @@ tests cover vector and hybrid behaviour.
 ```text
 opslens init [directory]       Create config, database, and schema
 opslens doctor                 Check SQLite, OpenAI credentials, and model access
+opslens playbook validate      Validate structured playbook YAML locally
 opslens ingest [path]          Incrementally ingest supported files
 opslens search <query>         Run lexical, vector, or hybrid retrieval
 opslens ask <question>         Generate a cited answer through the OpenAI API

@@ -3,11 +3,24 @@
 OpsLens is a local-first incident investigation CLI. Give it a symptom, exact
 error, alert, or log dump; it retrieves project evidence, runs bounded read-only
 tools, opens an iterative terminal chat, returns cited findings, and preserves
-the investigation for follow-up.
+the investigation for follow-up. Teams can optionally keep versioned OpsLens
+playbooks beside their code so the same diagnostic intent, evidence queries,
+mitigation safeguards, and source attribution are available during an incident.
 
 The v0.1 release is designed for one operator working in one project. It ships
 as a single CGo-free Go binary, stores durable state in project-local SQLite,
 and uses OpenAI for embeddings and investigation reasoning.
+
+## Install
+
+Install the latest stable release with Homebrew on macOS or Linux:
+
+```bash
+brew install niuguy/tap/opslens
+```
+
+Release archives and checksums remain available from GitHub Releases for manual
+installation.
 
 ## Three-command quickstart
 
@@ -44,6 +57,28 @@ opslens ingest runbooks --dry-run
 Sensitive paths such as `.env*`, credentials, private keys, databases, binaries,
 and archives are denied by default. Add a root `.opslensignore` for
 project-specific exclusions.
+
+## Structured playbooks (optional)
+
+OpsLens defines an open, versioned YAML format for investigation playbooks.
+Validate a playbook locally—even before `opslens init`—then ingest it like any
+other selected project evidence:
+
+```bash
+opslens playbook validate playbooks
+opslens ingest playbooks --dry-run
+opslens ingest playbooks
+```
+
+Files use the suffix `.opslens-playbook.yaml` or `.opslens-playbook.yml`.
+Embedded PromQL, LogQL, TraceQL, and Jaeger queries become governed query
+definitions in the optional catalog. The agent treats steps as guidance, not
+proof, corroborates them with current or historical evidence, and never executes
+a mitigation. Existing runbooks can remain Markdown and be converted
+incrementally.
+
+See the [playbook format and conversion guide](docs/playbook-spec.md) and the
+[demo playbook](examples/demo/playbooks/payment-unreachable.opslens-playbook.yaml).
 
 ## Continue and decide the outcome
 
@@ -170,6 +205,7 @@ opslens inv --record-only < error.log
 ## Guides
 
 - [Investigation workflow](docs/investigation.md)
+- [OpsLens playbook format](docs/playbook-spec.md)
 - [Local and OpenAI data boundary](docs/data-boundary.md)
 - [Advanced catalog, telemetry, incident, and command reference](docs/reference.md)
 - [Architecture and future MongoDB boundary](docs/architecture.md)

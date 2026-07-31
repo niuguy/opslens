@@ -23,6 +23,20 @@ can still use lexical runbook search.
 Run `opslens doctor` to verify the local database, credential, and configured
 models before an incident.
 
+Structured OpsLens playbooks are optional, versioned project evidence. Teams can
+validate them without initialization or a model call:
+
+```bash
+opslens playbook validate playbooks
+```
+
+When ingested, their investigation steps are searchable and embedded telemetry
+queries join the optional query catalog. The agent uses a matching playbook as a
+diagnostic plan, not as evidence that its expected cause is present. It must
+corroborate findings with retrieved documents, history, or a bounded live query.
+Mitigations remain advisory and require an explicit operator approval outside
+the agent. See [the playbook specification](playbook-spec.md).
+
 ## Start with what you have
 
 Pass a symptom or exact error directly:
@@ -83,6 +97,7 @@ cannot be used to change an existing session's association.
 The agent can call only registered read-only tools:
 
 - Search indexed runbooks and selected source.
+- Use a matching structured playbook as a source-backed diagnostic plan.
 - Search the optional service/signal/query catalog.
 - Search prior local incidents, issues, and compact observations.
 - Inspect one stored compact observation.
@@ -106,8 +121,8 @@ query. This protection is scoped to one user-triggered reasoning run. A later
 follow-up starts a new run and may intentionally repeat a retrieval or refresh a
 telemetry query.
 
-The agent cannot execute remediation, change infrastructure, create incidents,
-or create issues.
+The agent cannot execute remediation, including structured-playbook
+mitigations, change infrastructure, create incidents, or create issues.
 
 ## Follow up without losing context
 

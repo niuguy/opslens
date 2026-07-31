@@ -1,0 +1,114 @@
+apiVersion: opslens.playbook/v1alpha1
+kind: InvestigationPlaybook
+metadata:
+  id: payment-unreachable
+  title: Payment service unreachable
+  version: 1.0.0
+  description: Investigate checkout failures caused by payment-service reachability.
+  owners:
+    - checkout-team
+  tags:
+    - checkout
+    - payments
+    - dependency
+  lastReviewed: "2026-07-30"
+spec:
+  services:
+    - shop/checkout
+    - shop/payment
+  triggers:
+    alerts:
+      - CheckoutPaymentFailuresHigh
+    errors:
+      - payment request failed
+      - "rpc error: code = Unavailable"
+      - connection refused
+    symptoms:
+      - Checkout cannot complete payment
+      - Payment requests are unavailable
+  prerequisites:
+    - Confirm the smallest relevant incident time window.
+    - Confirm whether checkout, payment, or both changed recently.
+  evidence:
+    - id: playbook-payment-errors
+      kind: log
+      service: shop/checkout
+      purpose: Confirm payment connection failures and representative error details.
+      query:
+        language: logql
+        provider: loki
+        expression: '{service_name="checkout"} |= "payment request failed"'
+      supports:
+        - Checkout is failing while calling payment.
+      contradicts:
+        - Checkout logs contain no payment failures during the incident window.
+    - id: playbook-payment-failure-rate
+      kind: metric
+      service: shop/checkout
+      purpose: Measure whether checkout payment failures increased.
+      query:
+        language: promql
+        provider: prometheus
+        expression: sum(rate(checkout_payment_failures_total[5m]))
+      supports:
+        - The payment failure rate is elevated during the incident.
+    - id: payment-address
+      kind: document
+      service: shop/checkout
+      purpose: Find the expected PAYMENT_SERVICE_ADDR and service-discovery endpoint.
+    - id: similar-incidents
+      kind: history
+      service: shop/checkout
+      purpose: Find earlier incidents with the same error or endpoint failure.
+  investigation:
+    - id: establish-impact
+      instruction: Confirm the exact checkout symptom, affected users, and incident window.
+      evidenceRefs:
+        - playbook-payment-failure-rate
+    - id: confirm-failure
+      instruction: Inspect representative checkout errors without treating repeated lines as independent causes.
+      evidenceRefs:
+        - playbook-payment-errors
+    - id: verify-endpoint
+      instruction: Compare PAYMENT_SERVICE_ADDR with the expected payment service name and port.
+      evidenceRefs:
+        - payment-address
+    - id: compare-history
+      instruction: Check whether a prior incident established the same failure mechanism.
+      evidenceRefs:
+        - similar-incidents
+    - id: separate-fact-from-hypothesis
+      instruction: State whether payment process health, DNS, routing, and endpoint configuration are proven, contradicted, or still unknown.
+      evidenceRefs:
+        - playbook-payment-errors
+        - playbook-payment-failure-rate
+        - payment-address
+        - similar-incidents
+  mitigations:
+    - id: restore-payment
+      action: Restore the payment service if its process is confirmed unhealthy.
+      risk: Restarting or replacing payment capacity can interrupt in-flight requests.
+      requiresApproval: true
+      validation:
+        - Confirm the payment process is healthy.
+        - Confirm a checkout test purchase succeeds.
+        - Confirm payment failures return to baseline.
+      rollback:
+        - Restore the previous payment deployment if the replacement remains unhealthy.
+    - id: correct-payment-address
+      action: Restore the last known-good PAYMENT_SERVICE_ADDR when the configured endpoint is confirmed incorrect.
+      risk: An incorrect configuration change can direct production traffic to the wrong payment endpoint.
+      requiresApproval: true
+      validation:
+        - Confirm checkout resolves and reaches the intended payment endpoint.
+        - Confirm a checkout test purchase succeeds.
+        - Confirm payment failures return to baseline.
+      rollback:
+        - Reapply the previous endpoint value if recovery validation fails.
+  escalation:
+    - Escalate to the payment owner when payment health cannot be verified.
+    - Escalate to the platform owner when DNS or network routing remains unproven.
+  completion:
+    - Record the confirmed cause or state that it remains unknown.
+    - Record the approved mitigation and its validation evidence.
+    - Create follow-up work for any unsafe temporary mitigation.

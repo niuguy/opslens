@@ -44,6 +44,34 @@ corpora make the exact scan too slow.
 The domain package contains backend-neutral records. No CLI command constructs
 SQL directly.
 
+## Structured investigation playbooks
+
+OpsLens playbooks are checked-in YAML source, not database-authored procedures:
+
+```text
+*.opslens-playbook.yaml
+        ├── strict v1alpha1 validation
+        ├── searchable document chunks with path/line citations
+        └── embedded telemetry queries
+                    ↓
+          source-scoped QueryDefinition projection
+                    ↓
+       catalog-first read-only investigation tools
+```
+
+`internal/playbook` owns parsing and semantic validation independently of the
+CLI, storage, and model. Unknown fields are rejected. The format separates
+triggers, requested evidence, investigation steps, advisory mitigations,
+escalation, and completion criteria. Every mitigation must declare risk,
+validation, rollback, and `requiresApproval: true`.
+
+The agent treats a playbook as a diagnostic plan rather than proof. It must
+corroborate a playbook-guided hypothesis with current or historical evidence,
+and it cannot execute mitigations. The YAML and its Git history remain
+authoritative; SQLite stores rebuildable chunks and query projections. A future
+MongoDB store can persist the same parsed metadata and projections without
+changing the format or agent contract.
+
 ## Service and telemetry context
 
 OpsLens first builds a static catalog of services and operational signals from
@@ -60,9 +88,10 @@ Source-scoped catalog reconciliation
 SQLite locally / MongoDB when shared
 ```
 
-The implemented inputs are a strict, versioned `opslens.catalog.json` manifest
-and checked-in Prometheus alerting/recording rule files. Workspace and project
-scope come from local configuration so checked-in sources remain portable.
+The implemented inputs are a strict, versioned `opslens.catalog.json` manifest,
+checked-in Prometheus alerting/recording rule files, and telemetry queries
+embedded in validated OpsLens playbooks. Workspace and project scope come from
+local configuration so checked-in sources remain portable.
 `catalog build` converts the manifest into deterministic backend-neutral
 identities. `catalog import-prometheus` extracts one signal and one PromQL query
 definition per rule while preserving its YAML line range. Reprocessing either

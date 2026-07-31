@@ -131,6 +131,72 @@ func TestTargetEnvironmentOverridesBuildTarget(t *testing.T) {
 	}
 }
 
+func TestWriteHomebrewFormulaUsesReleaseArchives(t *testing.T) {
+	root := t.TempDir()
+	version := "0.1.0"
+	var artifacts []string
+	for _, target := range []string{
+		"darwin_amd64",
+		"darwin_arm64",
+		"linux_amd64",
+		"linux_arm64",
+	} {
+		name := "opslens_" + version + "_" + target + ".tar.gz"
+		path := filepath.Join(root, name)
+		writeReleaseFixture(t, root, name, "archive "+target+"\n")
+		artifacts = append(artifacts, path)
+	}
+	formulaPath := filepath.Join(root, "opslens.rb")
+	config := releaseConfig{
+		version:      "v" + version,
+		publicModule: "github.com/niuguy/opslens",
+	}
+	if err := writeHomebrewFormula(formulaPath, config, artifacts); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(formulaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	formula := string(data)
+	for _, expected := range []string{
+		`class Opslens < Formula`,
+		`version "0.1.0"`,
+		`license "MIT"`,
+		`on_macos do`,
+		`on_linux do`,
+		`on_arm do`,
+		`on_intel do`,
+		`opslens_0.1.0_darwin_arm64.tar.gz`,
+		`opslens_0.1.0_linux_amd64.tar.gz`,
+		`assert_match "opslens v#{version}"`,
+	} {
+		if !strings.Contains(formula, expected) {
+			t.Fatalf("formula missing %q:\n%s", expected, formula)
+		}
+	}
+	for _, artifact := range artifacts {
+		checksum, err := fileChecksum(artifact)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(formula, checksum) != 1 {
+			t.Fatalf("formula does not contain one checksum %s:\n%s", checksum, formula)
+		}
+	}
+}
+
+func TestWriteHomebrewFormulaRequiresGitHubModule(t *testing.T) {
+	err := writeHomebrewFormula(
+		filepath.Join(t.TempDir(), "opslens.rb"),
+		releaseConfig{version: "v0.1.0", publicModule: "example.com/opslens"},
+		nil,
+	)
+	if err == nil || !strings.Contains(err.Error(), "github.com/owner/repository") {
+		t.Fatalf("unexpected module validation result: %v", err)
+	}
+}
+
 func writeReleaseFixture(
 	t *testing.T,
 	root string,

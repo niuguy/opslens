@@ -1,6 +1,6 @@
 # OpsLens Continuation Plan
 
-Last updated: 2026-07-29
+Last updated: 2026-07-30
 
 This file is the handoff context for continuing OpsLens in a new Codex task or a
 fresh development session. Start by reading `README.md`, this file, and
@@ -50,6 +50,15 @@ Implemented and verified:
   human-readable and JSON `ingest --dry-run` decisions that make sensitive,
   ignored, unchanged, oversized, invalid, and unsupported files visible without
   writing the index or calling a model.
+- Strict, versioned `opslens.playbook/v1alpha1` investigation-playbook YAML with
+  standalone local validation, JSON Schema, semantic safety rules, and a
+  documented conversion path from existing runbooks.
+- Structured-playbook ingestion as cited document evidence plus source-scoped
+  projection of embedded PromQL, LogQL, TraceQL, and Jaeger queries into the
+  existing optional catalog. The agent treats playbooks as guidance rather than
+  proof and is explicitly forbidden from executing their mitigations.
+- Demo, unit, CLI integration, built-binary E2E, and smoke-test coverage for the
+  structured payment-unreachable playbook.
 - Sample checkout/payment project.
 - Unit, SQLite integration, fake-OpenAI, and sample smoke tests.
 - In-process CLI integration and built-binary end-to-end OpenAI workflow tests.
@@ -219,6 +228,9 @@ Implemented and verified:
   build date, explicit public module identity, README, license, and an empty
   output directory. It creates deterministic macOS/Linux tarballs and Windows
   zip files for amd64/arm64 plus sorted SHA-256 checksums.
+- Deterministic Homebrew formula generation from the same release archives and
+  SHA-256 values, targeting the public `niuguy/homebrew-tap` while OpsLens is too
+  new for `homebrew/core`.
 - GitHub CI definitions cover formatting, vet, all tests, deterministic
   investigation evaluation, demo verification, native CGo-free build, and all
   six cross-compilation targets. A tag workflow repeats verification and
@@ -237,6 +249,7 @@ Current commands:
 ```text
 opslens init [directory]
 opslens doctor
+opslens playbook validate [path] [--json]
 opslens ingest [path] [--dry-run] [--json]
 opslens search <query>
 opslens ask <question>
@@ -357,6 +370,7 @@ opslens inv "paste the symptom or exact error here"
 Optional project evidence can be added before or after the first investigation:
 
 ```bash
+opslens playbook validate playbooks
 opslens ingest runbooks --dry-run
 opslens ingest runbooks
 ```
@@ -391,6 +405,32 @@ but manual `opslens.catalog.json` construction is not a v0.1 prerequisite.
   investigation that can continue from supplied evidence, runbooks, or history.
 - Preserve the backend-neutral records and reconciliation code for later shared
   MongoDB use; demote the setup, not the architectural boundary.
+
+### Structured playbook policy
+
+The OpsLens playbook format is optional enrichment for v0.1, not another
+onboarding prerequisite. Its product value is portability: a team can keep
+ordinary Markdown runbooks, adopt the structured format for one high-value
+failure mode, and convert the rest incrementally.
+
+- Keep the canonical format checked into Git with
+  `apiVersion: opslens.playbook/v1alpha1` and
+  `kind: InvestigationPlaybook`.
+- Require explicit triggers, investigation steps, ownership, version, and review
+  date. Keep evidence requests, telemetry queries, escalation, and completion
+  criteria optional where the procedure does not need them.
+- Require every mitigation to state risk, validation, rollback, and
+  `requiresApproval: true`; the investigation agent remains read-only.
+- Treat steps and hypotheses as guidance. Only current or historical evidence
+  can support an incident finding.
+- Reuse the existing `QueryDefinition` projection and catalog-first live-query
+  controls instead of creating a second telemetry execution path.
+- Keep the YAML source authoritative. SQLite and future MongoDB records are
+  rebuildable projections identified by project, source path, playbook ID,
+  version, and content hash.
+- Defer a remote registry, team review workflow, automatic free-form conversion,
+  and adapters for other playbook standards until adoption shows which
+  interoperability work matters.
 
 ### Required work before tagging v0.1.0
 
@@ -536,6 +576,9 @@ release archives report v0.1.0 and have published checksums
   as a supported onboarding path. Existing adapters remain preview features.
 - A mandatory OpsLens-owned service/signal catalog. Existing catalog and saved
   query support remains optional preview enrichment.
+- A hosted playbook registry, automated playbook generation/conversion, and
+  multi-user review/approval workflow. The checked-in v1alpha1 format and local
+  validation can ship as optional enrichment.
 - MongoDB and shared/multi-user deployments.
 - Paging, escalation policies, responder roles, chat-channel automation,
   stakeholder updates, configurable incident workflows, and collaborative
@@ -545,8 +588,8 @@ release archives report v0.1.0 and have published checksums
 - Retrieval benchmark-driven vector-index replacement.
 - Priority, assignment, due dates, issue reopening, external issue export, and
   bidirectional Jira/GitHub synchronization.
-- Full Recall@k/MRR/live-model evaluation, release
-  signing, SBOMs, Homebrew, and other package-manager automation.
+- Full Recall@k/MRR/live-model evaluation, release signing, SBOMs,
+  `homebrew/core` submission, and other package-manager automation.
 - Language-aware source chunking, session archival, and long-session
   summarization.
 
@@ -679,16 +722,19 @@ Expected answer: identify payment-service reachability or
    summary, representative errors, metric statistics, and source links.
 3. Source files remain authoritative in Git. SQLite stores selected searchable
    chunks with path, hash, and line ranges.
-4. Lexical search is important for exact errors, identifiers, symbols, routes,
+4. Structured playbooks remain portable, versioned source. Their database
+   records and query definitions are rebuildable projections; playbook guidance
+   never substitutes for observed evidence.
+5. Lexical search is important for exact errors, identifiers, symbols, routes,
    configuration keys, and environment variables.
-5. Vector search is important for intent and conceptual questions.
-6. Rank fusion belongs in `internal/retrieval`, not the CLI.
-7. Model APIs belong in `internal/model`; storage must not call models directly.
-8. Keep provider and storage interfaces small so SQLite, MongoDB, OpenAI, and
+6. Vector search is important for intent and conceptual questions.
+7. Rank fusion belongs in `internal/retrieval`, not the CLI.
+8. Model APIs belong in `internal/model`; storage must not call models directly.
+9. Keep provider and storage interfaces small so SQLite, MongoDB, OpenAI, and
    future providers can be replaced independently.
-9. Exact vector scanning is acceptable for the MVP. Benchmark before introducing
+10. Exact vector scanning is acceptable for the MVP. Benchmark before introducing
    `sqlite-vec` or SQLite Vec1.
-10. Any future scenario command execution must use explicit argument arrays,
+11. Any future scenario command execution must use explicit argument arrays,
     never shell interpolation, and require deliberate user authorization.
 
 ## Code map
@@ -704,6 +750,7 @@ internal/domain/investigation.go    answer provenance and evidence references
 internal/domain/remediation.go      typed issues and investigation resolution
 internal/chunk/chunk.go              deterministic chunking
 internal/ingest/ingest.go            file discovery and incremental ingestion
+internal/playbook/                    structured playbook parsing and validation
 internal/incident/service.go         incident update/note application lifecycle
 internal/investigation/              evidence assembly, agent runner, and tools
 internal/tui/investigation/          Bubble Tea investigation conversation UI
@@ -728,12 +775,14 @@ internal/telemetry/jaeger/source.go  bounded stable-v3 trace-summary search
 internal/telemetry/query/service.go  reusable cataloged live-query orchestration
 eval/investigations.json             versioned golden investigation trajectories
 examples/demo/                       checkout/payment sample project
+schemas/opslens-playbook-v1alpha1.schema.json  public playbook JSON Schema
 scripts/verify-demo.sh               deterministic end-to-end smoke test
 scripts/release/                      deterministic cross-platform packager
 .github/workflows/ci.yml              release verification and cross-build CI
 .github/workflows/release.yml         guarded tag publication workflow
 docs/architecture.md                 architecture and MongoDB boundary
 docs/investigation.md                supported v0.1 investigation workflow
+docs/playbook-spec.md                v1alpha1 playbook and conversion contract
 docs/data-boundary.md                exact local and OpenAI request boundaries
 docs/reference.md                    optional catalog/telemetry/command reference
 docs/releasing.md                    guarded v0.1 release procedure
@@ -749,6 +798,9 @@ docs/releasing.md                    guarded v0.1 release procedure
 - The public quickstart still presents ingestion as required enrichment, and the
   advanced manifest/catalog workflow is more prominent than the revised
   zero-catalog daily-use promise permits.
+- Structured playbooks have no automated Markdown/import conversion, branching
+  step semantics, hosted registry, or multi-user review workflow. v1alpha1 is
+  intentionally a small, checked-in investigation contract.
 - Deleted or renamed source files are not pruned from the index.
 - `.gitignore` is not parsed and Git tracked/untracked state is not considered.
   `.opslensignore` supports the common patterns documented in the README, but is
@@ -928,9 +980,10 @@ when their confidence and maintenance burden are visible:
 1. Prometheus rules and alert definitions.
 2. OpenTelemetry Collector and service configuration.
 3. Dashboard and checked-in PromQL/LogQL/TraceQL definitions.
-4. Existing Backstage or other service-catalog descriptors when configured.
-5. An optional OpsLens project/service manifest for missing local context.
-6. Conservative source-code extraction for known logging, metric, and tracing
+4. Validated OpsLens playbooks with source-backed evidence requests and queries.
+5. Existing Backstage or other service-catalog descriptors when configured.
+6. An optional OpsLens project/service manifest for missing local context.
+7. Conservative source-code extraction for known logging, metric, and tracing
    APIs, always retaining confidence and source references.
 
 Never infer a production fact solely from a source-code match. The catalog should
@@ -1166,6 +1219,7 @@ Use typed source-of-truth collections:
 ```text
 projects                 workspace and repository configuration
 documents / chunks       existing documentation and code evidence
+playbook_revisions        parsed metadata and source-hashed playbook revisions
 incidents                 incident lifecycle and conclusions
 incident_notes            append-only response facts, decisions, and actions
 remediation_issues        bugs, tasks, follow-ups, or external issue references
@@ -1212,13 +1266,17 @@ measurements justify it.
    explicit, retryable indexing job.
 8. Implement lexical retrieval with MongoDB Search and semantic retrieval with
    MongoDB Vector Search, including mandatory tenant prefilters.
-9. Add optional catalog reconciliation and observation-window capabilities only
+9. Add a source-hashed playbook-revision projection and conformance fixtures
+   using the same parser, validation rules, query reconciliation, and Git
+   provenance as SQLite. Do not make MongoDB-authored playbooks authoritative
+   without a separately designed shared-authoring workflow.
+10. Add optional catalog reconciliation and observation-window capabilities only
    after the core management conformance suite passes.
-10. Initially keep reciprocal-rank fusion in Go to preserve identical behaviour
+11. Initially keep reciprocal-rank fusion in Go to preserve identical behaviour
    across backends.
-11. Add native `$rankFusion` and reranking only as capability-gated strategies
-   where the selected deployment supports them.
-12. Run the same lifecycle and evaluation corpus against SQLite and MongoDB and
+12. Add native `$rankFusion` and reranking only as capability-gated strategies
+    where the selected deployment supports them.
+13. Run the same lifecycle and evaluation corpus against SQLite and MongoDB and
     compare lifecycle correctness, tenant isolation, recall, citation accuracy,
     ingestion time, freshness, p95 latency, storage, and operational complexity.
 

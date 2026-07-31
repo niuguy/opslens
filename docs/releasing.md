@@ -140,5 +140,29 @@ git tag -a v0.1.0 -m "OpsLens v0.1.0"
 git push origin v0.1.0
 ```
 
-Release signing, SBOMs, attestations, and package-manager publication remain
-post-v0.1 work.
+## Homebrew publication
+
+The release packager writes `opslens.rb` from the same architecture-specific
+archives and SHA-256 values uploaded to GitHub Releases. The public
+`niuguy/homebrew-tap` repository copies that generated formula into
+`Formula/opslens.rb`, after which users install with:
+
+```bash
+brew install niuguy/tap/opslens
+```
+
+The tap's update workflow reads only the latest public GitHub Release and uses
+its own repository-scoped `GITHUB_TOKEN`; the OpsLens repository does not need a
+cross-repository personal access token. For a release, publish the GitHub
+Release first, dispatch the tap update, then run:
+
+```bash
+brew update
+brew reinstall niuguy/tap/opslens
+brew test niuguy/tap/opslens
+opslens --version
+```
+
+Release signing, SBOMs, attestations, and submission to `homebrew/core` remain
+future work. Keep the third-party tap until OpsLens meets Homebrew's public
+notability and maintenance requirements.

@@ -219,7 +219,12 @@ func packageRelease(config releaseConfig) error {
 	if err := writeChecksums(checksums, artifacts); err != nil {
 		return err
 	}
+	formula := filepath.Join(work, "opslens.rb")
+	if err := writeHomebrewFormula(formula, config, artifacts); err != nil {
+		return err
+	}
 	artifacts = append(artifacts, checksums)
+	artifacts = append(artifacts, formula)
 
 	if err := os.MkdirAll(config.outputDir, 0o755); err != nil {
 		return err
@@ -232,6 +237,120 @@ func packageRelease(config releaseConfig) error {
 		fmt.Println(target)
 	}
 	return nil
+}
+
+func writeHomebrewFormula(
+	path string,
+	config releaseConfig,
+	artifacts []string,
+) error {
+	moduleParts := strings.Split(config.publicModule, "/")
+	if len(moduleParts) != 3 || moduleParts[0] != "github.com" {
+		return fmt.Errorf(
+			"Homebrew publication requires a github.com/owner/repository module, got %q",
+			config.publicModule,
+		)
+	}
+	version := strings.TrimPrefix(config.version, "v")
+	checksums := make(map[string]string, len(artifacts))
+	for _, artifact := range artifacts {
+		name := filepath.Base(artifact)
+		checksum, err := fileChecksum(artifact)
+		if err != nil {
+			return err
+		}
+		checksums[name] = checksum
+	}
+	archive := func(goos, goarch string) (string, string, error) {
+		name := fmt.Sprintf(
+			"opslens_%s_%s_%s.tar.gz",
+			version,
+			goos,
+			goarch,
+		)
+		checksum, found := checksums[name]
+		if !found {
+			return "", "", fmt.Errorf(
+				"Homebrew archive %q is missing from the release",
+				name,
+			)
+		}
+		url := fmt.Sprintf(
+			"https://github.com/%s/%s/releases/download/%s/%s",
+			moduleParts[1],
+			moduleParts[2],
+			config.version,
+			name,
+		)
+		return url, checksum, nil
+	}
+	darwinArmURL, darwinArmSum, err := archive("darwin", "arm64")
+	if err != nil {
+		return err
+	}
+	darwinIntelURL, darwinIntelSum, err := archive("darwin", "amd64")
+	if err != nil {
+		return err
+	}
+	linuxArmURL, linuxArmSum, err := archive("linux", "arm64")
+	if err != nil {
+		return err
+	}
+	linuxIntelURL, linuxIntelSum, err := archive("linux", "amd64")
+	if err != nil {
+		return err
+	}
+
+	content := fmt.Sprintf(`class Opslens < Formula
+  desc "Local-first operational incident investigation CLI"
+  homepage "https://github.com/%s/%s"
+  version "%s"
+  license "MIT"
+
+  on_macos do
+    on_arm do
+      url "%s"
+      sha256 "%s"
+    end
+    on_intel do
+      url "%s"
+      sha256 "%s"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "%s"
+      sha256 "%s"
+    end
+    on_intel do
+      url "%s"
+      sha256 "%s"
+    end
+  end
+
+  def install
+    bin.install "opslens"
+  end
+
+  test do
+    assert_match "opslens v#{version}", shell_output("#{bin}/opslens --version")
+  end
+end
+`,
+		moduleParts[1],
+		moduleParts[2],
+		version,
+		darwinArmURL,
+		darwinArmSum,
+		darwinIntelURL,
+		darwinIntelSum,
+		linuxArmURL,
+		linuxArmSum,
+		linuxIntelURL,
+		linuxIntelSum,
+	)
+	return os.WriteFile(path, []byte(content), 0o644)
 }
 
 func buildTarget(

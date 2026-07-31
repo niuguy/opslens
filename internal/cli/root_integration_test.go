@@ -17,6 +17,7 @@ import (
 	incidentpkg "github.com/niuguy/opslens/internal/incident"
 	"github.com/niuguy/opslens/internal/ingest"
 	"github.com/niuguy/opslens/internal/investigation"
+	playbookpkg "github.com/niuguy/opslens/internal/playbook"
 	storesqlite "github.com/niuguy/opslens/internal/store/sqlite"
 	"github.com/niuguy/opslens/internal/testutil"
 )
@@ -917,6 +918,161 @@ func TestCLIIntegrationOpenAIWorkflow(t *testing.T) {
 	counts := fakeOpenAI.Counts()
 	if counts.Models != 1 || counts.Embeddings != 4 || counts.Responses != 5 {
 		t.Fatalf("unexpected OpenAI request counts: %+v", counts)
+	}
+}
+
+func TestCLIIntegrationStructuredPlaybookValidationAndIngestion(t *testing.T) {
+	project := t.TempDir()
+	runCLICommand(t, "init", project)
+	chdirForTest(t, project)
+	path := filepath.Join(
+		project,
+		"playbooks",
+		"database-pool.opslens-playbook.yaml",
+	)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`apiVersion: opslens.playbook/v1alpha1
+kind: InvestigationPlaybook
+metadata:
+  id: database-pool-exhausted
+  title: Database connection pool exhausted
+  version: 1.0.0
+  owners:
+    - api-team
+  lastReviewed: "2026-07-30"
+spec:
+  services:
+    - prod/api
+  triggers:
+    errors:
+      - connection pool exhausted
+  evidence:
+    - id: database-pool-usage
+      kind: metric
+      service: prod/api
+      purpose: Measure active database connections.
+      query:
+        language: promql
+        expression: sum(api_database_connections_active)
+  investigation:
+    - id: measure-pool
+      instruction: Compare active connections with the configured pool limit.
+      evidenceRefs:
+        - database-pool-usage
+  mitigations:
+    - id: reduce-load
+      action: Reduce non-critical database traffic.
+      risk: Throttling can delay background work.
+      requiresApproval: true
+      validation:
+        - Confirm connection usage falls below the limit.
+      rollback:
+        - Restore background traffic gradually after recovery.
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	validateJSON := runCLICommand(
+		t,
+		"playbook",
+		"validate",
+		"playbooks",
+		"--json",
+	)
+	var validations []playbookpkg.ValidationResult
+	if err := json.Unmarshal([]byte(validateJSON), &validations); err != nil {
+		t.Fatalf("decode playbook validation: %v\n%s", err, validateJSON)
+	}
+	if len(validations) != 1 ||
+		validations[0].ID != "database-pool-exhausted" ||
+		validations[0].Queries != 1 {
+		t.Fatalf("unexpected playbook validation: %+v", validations)
+	}
+
+	output := runCLICommand(
+		t,
+		"ingest",
+		"playbooks",
+		"--no-embeddings",
+	)
+	if !strings.Contains(output, "1 indexed") {
+		t.Fatalf("unexpected playbook ingestion output:\n%s", output)
+	}
+	queryOutput := runCLICommand(
+		t,
+		"search",
+		"--mode",
+		"lexical",
+		"--evidence-kind",
+		"query",
+		"--service",
+		"prod/api",
+		"--json",
+		"database-pool-usage",
+	)
+	var queryResults []domain.SearchResult
+	if err := json.Unmarshal([]byte(queryOutput), &queryResults); err != nil {
+		t.Fatalf("decode playbook query search: %v\n%s", err, queryOutput)
+	}
+	if len(queryResults) == 0 ||
+		queryResults[0].EvidenceKind != domain.EvidenceKindQuery ||
+		queryResults[0].Path != "playbooks/database-pool.opslens-playbook.yaml" ||
+		!strings.Contains(queryResults[0].Content, "Query: database-pool-usage") {
+		t.Fatalf("unexpected playbook query results: %+v", queryResults)
+	}
+	runbookOutput := runCLICommand(
+		t,
+		"search",
+		"--mode",
+		"lexical",
+		"--json",
+		"connection pool exhausted",
+	)
+	var runbookResults []domain.SearchResult
+	if err := json.Unmarshal([]byte(runbookOutput), &runbookResults); err != nil {
+		t.Fatalf("decode structured playbook search: %v\n%s", err, runbookOutput)
+	}
+	if len(runbookResults) == 0 ||
+		runbookResults[0].Path != "playbooks/database-pool.opslens-playbook.yaml" {
+		t.Fatalf("structured playbook was not searchable: %+v", runbookResults)
+	}
+}
+
+func TestCLIIntegrationPlaybookValidationDoesNotRequireInitialization(t *testing.T) {
+	project := t.TempDir()
+	path := filepath.Join(project, "standalone.opslens-playbook.yaml")
+	if err := os.WriteFile(path, []byte(`apiVersion: opslens.playbook/v1alpha1
+kind: InvestigationPlaybook
+metadata:
+  id: standalone
+  title: Standalone validation
+  version: 1.0.0
+  owners:
+    - platform-team
+  lastReviewed: "2026-07-30"
+spec:
+  triggers:
+    symptoms:
+      - A service is unavailable.
+  investigation:
+    - id: collect-evidence
+      instruction: Collect current logs and metrics before forming a conclusion.
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	chdirForTest(t, project)
+	output := runCLICommand(t, "playbook", "validate", ".", "--json")
+	var validations []playbookpkg.ValidationResult
+	if err := json.Unmarshal([]byte(output), &validations); err != nil {
+		t.Fatalf("decode standalone validation: %v\n%s", err, output)
+	}
+	if len(validations) != 1 || validations[0].ID != "standalone" {
+		t.Fatalf("unexpected standalone validation: %+v", validations)
+	}
+	if _, err := os.Stat(config.ConfigPath(project)); !os.IsNotExist(err) {
+		t.Fatalf("validation unexpectedly initialized project: %v", err)
 	}
 }
 

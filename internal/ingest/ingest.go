@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/niuguy/opslens/internal/chunk"
 	"github.com/niuguy/opslens/internal/domain"
+	evidencepkg "github.com/niuguy/opslens/internal/evidence"
+	playbookpkg "github.com/niuguy/opslens/internal/playbook"
 	"github.com/niuguy/opslens/internal/store"
 )
 
@@ -29,6 +32,8 @@ type Options struct {
 	ExcludeDirs  []string
 	Embedder     Embedder
 	BatchSize    int
+	WorkspaceID  string
+	ProjectID    string
 }
 
 type Report struct {
@@ -87,6 +92,15 @@ func ingestFile(ctx context.Context, s store.Store, opts Options, path string) (
 		return false, 0, err
 	}
 	rel = filepath.ToSlash(rel)
+	var structuredPlaybook *playbookpkg.Playbook
+	if playbookpkg.IsPath(rel) {
+		parsed, err := playbookpkg.Parse(data)
+		if err != nil {
+			return false, 0, fmt.Errorf("validate OpsLens playbook: %w", err)
+		}
+		parsed.SourcePath = rel
+		structuredPlaybook = &parsed
+	}
 	docID := digest("document\x00" + rel)
 	contentHash := digest(string(data))
 	previous, exists, err := s.DocumentHash(ctx, rel)
@@ -120,9 +134,46 @@ func ingestFile(ctx context.Context, s store.Store, opts Options, path string) (
 			}
 		}
 	}
+	updatedAt := time.Now().UTC()
+	title := titleFor(rel, string(data))
+	source := sourceType(path)
+	if structuredPlaybook != nil {
+		title = structuredPlaybook.Metadata.Title
+		source = "playbook"
+	}
 	doc := domain.Document{
-		ID: docID, Path: rel, Title: titleFor(rel, string(data)), SourceType: sourceType(path),
-		ContentHash: contentHash, UpdatedAt: time.Now().UTC(),
+		ID: docID, Path: rel, Title: title, SourceType: source,
+		ContentHash: contentHash, UpdatedAt: updatedAt,
+	}
+	if structuredPlaybook != nil {
+		operational, ok := s.(interface {
+			store.CatalogStore
+			store.EvidenceStore
+		})
+		if !ok {
+			return false, 0, errors.New(
+				"structured playbook ingestion requires catalog and evidence storage",
+			)
+		}
+		snapshot, err := playbookpkg.CatalogSnapshot(
+			*structuredPlaybook,
+			data,
+			opts.WorkspaceID,
+			opts.ProjectID,
+			updatedAt,
+		)
+		if err != nil {
+			return false, 0, err
+		}
+		if err := operational.ReconcileCatalogSource(ctx, snapshot); err != nil {
+			return false, 0, fmt.Errorf("reconcile playbook queries: %w", err)
+		}
+		if err := operational.ReplaceEvidenceProjection(
+			ctx,
+			evidencepkg.Catalog(snapshot),
+		); err != nil {
+			return false, 0, fmt.Errorf("project playbook queries: %w", err)
+		}
 	}
 	if err := s.ReplaceDocument(ctx, doc, chunks); err != nil {
 		return false, 0, err

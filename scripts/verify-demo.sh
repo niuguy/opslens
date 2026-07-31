@@ -11,6 +11,7 @@ cp -R "$repo_dir/examples/demo/." "$tmp_dir/project/"
 go build -o "$tmp_dir/opslens" "$repo_dir/cmd/opslens"
 "$tmp_dir/opslens" init "$tmp_dir/project"
 cd "$tmp_dir/project"
+"$tmp_dir/opslens" playbook validate playbooks
 "$tmp_dir/opslens" catalog build
 "$tmp_dir/opslens" catalog import-prometheus observability/payment.rules.yml \
   --service shop/checkout
@@ -39,8 +40,11 @@ grep -q '"sampleCount": 2' "$tmp_dir/observation.json"
   checkout_payment_failures_total > "$tmp_dir/observation-search.json"
 grep -q '"evidenceKind": "observation"' "$tmp_dir/observation-search.json"
 "$tmp_dir/opslens" ingest --no-embeddings
+"$tmp_dir/opslens" catalog list --json > "$tmp_dir/catalog-after-playbook.json"
+grep -q 'playbook-payment-errors' "$tmp_dir/catalog-after-playbook.json"
+grep -q 'playbook-payment-failure-rate' "$tmp_dir/catalog-after-playbook.json"
 "$tmp_dir/opslens" stats
 "$tmp_dir/opslens" search --mode lexical --json "payment service unreachable" > "$tmp_dir/results.json"
-grep -q 'payment-unreachable.md' "$tmp_dir/results.json"
+grep -q 'payment-unreachable.opslens-playbook.yaml' "$tmp_dir/results.json"
 
 echo "demo verification passed"

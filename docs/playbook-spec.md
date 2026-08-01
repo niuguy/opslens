@@ -23,10 +23,10 @@ concisely, including unique IDs, valid evidence references, query-kind
 compatibility, declared service references, and mandatory human approval for
 mitigations.
 
-## Design principles
+## Safety and portability rules
 
-1. Source YAML in Git is authoritative. SQLite and a future MongoDB backend hold
-   derived query definitions and search projections.
+1. Source YAML in Git is authoritative. Local indexes hold only derived query
+   definitions and search projections.
 2. Playbooks guide investigation; they are not evidence that a suspected cause
    is present.
 3. Diagnostic queries must name a supported read-only language and a bounded
@@ -156,12 +156,3 @@ documents. To transfer one into the structured format:
 
 Automated conversion can later draft this transformation, but a human owner must
 review and accept the result before it is treated as an OpsLens playbook.
-
-## Backend portability
-
-The YAML format is independent of SQLite and MongoDB. SQLite currently stores
-derived document chunks and query definitions. A future shared MongoDB backend
-can store the same parsed playbook metadata, source hash, and revisions while
-retaining the Git path and content hash as provenance. Backend records never
-become more authoritative than the checked-in source unless a future explicit
-shared-authoring mode defines a different ownership policy.

@@ -1,60 +1,30 @@
 # Advanced OpsLens reference
 
-Start with the [three-command quickstart](../README.md) and
+Start with the [quickstart](../README.md) and
 [investigation workflow](investigation.md). This reference covers optional
 catalog, telemetry, incident, evaluation, and lower-level command behavior.
 
 OpsLens is a local-first CLI that turns project documentation and selected source
-files into searchable operational evidence. The MVP ships as one Go binary and
+files into searchable operational evidence. It ships as one Go binary and
 stores its index in a project-local SQLite database.
 
 The primary workflow is `opslens inv`: give it a symptom, exact error, alert, or
 log dump, then investigate and follow up in the same auditable terminal chat.
 
-The first release uses:
+The current release uses:
 
 - SQLite for documents, chunks, incidents, and telemetry summaries.
 - SQLite FTS5 for lexical search.
 - Exact cosine vector search in Go for small and medium local indexes.
 - Reciprocal-rank fusion for hybrid search.
-- Provider-neutral embedding, answer, and future agent model roles. The current
-  adapter uses OpenAI embeddings and Responses APIs.
-
-The storage and retrieval interfaces are intentionally separated so a MongoDB
-backend can be added in phase two without changing the CLI or ingestion model.
+- OpenAI embeddings and Responses APIs for model-backed commands.
 
 ## Status
 
-This is an MVP. It supports a complete local document RAG path, investigation
-and incident lifecycles, and preview bounded Prometheus, Loki, Tempo, and Jaeger
-queries. Its checked-in service, telemetry-signal, and saved-query catalog
-provides static context joined to incident-time observations. Fault-injection
-scenarios remain deferred.
-
-## Build
-
-Go 1.25 or later is required.
-
-```bash
-make build
-./dist/opslens --help
-```
-
-The current implementation uses the CGo-free `modernc.org/sqlite` driver, so the
-resulting executable does not require a system SQLite installation.
-
-## Terminal presentation
-
-Human-readable commands use a shared Bubble Tea presentation layer and the same
-Lip Gloss theme as the investigation chat. Regular commands render an inline
-panel that remains in terminal scrollback; `inv` uses the full-window chat only
-while the conversation is open. Command failures use the same inline visual
-language when stderr is a terminal.
-
-Presentation is selected only at the process boundary. Redirected or piped
-stdout, `--json`, shell completion, and deterministic evaluation bypass it and
-preserve plain, ANSI-free output. Consequently existing scripts do not need a
-color-stripping or terminal-emulation step.
+The current release supports local document retrieval, investigation and
+incident lifecycles, and bounded Prometheus, Loki, Tempo, and Jaeger queries.
+Its checked-in service, telemetry-signal, and saved-query catalog provides static
+context joined to incident-time observations.
 
 ## Quick start
 
@@ -113,19 +83,13 @@ Model roles are independent from provider connection settings:
     "openai": {
       "url": "https://api.openai.com/v1",
       "apiKeyEnvironmentVariable": "OPENAI_API_KEY"
-    },
-    "anthropic": {
-      "url": "https://api.anthropic.com",
-      "apiKeyEnvironmentVariable": "ANTHROPIC_API_KEY"
     }
   }
 }
 ```
 
 Existing unversioned `openai` configuration is upgraded in memory when loaded.
-OpenAI remains the implemented embedding, answer, and agent adapter. The
-separate agent role and provider-neutral turn/tool contracts are the foundation
-for other provider adapters. An Anthropic adapter is intentionally deferred.
+OpenAI is the implemented embedding, answer, and agent adapter.
 
 The investigation command is session-first, not incident-first. After reviewing
 its findings, the user will choose whether to keep only the session, attach or
@@ -431,8 +395,7 @@ lifecycle record, investigations, bounded observations, and recorded answers.
 investigation context: the lifecycle record, every attached compact observation,
 and question-relevant runbook and service-catalog evidence. After OpenAI returns,
 OpsLens records the answer, model, retrieval mode, exact evidence references,
-and observation IDs. This provenance is local in SQLite now and maps directly to
-the future shared MongoDB backend. Creating, updating, annotating, and closing
+and observation IDs in local SQLite. Creating, updating, annotating, and closing
 an incident refreshes searchable incident evidence. Notes remain in that
 projection after close, while the original observation projections remain
 independently citable.
@@ -759,46 +722,3 @@ telemetry design is:
 3. Persist a compact telemetry snapshot and source links in SQLite.
 4. Vector-index the summary, not every event.
 5. Expire any temporary raw events with a short retention period.
-
-## Development
-
-```bash
-make check
-make test-integration
-make test-e2e
-make eval-investigation
-make verify-demo
-```
-
-The integration suite runs the Cobra commands in-process against SQLite and a
-deterministic fake OpenAI HTTP server. The end-to-end suite builds the real
-binary and verifies `init`, `doctor`, incremental ingestion, hybrid search, and
-cited answers through the same fake API. It also verifies catalog build/list,
-Prometheus rule import, query search, bounded Prometheus/Loki/Tempo/Jaeger HTTP
-capture, JSONL replay, live-query agent trajectories, and deterministic
-trajectory evaluation. Neither suite makes billable OpenAI requests or contacts
-a real observability backend.
-
-An additional opt-in test exercises the built investigation command against a
-real OpenAI model and a local Grafana-proxied Loki datasource:
-
-```bash
-export OPENAI_API_KEY="your-api-key"
-make test-e2e-live
-```
-
-By default it expects Loki at `http://localhost:3100`, Grafana at
-`http://localhost:3000`, and a provisioned Loki datasource with UID
-`local-loki`. Override these with `OPSLENS_LIVE_LOKI_URL`,
-`OPSLENS_LIVE_GRAFANA_URL`, `OPSLENS_LIVE_GRAFANA_LOKI_UID`, and optionally
-`OPSLENS_LIVE_OPENAI_MODEL`.
-
-The test writes uniquely labeled fixture logs to Loki, reads them through
-Grafana’s datasource proxy, verifies a catalog-first `query_loki` investigation,
-resumes the durable session, tests an empty-result investigation, and confirms
-that agent tool results are not automatically promoted into stored observation
-evidence. The uniquely labeled fixture logs remain subject to the local Loki
-retention policy.
-
-See [architecture.md](architecture.md) for package boundaries and the
-MongoDB phase-two plan.

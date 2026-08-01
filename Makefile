@@ -2,9 +2,10 @@ VERSION ?= dev
 COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || printf unknown)
 BUILD_DATE ?= $(shell git show -s --format=%cI HEAD 2>/dev/null || printf unknown)
 PUBLIC_MODULE ?=
+VHS ?= vhs
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildDate=$(BUILD_DATE)
 
-.PHONY: build format fmt-check test test-integration test-e2e test-e2e-live check eval-investigation verify-demo verify-demo-stack demo-up demo-status demo-down demo-reset package-release
+.PHONY: build format fmt-check test test-integration test-e2e test-e2e-live check eval-investigation verify-demo verify-demo-stack demo-up demo-status demo-down demo-reset demo-tapes-validate demo-tape-onboarding demo-tape-live demo-tape-readme package-release
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/opslens ./cmd/opslens
@@ -47,6 +48,26 @@ demo-down:
 
 demo-reset:
 	sh scripts/demo-stack.sh reset
+
+demo-tapes-validate:
+	command -v "$(VHS)" >/dev/null
+	$(VHS) validate examples/demo/tapes/*.tape
+
+demo-tape-onboarding: build demo-tapes-validate
+	mkdir -p dist/vhs
+	$(VHS) examples/demo/tapes/onboarding.tape
+
+demo-tape-live: build demo-tapes-validate
+	@test -n "$$OPENAI_API_KEY" || (echo "OPENAI_API_KEY is required for the live recording" >&2; exit 1)
+	$(MAKE) demo-up
+	mkdir -p dist/vhs
+	$(VHS) examples/demo/tapes/live-investigation.tape
+
+demo-tape-readme: build demo-tapes-validate
+	@test -n "$$OPENAI_API_KEY" || (echo "OPENAI_API_KEY is required for the README recording" >&2; exit 1)
+	$(MAKE) demo-up
+	mkdir -p docs/assets
+	$(VHS) examples/demo/tapes/readme-investigation.tape
 
 check:
 	$(MAKE) fmt-check

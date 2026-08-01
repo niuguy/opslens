@@ -1,0 +1,56 @@
+name: Bug report
+description: Report reproducible incorrect OpsLens behavior
+title: "bug: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove credentials, customer data, private logs, proprietary source, and `.opslens/` database contents before submitting.
+  - type: input
+    id: version
+    attributes:
+      label: OpsLens version
+      description: Output from `opslens --version`.
+      placeholder: v0.1.2
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Operating system, architecture, terminal, and installation method.
+      placeholder: macOS arm64, Terminal.app, Homebrew
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the behavior and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: Provide the smallest safe sequence of commands or synthetic fixture.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Sanitized output
+      description: Include only output that is safe to publish.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Safety check
+      options:
+        - label: I removed credentials, customer data, private logs, and proprietary source.
+          required: true
+        - label: This is not a security vulnerability.
+          required: true

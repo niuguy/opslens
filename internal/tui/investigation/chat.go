@@ -84,6 +84,7 @@ type model struct {
 	resolution    *investigation.ResolutionResult
 	pendingIngest []string
 	pendingAction *LocalCommandRequest
+	commandChoice int
 }
 
 type streamStartedMsg struct {
@@ -345,16 +346,42 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if m.busy {
 			return m, nil
 		}
+		suggestions := chatCommandSuggestions(m.input.Value())
+		if len(suggestions) > 0 {
+			switch keyName {
+			case "up":
+				m.commandChoice = (m.commandChoice - 1 + len(suggestions)) % len(suggestions)
+				return m, nil
+			case "down":
+				m.commandChoice = (m.commandChoice + 1) % len(suggestions)
+				return m, nil
+			case "tab":
+				return m.completeCommand(suggestions), nil
+			case "esc":
+				m.input.Reset()
+				m.commandChoice = 0
+				m.resize()
+				return m, nil
+			}
+		}
 		if keyName == "enter" {
 			if m.outcome == outcomeResolved {
 				return m, tea.Quit
+			}
+			if len(suggestions) > 0 && !exactChatCommand(m.input.Value()) {
+				return m.completeCommand(suggestions), nil
 			}
 			return m.submit(m.input.Value())
 		}
 	}
 	var command tea.Cmd
 	if !m.busy {
+		before := m.input.Value()
 		m.input, command = m.input.Update(message)
+		if m.input.Value() != before {
+			m.commandChoice = 0
+			m.resize()
+		}
 	} else {
 		m.viewport, command = m.viewport.Update(message)
 	}
@@ -741,17 +768,88 @@ func (m model) View() tea.View {
 	if session == "" {
 		session = "not saved yet"
 	}
-	content := lipgloss.NewStyle().Padding(1, 2).Width(m.width).Render(
-		theme.Header(headerTitle, session) + "\n\n" +
-			m.viewport.View() + "\n\n" +
-			theme.Muted.Render(m.status) + "\n" +
-			m.input.View() + "\n" +
-			theme.Subtle.Render("Enter send · Ctrl+J newline · Ctrl+C cancel/exit · /help"),
-	)
+	palette := m.commandPaletteView()
+	var parts []string
+	if palette != "" {
+		parts = []string{
+			theme.Context.Render("Commands"),
+			palette,
+			m.input.View(),
+			theme.Subtle.Render("Enter select/send · ↑↓ choose · Tab complete · Esc dismiss"),
+		}
+	} else {
+		parts = []string{
+			theme.Header(headerTitle, session),
+			"",
+			m.viewport.View(),
+			"",
+			theme.Muted.Render(m.status),
+			m.input.View(),
+			theme.Subtle.Render("Enter send · Ctrl+J newline · Ctrl+C cancel/exit · / commands"),
+		}
+	}
+	content := lipgloss.NewStyle().Padding(1, 2).Width(m.width).Render(strings.Join(parts, "\n"))
 	view := tea.NewView(content)
 	view.AltScreen = true
 	view.WindowTitle = "OpsLens investigation"
 	return view
+}
+
+func (m model) completeCommand(suggestions []chatCommandSpec) model {
+	if len(suggestions) == 0 {
+		return m
+	}
+	choice := m.commandChoice
+	if choice < 0 || choice >= len(suggestions) {
+		choice = 0
+	}
+	value := "/" + string(suggestions[choice].name)
+	if suggestions[choice].acceptsArgs {
+		value += " "
+	}
+	m.input.SetValue(value)
+	m.commandChoice = 0
+	m.resize()
+	return m
+}
+
+func (m model) commandPaletteView() string {
+	suggestions := chatCommandSuggestions(m.input.Value())
+	if len(suggestions) == 0 {
+		return ""
+	}
+	choice := m.commandChoice
+	if choice < 0 || choice >= len(suggestions) {
+		choice = 0
+	}
+	width := max(8, m.width-4)
+	lines := make([]string, 0, len(suggestions))
+	for index, command := range suggestions {
+		prefix := "  "
+		style := theme.Muted
+		if index == choice {
+			prefix = "› "
+			style = theme.Agent
+		}
+		line := fmt.Sprintf("%-24s %s", prefix+command.usage, command.description)
+		lines = append(lines, style.Render(clipPaletteLine(line, width)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func clipPaletteLine(line string, width int) string {
+	if width <= 0 || lipgloss.Width(line) <= width {
+		return line
+	}
+	var clipped strings.Builder
+	for _, character := range line {
+		candidate := clipped.String() + string(character) + "…"
+		if lipgloss.Width(candidate) > width {
+			break
+		}
+		clipped.WriteRune(character)
+	}
+	return strings.TrimRight(clipped.String(), " ") + "…"
 }
 
 func renderEntries(entries []transcriptEntry, width int) string {

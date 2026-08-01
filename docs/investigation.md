@@ -48,7 +48,9 @@ opslens
 Use `/help` inside the chat for session navigation, local diagnostics, optional
 catalog/playbook inspection, preview-first ingestion, and incident/issue views.
 These commands do not pass through a shell. Normal text remains a fresh bounded
-ReAct run in the same durable investigation session.
+ReAct run in the same durable investigation session. Typing `/` opens all chat
+commands; keep typing to filter, use the arrow keys to select, and press Tab or
+Enter to complete the highlighted command.
 
 You can still pass a symptom or exact error directly:
 

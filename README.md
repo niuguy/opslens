@@ -47,7 +47,8 @@ Inside the chat, `/help` lists concise controls including `/new`, `/resume`,
 `/incidents`, `/issues`, preview-first `/ingest`, confirmed `/note`, and
 confirmed `/close`. Slash commands execute typed local application operations;
 normal text continues the audited ReAct agent loop. Use `//` when evidence
-itself begins with a slash.
+itself begins with a slash. Typing `/` opens a filterable command palette; use
+the arrow keys to choose and Tab or Enter to complete a command.
 
 All human-facing terminal commands use the same Bubble Tea and Lip Gloss visual
 system. Non-interactive results stay in terminal scrollback as compact inline

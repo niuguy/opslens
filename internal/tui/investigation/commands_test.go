@@ -53,3 +53,25 @@ func TestChatCommandHelpListsNavigationAndOutcomeCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestSlashPromptsEveryCanonicalChatCommand(t *testing.T) {
+	suggestions := chatCommandSuggestions("/")
+	if len(suggestions) != len(chatCommandSpecs) {
+		t.Fatalf("slash suggestions = %d, want %d", len(suggestions), len(chatCommandSpecs))
+	}
+	for index, command := range chatCommandSpecs {
+		if suggestions[index].name != command.name {
+			t.Fatalf("suggestion %d = %q, want %q", index, suggestions[index].name, command.name)
+		}
+	}
+}
+
+func TestSlashSuggestionsFilterByCommandPrefix(t *testing.T) {
+	suggestions := chatCommandSuggestions("/st")
+	if len(suggestions) != 1 || suggestions[0].name != chatCommandStats {
+		t.Fatalf("/st suggestions = %+v", suggestions)
+	}
+	if suggestions := chatCommandSuggestions("//healthz"); len(suggestions) != 0 {
+		t.Fatalf("escaped slash unexpectedly prompted commands: %+v", suggestions)
+	}
+}

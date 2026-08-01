@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/niuguy/opslens/internal/domain"
 	"github.com/niuguy/opslens/internal/investigation"
 	modelpkg "github.com/niuguy/opslens/internal/model"
@@ -109,6 +110,62 @@ func TestChatExitCommandQuitsWithoutCallingBackend(t *testing.T) {
 	}
 	if updated.(model).busy || backend.submits != 0 {
 		t.Fatalf("exit started a backend turn: %+v", updated)
+	}
+}
+
+func TestChatSlashShowsCommandPaletteAndCompletesSelection(t *testing.T) {
+	m := newModel(t.Context(), &stubBackend{}, Config{}, investigation.ConversationHistory{})
+	m.input.SetValue("/")
+	m.resize()
+	view := m.View().Content
+	for _, command := range chatCommandSpecs {
+		if !strings.Contains(view, command.usage) {
+			t.Fatalf("command palette missing %q:\n%s", command.usage, view)
+		}
+	}
+	palette := m.commandPaletteView()
+	if height := lipgloss.Height(palette); height != len(chatCommandSpecs) {
+		t.Fatalf("command palette height = %d, want one row per %d commands", height, len(chatCommandSpecs))
+	}
+	for _, line := range strings.Split(palette, "\n") {
+		if width := lipgloss.Width(line); width > m.width-4 {
+			t.Fatalf("command row folded beyond terminal width: width=%d line=%q", width, line)
+		}
+	}
+	m.width = 32
+	narrowPalette := m.commandPaletteView()
+	if height := lipgloss.Height(narrowPalette); height != len(chatCommandSpecs) {
+		t.Fatalf("narrow command palette folded to %d rows", height)
+	}
+	for _, line := range strings.Split(narrowPalette, "\n") {
+		if width := lipgloss.Width(line); width > m.width-4 {
+			t.Fatalf("narrow command row exceeds terminal width: width=%d line=%q", width, line)
+		}
+	}
+	m.width = 80
+
+	updated, command := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyDown}))
+	m = updated.(model)
+	if command != nil || m.commandChoice != 1 {
+		t.Fatalf("down did not select the next command: %+v", m)
+	}
+	updated, command = m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
+	m = updated.(model)
+	if command != nil || m.input.Value() != "/resume " {
+		t.Fatalf("tab completion = %q, command=%v", m.input.Value(), command)
+	}
+}
+
+func TestChatEnterCompletesPartialSlashCommandBeforeRunningIt(t *testing.T) {
+	backend := &stubBackend{}
+	m := newModel(t.Context(), backend, Config{}, investigation.ConversationHistory{})
+	m.input.SetValue("/st")
+	m.resize()
+
+	updated, command := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	m = updated.(model)
+	if command != nil || m.input.Value() != "/stats" || backend.submits != 0 {
+		t.Fatalf("partial command was not completed safely: %+v", m)
 	}
 }
 

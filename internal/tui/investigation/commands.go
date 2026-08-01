@@ -33,6 +33,32 @@ type chatInput struct {
 	isCommand bool
 }
 
+type chatCommandSpec struct {
+	name        chatCommandName
+	usage       string
+	description string
+	acceptsArgs bool
+}
+
+var chatCommandSpecs = []chatCommandSpec{
+	{name: chatCommandNew, usage: "/new", description: "Start a blank investigation"},
+	{name: chatCommandResume, usage: "/resume [latest|id]", description: "Resume an active investigation", acceptsArgs: true},
+	{name: chatCommandSessions, usage: "/sessions", description: "List recent investigations"},
+	{name: chatCommandShow, usage: "/show [latest|id]", description: "Inspect a saved investigation", acceptsArgs: true},
+	{name: chatCommandRecord, usage: "/record", description: "Choose a numbered outcome"},
+	{name: chatCommandDoctor, usage: "/doctor", description: "Check configuration and model access"},
+	{name: chatCommandStats, usage: "/stats", description: "Show local index statistics"},
+	{name: chatCommandCatalog, usage: "/catalog", description: "Inspect service and query context"},
+	{name: chatCommandPlaybooks, usage: "/playbooks [path]", description: "Validate structured playbooks", acceptsArgs: true},
+	{name: chatCommandIncidents, usage: "/incidents [id]", description: "List or inspect incidents", acceptsArgs: true},
+	{name: chatCommandIssues, usage: "/issues [id]", description: "List or inspect remediation issues", acceptsArgs: true},
+	{name: chatCommandIngest, usage: "/ingest [path]", description: "Preview and confirm safe ingestion", acceptsArgs: true},
+	{name: chatCommandNote, usage: "/note [kind] <text>", description: "Confirm a note on the linked incident", acceptsArgs: true},
+	{name: chatCommandClose, usage: "/close <type> <id>", description: "Confirm closing an incident or issue", acceptsArgs: true},
+	{name: chatCommandHelp, usage: "/help", description: "Show the full command reference"},
+	{name: chatCommandExit, usage: "/exit", description: "Leave and preserve the session"},
+}
+
 var chatCommandAliases = map[string]chatCommandName{
 	"exit":      chatCommandExit,
 	"catalog":   chatCommandCatalog,
@@ -87,23 +113,35 @@ func parseChatInput(raw string) (chatInput, error) {
 }
 
 func chatCommandHelpText() string {
-	return `Chat commands
-/new                 Start a blank investigation
-/resume [latest|id]  Resume an active investigation
-/sessions            List recent investigations
-/show [latest|id]    Inspect a saved investigation
-/record               Choose a numbered outcome
-/doctor               Check local configuration and model access
-/stats                Show local index statistics
-/catalog              Inspect optional service and query context
-/playbooks [path]     Validate structured playbooks
-/incidents [id]       List or inspect incidents
-/issues [id]          List or inspect remediation issues
-/ingest [path]        Preview and confirm safe ingestion
-/note [kind] <text>   Confirm a note on the linked incident
-/close <type> <id>    Confirm closing an incident or issue
-/help                 Show this command list
-/exit                 Leave and preserve the session
+	var help strings.Builder
+	help.WriteString("Chat commands")
+	for _, command := range chatCommandSpecs {
+		fmt.Fprintf(&help, "\n%-22s %s", command.usage, command.description)
+	}
+	help.WriteString("\n\nNormal text continues the iterative investigation. Prefix a literal slash with //.")
+	return help.String()
+}
 
-Normal text continues the iterative investigation. Prefix a literal slash with //.`
+func chatCommandSuggestions(raw string) []chatCommandSpec {
+	raw = strings.TrimLeft(raw, " \t\r\n")
+	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") {
+		return nil
+	}
+	query := strings.TrimPrefix(raw, "/")
+	if separator := strings.IndexAny(query, " \t\r\n"); separator >= 0 {
+		query = query[:separator]
+	}
+	query = strings.ToLower(query)
+	var suggestions []chatCommandSpec
+	for _, command := range chatCommandSpecs {
+		if strings.HasPrefix(string(command.name), query) {
+			suggestions = append(suggestions, command)
+		}
+	}
+	return suggestions
+}
+
+func exactChatCommand(raw string) bool {
+	parsed, err := parseChatInput(raw)
+	return err == nil && parsed.isCommand
 }

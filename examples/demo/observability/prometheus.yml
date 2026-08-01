@@ -1,0 +1,12 @@
+global:
+  scrape_interval: 2s
+  evaluation_interval: 2s
+
+rule_files:
+  - /etc/prometheus/payment.rules.yml
+
+scrape_configs:
+  - job_name: checkout
+    static_configs:
+      - targets:
+          - incident-generator:8080

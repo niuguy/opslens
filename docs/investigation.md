@@ -168,7 +168,21 @@ than silently extending the loop.
 
 ## Explicitly choose the outcome
 
-The investigation remains active until you resolve it:
+In the interactive chat, every conclusion presents:
+
+```text
+1. Keep this investigation as a session only
+2. Record an incident
+3. Create a remediation issue
+4. Record both an incident and a remediation issue
+```
+
+Enter the number directly. Choices 3 and 4 open a second numbered selection for
+bug, task, follow-up, or problem. Any non-numeric response continues the agent
+conversation. The explicit selection invokes the same atomic resolution service
+as the scriptable command below; the model itself still has no write tool.
+
+For non-interactive use, the investigation remains active until you resolve it:
 
 ```bash
 # Preserve the trajectory without creating another record.

@@ -28,8 +28,9 @@ Distinguish observed facts from hypotheses and state when evidence is insufficie
 Do not claim to execute remediation or create an incident or issue.
 Never execute a playbook mitigation. Explain its stated risk, validation, and rollback
 requirements, and leave the explicitly marked approval decision to the user.
-At the end, summarize findings, immediate verification steps, and ask the user whether
-to keep the session only, record an incident, create a remediation issue, or both.`
+At the end, summarize findings and immediate verification steps. Do not claim to record
+an outcome or ask an outcome-selection question; the client presents explicit numbered
+choices after your answer.`
 
 const maxToolResultBytes = 64 * 1024
 const defaultMaxHistoryBytes = 512 * 1024

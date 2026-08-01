@@ -121,6 +121,7 @@ func TestAgentInstructionsTreatPlaybooksAsGuidanceOnly(t *testing.T) {
 		"Corroborate every",
 		"Never execute a playbook mitigation",
 		"approval decision to the user",
+		"client presents explicit numbered",
 	} {
 		if !strings.Contains(AgentInstructions, expected) {
 			t.Fatalf("agent instructions missing %q:\n%s", expected, AgentInstructions)

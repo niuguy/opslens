@@ -37,6 +37,8 @@ func TestChatRunsAgentEventsAndReturnsToUserInput(t *testing.T) {
 		"search_runbooks",
 		"succeeded",
 		"Check PAYMENT_SERVICE_ADDR",
+		"1. Keep this investigation as a session only",
+		"4. Record both an incident and a remediation issue",
 	} {
 		if !strings.Contains(content, expected) {
 			t.Fatalf("transcript missing %q:\n%s", expected, content)
@@ -44,6 +46,53 @@ func TestChatRunsAgentEventsAndReturnsToUserInput(t *testing.T) {
 	}
 	if !m.input.Focused() {
 		t.Fatal("chat input was not restored after the answer")
+	}
+	if m.outcome != outcomeChoice {
+		t.Fatalf("chat did not enter outcome selection: %+v", m)
+	}
+}
+
+func TestChatRecordsCombinedOutcomeFromNumberedChoices(t *testing.T) {
+	backend := &stubBackend{}
+	m := newModel(t.Context(), backend, Config{}, investigation.ConversationHistory{})
+	updated, command := m.submit("payment connection refused")
+	m = updated.(model)
+	for command != nil {
+		message := command()
+		updated, command = m.Update(message)
+		m = updated.(model)
+		if !m.busy {
+			break
+		}
+	}
+
+	updated, command = m.submit("4")
+	m = updated.(model)
+	if command != nil || m.outcome != outcomeIssueKind || !m.withIncident {
+		t.Fatalf("combined choice did not request an issue kind: %+v", m)
+	}
+	if !strings.Contains(renderEntries(m.entries, 80), "1. Bug") {
+		t.Fatal("issue-kind menu was not rendered")
+	}
+
+	updated, command = m.submit("1")
+	m = updated.(model)
+	if command == nil || !m.busy {
+		t.Fatalf("issue-kind choice did not start resolution: %+v", m)
+	}
+	updated, command = m.Update(command())
+	m = updated.(model)
+	if command != nil || m.busy || m.outcome != outcomeResolved || m.resolution == nil {
+		t.Fatalf("resolution did not complete: %+v", m)
+	}
+	if !backend.resolutionRequest.RecordIncident ||
+		backend.resolutionRequest.IssueKind != domain.RemediationIssueBug {
+		t.Fatalf("unexpected resolution request: %+v", backend.resolutionRequest)
+	}
+	content := renderEntries(m.entries, 80)
+	if !strings.Contains(content, "Incident: incident-1") ||
+		!strings.Contains(content, "Remediation issue: issue-1 (bug)") {
+		t.Fatalf("resolution summary missing outcomes:\n%s", content)
 	}
 }
 
@@ -108,7 +157,8 @@ func TestChatCtrlCCancelsCurrentRunAndKeepsSession(t *testing.T) {
 }
 
 type stubBackend struct {
-	submits int
+	submits           int
+	resolutionRequest investigation.ResolutionRequest
 }
 
 func (b *stubBackend) Submit(
@@ -170,6 +220,30 @@ func (b *stubBackend) History(
 	return investigation.ConversationHistory{}, nil
 }
 
+func (b *stubBackend) Resolve(
+	_ context.Context,
+	request investigation.ResolutionRequest,
+) (investigation.ResolutionResult, error) {
+	b.resolutionRequest = request
+	now := time.Now()
+	result := investigation.ResolutionResult{Session: domain.InvestigationSession{
+		ID:        request.SessionID,
+		Status:    domain.InvestigationSessionCompleted,
+		UpdatedAt: now,
+	}}
+	if request.RecordIncident {
+		result.Incident = &domain.Incident{ID: "incident-1", Title: "Payment failure"}
+	}
+	if request.IssueKind != "" {
+		result.Issue = &domain.RemediationIssue{
+			ID:    "issue-1",
+			Kind:  request.IssueKind,
+			Title: "Payment failure",
+		}
+	}
+	return result, nil
+}
+
 type blockingBackend struct{}
 
 func (*blockingBackend) Submit(
@@ -206,4 +280,11 @@ func (*blockingBackend) History(
 	string,
 ) (investigation.ConversationHistory, error) {
 	return investigation.ConversationHistory{}, nil
+}
+
+func (*blockingBackend) Resolve(
+	context.Context,
+	investigation.ResolutionRequest,
+) (investigation.ResolutionResult, error) {
+	return investigation.ResolutionResult{}, nil
 }

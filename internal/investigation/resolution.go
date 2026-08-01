@@ -11,6 +11,14 @@ import (
 	"github.com/niuguy/opslens/internal/evidence"
 )
 
+const OutcomeChoicePrompt = `What would you like to record?
+1. Keep this investigation as a session only
+2. Record an incident
+3. Create a remediation issue
+4. Record both an incident and a remediation issue
+
+Reply with 1-4, or type a follow-up question to continue investigating.`
+
 type ResolutionStore interface {
 	InvestigationSession(
 		context.Context,

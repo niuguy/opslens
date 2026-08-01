@@ -4,7 +4,7 @@ BUILD_DATE ?= $(shell git show -s --format=%cI HEAD 2>/dev/null || printf unknow
 PUBLIC_MODULE ?=
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildDate=$(BUILD_DATE)
 
-.PHONY: build format fmt-check test test-integration test-e2e test-e2e-live check eval-investigation verify-demo package-release
+.PHONY: build format fmt-check test test-integration test-e2e test-e2e-live check eval-investigation verify-demo verify-demo-stack demo-up demo-status demo-down demo-reset package-release
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/opslens ./cmd/opslens
@@ -32,6 +32,21 @@ eval-investigation:
 
 verify-demo:
 	sh scripts/verify-demo.sh
+
+verify-demo-stack: build
+	OPSLENS_BIN=$(CURDIR)/dist/opslens sh scripts/verify-demo-stack.sh
+
+demo-up:
+	sh scripts/demo-stack.sh up
+
+demo-status:
+	sh scripts/demo-stack.sh status
+
+demo-down:
+	sh scripts/demo-stack.sh down
+
+demo-reset:
+	sh scripts/demo-stack.sh reset
 
 check:
 	$(MAKE) fmt-check

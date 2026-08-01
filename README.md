@@ -38,7 +38,10 @@ opslens inv "paste the symptom or exact error here"
 In a terminal, `inv` opens the investigation chat immediately, shows each
 read-only tool as it runs, and keeps accepting follow-ups until `/exit` or an
 idle `Ctrl+C`. Press `Ctrl+C` while the agent is busy to cancel only the current
-reasoning run; the durable session remains available.
+reasoning run; the durable session remains available. After each conclusion,
+choose a numbered outcome: session only, incident, remediation issue, or both.
+Issue outcomes open a second numbered bug/task/follow-up/problem choice. Typing
+a sentence instead continues the investigation.
 
 All human-facing terminal commands use the same Bubble Tea and Lip Gloss visual
 system. Non-interactive results stay in terminal scrollback as compact inline
@@ -57,6 +60,26 @@ opslens ingest runbooks --dry-run
 Sensitive paths such as `.env*`, credentials, private keys, databases, binaries,
 and archives are denied by default. Add a root `.opslensignore` for
 project-specific exclusions.
+
+## Live incident demo
+
+The repository includes an optional Docker Compose demo that starts Grafana,
+Loki, Prometheus, and a small synthetic checkout workload. The workload emits
+current payment-connection failures, so the investigation agent exercises the
+same bounded live-query path used with a real monitoring stack:
+
+```bash
+export OPENAI_API_KEY="your-api-key"
+make demo-up
+
+cd examples/demo
+opslens inv "$(curl -fsS http://localhost:18080/investigation-prompt)"
+```
+
+Open the provisioned [Grafana dashboard](http://localhost:3000/d/opslens-payment-unreachable)
+to inspect the same logs and metric. Use `make demo-down` to stop the services,
+or `make demo-reset` to also delete only the demo's Docker volumes. The core CLI
+does not require Docker; this stack is for evaluation and demonstrations.
 
 ## Structured playbooks (optional)
 

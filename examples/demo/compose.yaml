@@ -1,0 +1,64 @@
+name: opslens-demo
+
+services:
+  loki:
+    image: grafana/loki:3.7.4
+    command:
+      - -config.file=/etc/loki/local-config.yaml
+    ports:
+      - 127.0.0.1:3100:3100
+    volumes:
+      - ./observability/loki.yml:/etc/loki/local-config.yaml:ro
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.13.2
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=2h
+      - --web.enable-lifecycle
+    ports:
+      - 127.0.0.1:9090:9090
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/payment.rules.yml:/etc/prometheus/payment.rules.yml:ro
+      - prometheus-data:/prometheus
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.1.1
+    depends_on:
+      - loki
+      - prometheus
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_USERS_DEFAULT_THEME: dark
+    ports:
+      - 127.0.0.1:3000:3000
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    restart: unless-stopped
+
+  incident-generator:
+    build:
+      context: ../..
+      dockerfile: examples/demo/docker/incident-generator/Dockerfile
+    depends_on:
+      - loki
+      - prometheus
+    environment:
+      LISTEN_ADDR: :8080
+      LOKI_URL: http://loki:3100
+      FAILURE_INTERVAL: 1s
+    ports:
+      - 127.0.0.1:18080:8080
+    restart: unless-stopped
+
+volumes:
+  grafana-data:
+  prometheus-data:

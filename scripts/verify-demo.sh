@@ -7,6 +7,9 @@ trap 'rm -rf "$tmp_dir"' EXIT
 
 mkdir -p "$tmp_dir/project"
 cp -R "$repo_dir/examples/demo/." "$tmp_dir/project/"
+# A developer may have initialized the in-place live demo. Its ignored local
+# state is not part of the fixture copied into this disposable project.
+rm -rf "$tmp_dir/project/.opslens"
 
 go build -o "$tmp_dir/opslens" "$repo_dir/cmd/opslens"
 "$tmp_dir/opslens" init "$tmp_dir/project"

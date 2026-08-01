@@ -1,13 +1,13 @@
 groups:
   - name: payment
-    interval: 30s
+    interval: 2s
     labels:
       team: checkout
     rules:
       - alert: CheckoutPaymentFailuresHigh
-        expr: sum(rate(checkout_payment_failures_total[5m])) > 1
-        for: 5m
-        keep_firing_for: 2m
+        expr: sum(rate(checkout_payment_failures_total[30s])) > 0.5
+        for: 10s
+        keep_firing_for: 30s
         labels:
           severity: critical
         annotations:

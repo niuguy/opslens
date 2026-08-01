@@ -187,6 +187,10 @@ Implemented and verified:
   outcomes. Repeated `--as` records an incident plus one issue. A linked
   incident is reused, and `--incident-id` can attach an unlinked session to an
   existing open incident instead of creating a duplicate.
+- Interactive conclusions present deterministic numbered outcome choices.
+  Selecting an issue or combined outcome opens a second numbered issue-kind
+  menu; non-numeric text remains an investigation follow-up. The selection uses
+  the same resolution service and transaction as `inv resolve`.
 - One SQLite transaction creates selected source-of-truth outcomes, links them to
   the investigation, and completes the active session. Conflicts roll back the
   entire disposition; the agent has no write tool.
@@ -243,6 +247,12 @@ Implemented and verified:
   remediation search projection; integration and built-binary E2E tests verify
   closed/status/kind retrieval.
 - Backend-neutral `store.Store` interface for the future MongoDB adapter.
+- Optional, pinned Docker Compose live-demo stack with Grafana, Loki,
+  Prometheus, a provisioned checkout-failure dashboard, and a static Go
+  synthetic incident generator that emits current Loki logs and a matching
+  Prometheus counter. `make demo-up` prepares the demo catalog/playbook and
+  prints a current-window `opslens inv` command; deterministic unit and
+  real-stack verification do not call OpenAI.
 
 Current commands:
 
@@ -619,6 +629,7 @@ make test-integration
 make test-e2e
 make eval-investigation
 make verify-demo
+make verify-demo-stack
 CGO_ENABLED=0 go build -trimpath -o /tmp/opslens ./cmd/opslens
 ```
 
@@ -776,8 +787,12 @@ internal/telemetry/jaeger/source.go  bounded stable-v3 trace-summary search
 internal/telemetry/query/service.go  reusable cataloged live-query orchestration
 eval/investigations.json             versioned golden investigation trajectories
 examples/demo/                       checkout/payment sample project
+examples/demo/compose.yaml            optional live monitoring demo stack
+examples/demo/cmd/incident-generator/ synthetic current incident workload
 schemas/opslens-playbook-v1alpha1.schema.json  public playbook JSON Schema
 scripts/verify-demo.sh               deterministic end-to-end smoke test
+scripts/demo-stack.sh                 live-demo lifecycle and onboarding
+scripts/verify-demo-stack.sh          self-cleaning real telemetry verification
 scripts/release/                      deterministic cross-platform packager
 .github/workflows/ci.yml              release verification and cross-build CI
 .github/workflows/release.yml         guarded tag publication workflow

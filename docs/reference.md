@@ -633,6 +633,20 @@ This path deliberately uses `--no-embeddings`, so it is deterministic and does
 not require an API key. HTTP tests use a fake OpenAI transport, while focused
 tests cover vector and hybrid behaviour.
 
+For an optional real monitoring-path check, the Compose demo builds a synthetic
+incident generator, starts pinned Loki, Prometheus, and Grafana services, and
+verifies OpsLens can capture their current logs and metrics:
+
+```bash
+make demo-up
+make demo-status
+```
+
+Run `make verify-demo-stack` as an alternative automated check. It is
+self-cleaning and removes the demo services and volumes it creates. It does not
+call OpenAI; after `make demo-up`, run the real interactive agent separately
+with the command printed by the setup script.
+
 ## Commands
 
 ```text

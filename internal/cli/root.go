@@ -336,7 +336,7 @@ or remediation issue.`,
 			if useTUI {
 				chat, err := investigationtui.Run(
 					cmd.Context(),
-					newInvestigationConversation(r, incidentID),
+					newInvestigationChatBackend(r, incidentID),
 					investigationtui.Config{
 						SessionID:   sessionID,
 						InitialText: initialText,
@@ -347,6 +347,13 @@ or remediation issue.`,
 				)
 				if err != nil {
 					return err
+				}
+				if chat.Resolution != nil {
+					for _, warning := range chat.Resolution.Warnings {
+						fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
+					}
+					writeInvestigationResolution(cmd, *chat.Resolution)
+					return nil
 				}
 				if chat.SessionID != "" {
 					fmt.Fprintf(
@@ -491,6 +498,40 @@ func newInvestigationConversation(
 				Now:         time.Now,
 				NewRecordID: newRecordID,
 			},
+		},
+	)
+}
+
+type investigationChatBackend struct {
+	*investigation.Conversation
+	resolver *investigation.ResolutionService
+}
+
+func newInvestigationChatBackend(
+	r *runtime,
+	incidentID string,
+) *investigationChatBackend {
+	return &investigationChatBackend{
+		Conversation: newInvestigationConversation(r, incidentID),
+		resolver:     newInvestigationResolutionService(r),
+	}
+}
+
+func (b *investigationChatBackend) Resolve(
+	ctx context.Context,
+	request investigation.ResolutionRequest,
+) (investigation.ResolutionResult, error) {
+	return b.resolver.Resolve(ctx, request)
+}
+
+func newInvestigationResolutionService(r *runtime) *investigation.ResolutionService {
+	return investigation.NewResolutionService(
+		r.store,
+		investigation.ResolutionConfig{
+			WorkspaceID: r.cfg.Catalog.WorkspaceID,
+			ProjectID:   r.cfg.Catalog.ProjectID,
+			Now:         time.Now,
+			NewRecordID: newRecordID,
 		},
 	)
 }
@@ -939,16 +980,7 @@ func newInvestigationResolveCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			service := investigation.NewResolutionService(
-				r.store,
-				investigation.ResolutionConfig{
-					WorkspaceID: r.cfg.Catalog.WorkspaceID,
-					ProjectID:   r.cfg.Catalog.ProjectID,
-					Now:         time.Now,
-					NewRecordID: newRecordID,
-				},
-			)
-			result, err := service.Resolve(
+			result, err := newInvestigationResolutionService(r).Resolve(
 				cmd.Context(),
 				investigation.ResolutionRequest{
 					SessionID:      sessionID,
@@ -973,32 +1005,7 @@ func newInvestigationResolveCommand() *cobra.Command {
 				encoder.SetIndent("", "  ")
 				return encoder.Encode(result)
 			}
-			fmt.Fprintf(
-				cmd.OutOrStdout(),
-				"Investigation session: %s\nStatus: %s\n",
-				result.Session.ID,
-				result.Session.Status,
-			)
-			if result.Incident != nil {
-				fmt.Fprintf(
-					cmd.OutOrStdout(),
-					"Incident: %s  %s\n",
-					result.Incident.ID,
-					result.Incident.Title,
-				)
-			}
-			if result.Issue != nil {
-				fmt.Fprintf(
-					cmd.OutOrStdout(),
-					"Remediation issue: %s  %s  %s\n",
-					result.Issue.ID,
-					result.Issue.Kind,
-					result.Issue.Title,
-				)
-			}
-			if result.Incident == nil && result.Issue == nil {
-				fmt.Fprintln(cmd.OutOrStdout(), "Outcome: session only")
-			}
+			writeInvestigationResolution(cmd, result)
 			return nil
 		},
 	}
@@ -1030,6 +1037,38 @@ func newInvestigationResolveCommand() *cobra.Command {
 	)
 	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
 	return cmd
+}
+
+func writeInvestigationResolution(
+	cmd *cobra.Command,
+	result investigation.ResolutionResult,
+) {
+	fmt.Fprintf(
+		cmd.OutOrStdout(),
+		"Investigation session: %s\nStatus: %s\n",
+		result.Session.ID,
+		result.Session.Status,
+	)
+	if result.Incident != nil {
+		fmt.Fprintf(
+			cmd.OutOrStdout(),
+			"Incident: %s  %s\n",
+			result.Incident.ID,
+			result.Incident.Title,
+		)
+	}
+	if result.Issue != nil {
+		fmt.Fprintf(
+			cmd.OutOrStdout(),
+			"Remediation issue: %s  %s  %s\n",
+			result.Issue.ID,
+			result.Issue.Kind,
+			result.Issue.Title,
+		)
+	}
+	if result.Incident == nil && result.Issue == nil {
+		fmt.Fprintln(cmd.OutOrStdout(), "Outcome: session only")
+	}
 }
 
 func resolveInvestigationSessionID(

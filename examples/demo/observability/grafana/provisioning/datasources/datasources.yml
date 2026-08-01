@@ -1,0 +1,22 @@
+apiVersion: 1
+prune: true
+
+datasources:
+  - name: Prometheus
+    uid: local-prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      httpMethod: POST
+      prometheusType: Prometheus
+      prometheusVersion: 3.13.2
+
+  - name: Loki
+    uid: local-loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    editable: false

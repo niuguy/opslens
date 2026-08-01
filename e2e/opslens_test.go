@@ -527,13 +527,31 @@ func TestOpsLensBinaryInteractiveInvestigationChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	output = waitForInteractiveText(t, chunks, output, "DNS remains a hypothesis")
-	if _, err := terminal.Write([]byte("/exit\r")); err != nil {
+	output = waitForInteractiveText(t, chunks, output, "1. Keep this investigation as a session only")
+	if _, err := terminal.Write([]byte("1\r")); err != nil {
+		t.Fatal(err)
+	}
+	output = waitForInteractiveText(t, chunks, output, "Outcome recorded")
+	if _, err := terminal.Write([]byte("\r")); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("interactive investigation: %v\noutput:\n%s", err, output)
 	}
 
+	listJSON := runBinary(
+		t,
+		binary,
+		project,
+		environment,
+		"inv",
+		"list",
+		"--json",
+	)
+	var sessions []domain.InvestigationSession
+	if err := json.Unmarshal([]byte(listJSON), &sessions); err != nil || len(sessions) != 1 {
+		t.Fatalf("decode interactive investigation list: %v\n%s", err, listJSON)
+	}
 	detailJSON := runBinary(
 		t,
 		binary,
@@ -541,10 +559,11 @@ func TestOpsLensBinaryInteractiveInvestigationChat(t *testing.T) {
 		environment,
 		"inv",
 		"show",
-		"latest",
+		sessions[0].ID,
 		"--json",
 	)
 	var detail struct {
+		Session        domain.InvestigationSession         `json:"session"`
 		Messages       []domain.InvestigationMessage       `json:"messages"`
 		ToolExecutions []domain.InvestigationToolExecution `json:"toolExecutions"`
 	}
@@ -553,6 +572,9 @@ func TestOpsLensBinaryInteractiveInvestigationChat(t *testing.T) {
 	}
 	if len(detail.Messages) < 8 || len(detail.ToolExecutions) != 2 {
 		t.Fatalf("interactive trajectory was not persisted: %+v", detail)
+	}
+	if detail.Session.Status != domain.InvestigationSessionCompleted {
+		t.Fatalf("numbered session-only outcome was not persisted: %+v", detail.Session)
 	}
 	if detail.ToolExecutions[0].RunID == detail.ToolExecutions[1].RunID {
 		t.Fatalf("interactive turns share a run ID: %+v", detail.ToolExecutions)

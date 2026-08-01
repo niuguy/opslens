@@ -3,6 +3,52 @@
 The demo contains a checkout service and a payment service. Checkout calls the
 payment service over gRPC at the address configured by `PAYMENT_SERVICE_ADDR`.
 
+## Run a live investigation
+
+From the repository root, start the local monitoring stack and prepare the demo
+catalog and playbook:
+
+```bash
+export OPENAI_API_KEY="your-api-key"
+make demo-up
+```
+
+This starts pinned Grafana, Loki, and Prometheus containers plus a small
+synthetic incident generator. The generator continuously publishes fresh
+checkout payment-connection failures to Loki and exposes the corresponding
+Prometheus counter. Then run the interactive agent against the exact current
+incident window:
+
+```bash
+cd examples/demo
+opslens inv "$(curl -fsS http://localhost:18080/investigation-prompt)"
+```
+
+The agent should search the catalog, execute the checked-in bounded LogQL and
+PromQL queries, correlate `connection refused` log evidence with the checkout
+failure rate, and clearly separate evidence from hypotheses. It will not create
+an incident or remediation issue unless you later choose an outcome with
+`opslens inv resolve`.
+
+Inspect the same evidence in the provisioned interfaces:
+
+- Grafana dashboard: <http://localhost:3000/d/opslens-payment-unreachable>
+- Prometheus: <http://localhost:9090>
+- Loki: <http://localhost:3100>
+
+Useful lifecycle commands from the repository root are:
+
+```bash
+make demo-status
+make demo-down
+make demo-reset  # also removes the demo's Grafana and Prometheus volumes
+```
+
+All published ports bind to loopback. The stack is optional and does not change
+the local-first CLI architecture: raw generated events remain in Loki, while
+OpsLens keeps only its normal local session/audit data and sends bounded tool
+results to the configured model during investigation.
+
 ## Failure behaviour
 
 When the payment service is unreachable, checkout records a `payment connection
@@ -41,8 +87,10 @@ opslens search --mode lexical --evidence-kind query \
   playbook-payment-errors
 ```
 
-With `.opslens/config.json` pointed at a Prometheus-compatible endpoint, capture
-the cataloged metric query over a bounded window:
+With `.opslens/config.json` pointed at compatible endpoints, capture cataloged
+queries over a bounded window. The timestamps below are illustrative; for the
+live stack, use the current window printed by
+`curl http://localhost:18080/scenario`:
 
 ```bash
 opslens telemetry query-prometheus \

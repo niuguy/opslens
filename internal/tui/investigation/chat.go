@@ -26,6 +26,10 @@ type Backend interface {
 		investigation.AgentEventSink,
 	) (investigation.ConversationTurn, error)
 	History(context.Context, string) (investigation.ConversationHistory, error)
+	Resolve(
+		context.Context,
+		investigation.ResolutionRequest,
+	) (investigation.ResolutionResult, error)
 }
 
 type Config struct {
@@ -37,8 +41,18 @@ type Config struct {
 }
 
 type Result struct {
-	SessionID string
+	SessionID  string
+	Resolution *investigation.ResolutionResult
 }
+
+type outcomeStage uint8
+
+const (
+	outcomeNone outcomeStage = iota
+	outcomeChoice
+	outcomeIssueKind
+	outcomeResolved
+)
 
 type transcriptEntry struct {
 	role       string
@@ -48,21 +62,24 @@ type transcriptEntry struct {
 }
 
 type model struct {
-	ctx         context.Context
-	backend     Backend
-	title       string
-	sessionID   string
-	initialText string
-	entries     []transcriptEntry
-	viewport    viewport.Model
-	input       textarea.Model
-	width       int
-	height      int
-	busy        bool
-	status      string
-	turnCancel  context.CancelFunc
-	stream      <-chan streamItem
-	lastError   error
+	ctx          context.Context
+	backend      Backend
+	title        string
+	sessionID    string
+	initialText  string
+	entries      []transcriptEntry
+	viewport     viewport.Model
+	input        textarea.Model
+	width        int
+	height       int
+	busy         bool
+	status       string
+	turnCancel   context.CancelFunc
+	stream       <-chan streamItem
+	lastError    error
+	outcome      outcomeStage
+	withIncident bool
+	resolution   *investigation.ResolutionResult
 }
 
 type streamStartedMsg struct {
@@ -79,6 +96,12 @@ type streamItem struct {
 type streamItemMsg struct {
 	item   streamItem
 	stream <-chan streamItem
+}
+
+type resolutionFinishedMsg struct {
+	result  investigation.ResolutionResult
+	request investigation.ResolutionRequest
+	err     error
 }
 
 func Run(ctx context.Context, backend Backend, config Config) (Result, error) {
@@ -113,7 +136,7 @@ func Run(ctx context.Context, backend Backend, config Config) (Result, error) {
 		return Result{}, err
 	}
 	final := finalModel.(model)
-	return Result{SessionID: final.sessionID}, nil
+	return Result{SessionID: final.sessionID, Resolution: final.resolution}, nil
 }
 
 func newModel(
@@ -191,6 +214,10 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.refreshViewport()
 			return m, nil
 		}
+	case resolutionFinishedMsg:
+		m.finishResolution(message)
+		m.refreshViewport()
+		return m, nil
 	case tea.KeyPressMsg:
 		keyName := message.Keystroke()
 		if keyName == "ctrl+c" {
@@ -205,6 +232,9 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if keyName == "enter" {
+			if m.outcome == outcomeResolved {
+				return m, tea.Quit
+			}
 			return m.submit(m.input.Value())
 		}
 	}
@@ -228,11 +258,64 @@ func (m model) submit(raw string) (tea.Model, tea.Cmd) {
 	case "/help":
 		m.entries = append(m.entries, transcriptEntry{
 			role: "system",
-			text: "Commands: /help, /exit. Press Enter to send, Ctrl+J for a newline, and Ctrl+C to cancel the current run or exit while idle. After leaving, use `opslens inv resolve <session-id> --as <outcome>` to record an outcome.",
+			text: "Commands: /help, /exit. Press Enter to send, Ctrl+J for a newline, and Ctrl+C to cancel the current run or exit while idle. After each conclusion, choose a numbered outcome or type a follow-up question.",
 		})
 		m.input.Reset()
 		m.refreshViewport()
 		return m, nil
+	}
+	if m.outcome == outcomeChoice {
+		switch raw {
+		case "1":
+			return m.resolve(investigation.ResolutionRequest{SessionOnly: true})
+		case "2":
+			return m.resolve(investigation.ResolutionRequest{RecordIncident: true})
+		case "3":
+			return m.chooseIssueKind(false)
+		case "4":
+			return m.chooseIssueKind(true)
+		default:
+			if numericChoice(raw) {
+				m.entries = append(m.entries, transcriptEntry{
+					role: "error",
+					text: "Choose 1, 2, 3, or 4—or type a follow-up question.",
+				})
+				m.input.Reset()
+				m.refreshViewport()
+				return m, nil
+			}
+			m.outcome = outcomeNone
+			m.input.Placeholder = "Ask about the incident or paste more evidence…"
+		}
+	}
+	if m.outcome == outcomeIssueKind {
+		if raw == "5" || strings.EqualFold(raw, "back") {
+			m.outcome = outcomeChoice
+			m.withIncident = false
+			m.entries = append(m.entries, transcriptEntry{
+				role: "system",
+				text: investigation.OutcomeChoicePrompt,
+			})
+			m.input.Reset()
+			m.input.Placeholder = "Choose 1-4, or type a follow-up question…"
+			m.status = "Choose an investigation outcome"
+			m.refreshViewport()
+			return m, nil
+		}
+		kind, ok := issueKindChoice(raw)
+		if !ok {
+			m.entries = append(m.entries, transcriptEntry{
+				role: "error",
+				text: "Choose issue type 1, 2, 3, or 4; choose 5 to go back.",
+			})
+			m.input.Reset()
+			m.refreshViewport()
+			return m, nil
+		}
+		return m.resolve(investigation.ResolutionRequest{
+			RecordIncident: m.withIncident,
+			IssueKind:      kind,
+		})
 	}
 	m.entries = append(m.entries, transcriptEntry{role: "user", text: raw})
 	m.input.Reset()
@@ -240,6 +323,7 @@ func (m model) submit(raw string) (tea.Model, tea.Cmd) {
 	m.busy = true
 	m.lastError = nil
 	m.status = "Starting investigation…"
+	m.outcome = outcomeNone
 	m.refreshViewport()
 	turnContext, cancel := context.WithCancel(m.ctx)
 	m.turnCancel = cancel
@@ -254,6 +338,113 @@ func (m model) submit(raw string) (tea.Model, tea.Cmd) {
 		raw,
 		title,
 	)
+}
+
+func (m model) chooseIssueKind(withIncident bool) (tea.Model, tea.Cmd) {
+	m.outcome = outcomeIssueKind
+	m.withIncident = withIncident
+	m.entries = append(m.entries, transcriptEntry{
+		role: "system",
+		text: `Choose the remediation issue type:
+1. Bug
+2. Task
+3. Follow-up
+4. Problem
+5. Back`,
+	})
+	m.input.Reset()
+	m.input.Placeholder = "Choose issue type 1-4, or 5 to go back…"
+	m.status = "Choose a remediation issue type"
+	m.refreshViewport()
+	return m, nil
+}
+
+func (m model) resolve(request investigation.ResolutionRequest) (tea.Model, tea.Cmd) {
+	request.SessionID = m.sessionID
+	m.busy = true
+	m.input.Reset()
+	m.input.Blur()
+	m.status = "Recording selected outcome…"
+	return m, func() tea.Msg {
+		result, err := m.backend.Resolve(m.ctx, request)
+		return resolutionFinishedMsg{result: result, request: request, err: err}
+	}
+}
+
+func (m *model) finishResolution(message resolutionFinishedMsg) {
+	m.busy = false
+	if message.err != nil {
+		m.lastError = message.err
+		if message.request.IssueKind != "" {
+			m.outcome = outcomeIssueKind
+			m.withIncident = message.request.RecordIncident
+			m.input.Placeholder = "Choose issue type 1-4, or 5 to go back…"
+		} else {
+			m.outcome = outcomeChoice
+			m.input.Placeholder = "Choose 1-4, or type a follow-up question…"
+		}
+		m.status = "Could not record outcome; choose again"
+		m.entries = append(m.entries, transcriptEntry{
+			role: "error",
+			text: message.err.Error(),
+		})
+		m.input.Focus()
+		return
+	}
+	m.resolution = &message.result
+	m.outcome = outcomeResolved
+	m.status = "Outcome recorded · press Enter to exit"
+	m.entries = append(m.entries, transcriptEntry{
+		role: "system",
+		text: resolutionSummary(message.result),
+	})
+	m.input.Placeholder = "Press Enter to exit"
+	m.input.Focus()
+}
+
+func issueKindChoice(raw string) (domain.RemediationIssueKind, bool) {
+	switch raw {
+	case "1":
+		return domain.RemediationIssueBug, true
+	case "2":
+		return domain.RemediationIssueTask, true
+	case "3":
+		return domain.RemediationIssueFollowUp, true
+	case "4":
+		return domain.RemediationIssueProblem, true
+	default:
+		return "", false
+	}
+}
+
+func numericChoice(raw string) bool {
+	for _, character := range raw {
+		if character < '0' || character > '9' {
+			return false
+		}
+	}
+	return raw != ""
+}
+
+func resolutionSummary(result investigation.ResolutionResult) string {
+	parts := []string{"Outcome recorded."}
+	if result.Incident != nil {
+		parts = append(parts, fmt.Sprintf("Incident: %s", result.Incident.ID))
+	}
+	if result.Issue != nil {
+		parts = append(parts, fmt.Sprintf(
+			"Remediation issue: %s (%s)",
+			result.Issue.ID,
+			result.Issue.Kind,
+		))
+	}
+	if result.Incident == nil && result.Issue == nil {
+		parts = append(parts, "Kept as a session only.")
+	}
+	for _, warning := range result.Warnings {
+		parts = append(parts, "Warning: "+warning)
+	}
+	return strings.Join(parts, "\n")
 }
 
 func startTurn(
@@ -323,10 +514,16 @@ func (m *model) finishTurn(item streamItem) {
 			text: item.turn.Run.Text,
 		})
 		m.status = fmt.Sprintf(
-			"Conclusion ready · %d turn(s) · %d tool call(s)",
+			"Conclusion ready · choose 1-4 · %d turn(s) · %d tool call(s)",
 			item.turn.Run.Turns,
 			item.turn.Run.ToolCalls,
 		)
+		m.outcome = outcomeChoice
+		m.entries = append(m.entries, transcriptEntry{
+			role: "system",
+			text: investigation.OutcomeChoicePrompt,
+		})
+		m.input.Placeholder = "Choose 1-4, or type a follow-up question…"
 	} else {
 		m.status = "Ready"
 	}

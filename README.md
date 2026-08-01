@@ -162,21 +162,6 @@ separate product over documented, portable interfaces.
 
 Contributions are welcome; read [CONTRIBUTING.md](CONTRIBUTING.md) before
 submitting a change. Report vulnerabilities using the private process in
-[SECURITY.md](SECURITY.md). The project name and branding are covered separately
-in [TRADEMARKS.md](TRADEMARKS.md).
-
-## Development
-
-Go 1.25 or later is required:
-
-```bash
-make check
-make eval-investigation
-make verify-demo
-make build
-```
-
-Deterministic tests use fake OpenAI and observability endpoints. A real provider
-is contacted only by explicitly selected live tests.
+[SECURITY.md](SECURITY.md).
 
 OpsLens is available under the [MIT License](LICENSE).

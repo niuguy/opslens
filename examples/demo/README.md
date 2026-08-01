@@ -49,6 +49,43 @@ the local-first CLI architecture: raw generated events remain in Loki, while
 OpsLens keeps only its normal local session/audit data and sends bounded tool
 results to the configured model during investigation.
 
+## Record the terminal demo
+
+The checked-in [VHS tapes](tapes) keep the public walkthrough reproducible. The
+first tape is deterministic and does not need Docker or an API key:
+
+```bash
+brew install vhs
+make demo-tapes-validate
+make demo-tape-onboarding
+```
+
+It records project initialization, the one-column `/` command palette, local
+index statistics, and confirmed lexical-only playbook ingestion. GIF, MP4, and
+a command-palette still are written to the ignored `dist/vhs/` directory.
+
+The live tape uses the same Grafana, Loki, Prometheus, and OpenAI path as a real
+investigation. It is deliberately separate because it starts Docker services
+and makes billable model calls:
+
+```bash
+export OPENAI_API_KEY="your-api-key"
+make demo-tape-live
+make demo-down
+```
+
+To regenerate the shorter recording embedded in the repository README:
+
+```bash
+export OPENAI_API_KEY="your-api-key"
+make demo-tape-readme
+```
+
+The key is inherited by the recording process; it is never written into a tape
+or typed on screen. Hidden setup creates a disposable project under
+`/tmp/opslens-vhs/` so recording does not change the checked-in demo state or
+add copied packages to repository-wide Go checks.
+
 ## Failure behaviour
 
 When the payment service is unreachable, checkout records a `payment connection

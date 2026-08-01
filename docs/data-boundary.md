@@ -1,6 +1,6 @@
 # Local and OpenAI data boundary
 
-OpsLens is local-first, not model-free. This document describes the v0.1 data
+OpsLens is local-first, not model-free. This document describes the current data
 flow implemented in the CLI so an operator can decide which commands are
 appropriate for a project.
 
@@ -144,7 +144,7 @@ Catalog building, local issue/incident lifecycle commands, deterministic
 evaluation, and JSONL replay also operate locally unless followed by an
 OpenAI-backed `ask` or `inv` command.
 
-## v0.1 support limits
+## Current support limits
 
 - One operator and one project-local SQLite database.
 - OpenAI is the only implemented model provider.
@@ -152,5 +152,4 @@ OpenAI-backed `ask` or `inv` command.
 - No automatic remediation or agent write tools.
 - Optional live telemetry adapters are preview features, not a supported
   production mirroring pipeline.
-- No MongoDB/shared deployment, additional provider adapter, or external issue
-  export yet.
+- No shared database, additional model adapter, or external issue export yet.

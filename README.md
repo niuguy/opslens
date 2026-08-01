@@ -22,17 +22,16 @@ brew install niuguy/tap/opslens
 Release archives and checksums remain available from GitHub Releases for manual
 installation.
 
-## Three-command quickstart
+## Quickstart
 
-Set the API key, enter the project, then initialize, ingest, and investigate:
+Set the API key, initialize the project, then open the investigation chat:
 
 ```bash
 export OPENAI_API_KEY="your-api-key"
 cd /path/to/project
 
 opslens init .
-opslens ingest runbooks
-opslens inv "paste the symptom or exact error here"
+opslens
 ```
 
 In a terminal, `inv` opens the investigation chat immediately, shows each
@@ -43,15 +42,22 @@ choose a numbered outcome: session only, incident, remediation issue, or both.
 Issue outcomes open a second numbered bug/task/follow-up/problem choice. Typing
 a sentence instead continues the investigation.
 
+Inside the chat, `/help` lists concise controls including `/new`, `/resume`,
+`/sessions`, `/show`, `/record`, `/doctor`, `/stats`, `/catalog`, `/playbooks`,
+`/incidents`, `/issues`, preview-first `/ingest`, confirmed `/note`, and
+confirmed `/close`. Slash commands execute typed local application operations;
+normal text continues the audited ReAct agent loop. Use `//` when evidence
+itself begins with a slash.
+
 All human-facing terminal commands use the same Bubble Tea and Lip Gloss visual
 system. Non-interactive results stay in terminal scrollback as compact inline
 panels; the investigation chat alone uses the full-window interface. Redirected
 output, JSON, shell completion, and deterministic evaluation remain plain and
 ANSI-free for scripts.
 
-Replace `runbooks` with the smallest documentation or source directory that has
-useful operational context. Before the first ingest, preview exactly what would
-be selected:
+Ingestion is optional enrichment. From the chat, `/ingest runbooks` previews
+selection and asks for a numbered lexical-only or embeddings choice. The
+scriptable equivalent remains:
 
 ```bash
 opslens ingest runbooks --dry-run

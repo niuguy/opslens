@@ -253,6 +253,15 @@ Implemented and verified:
   Prometheus counter. `make demo-up` prepares the demo catalog/playbook and
   prints a current-window `opslens inv` command; deterministic unit and
   real-stack verification do not call OpenAI.
+- Bare `opslens` launches the investigation chat on a TTY; piped evidence uses
+  the same one-shot intake path, while empty redirected input retains help.
+  Typed chat commands provide `/new`, `/resume`, `/sessions`, `/show`,
+  `/record`, local `/doctor`, `/stats`, optional `/catalog` and `/playbooks`,
+  incident/issue inspection, preview-plus-numbered-confirmation `/ingest`, and
+  confirmed incident-note and incident/issue-close operations. Ordinary text
+  remains an iterative bounded ReAct turn, `//` escapes literal slash-prefixed
+  evidence, and chat commands never invoke a shell or recursively dispatch
+  Cobra.
 
 Current commands:
 

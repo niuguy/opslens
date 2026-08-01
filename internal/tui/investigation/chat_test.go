@@ -112,6 +112,166 @@ func TestChatExitCommandQuitsWithoutCallingBackend(t *testing.T) {
 	}
 }
 
+func TestChatSessionCommandsListResumeAndStartNew(t *testing.T) {
+	now := time.Now()
+	backend := &stubBackend{history: investigation.ConversationHistory{
+		Session: domain.InvestigationSession{
+			ID:        "session-previous",
+			Status:    domain.InvestigationSessionActive,
+			Title:     "Previous checkout failure",
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+		Messages: []domain.InvestigationMessage{{
+			Role: domain.SessionMessageUser,
+			Content: []domain.SessionContent{{
+				Type: domain.SessionContentText,
+				Text: "checkout is unavailable",
+			}},
+		}},
+	}}
+	m := newModel(t.Context(), backend, Config{}, investigation.ConversationHistory{})
+
+	updated, command := m.submit("/sessions")
+	m = updated.(model)
+	if command == nil || !m.busy {
+		t.Fatal("/sessions did not load asynchronously")
+	}
+	updated, command = m.Update(command())
+	m = updated.(model)
+	if command != nil || m.busy ||
+		!strings.Contains(renderEntries(m.entries, 80), "session-previous") {
+		t.Fatalf("/sessions did not render recent sessions: %+v", m)
+	}
+
+	updated, command = m.submit("/resume latest")
+	m = updated.(model)
+	if command == nil || !m.busy {
+		t.Fatal("/resume did not load asynchronously")
+	}
+	updated, command = m.Update(command())
+	m = updated.(model)
+	if command != nil || m.sessionID != "session-previous" ||
+		!strings.Contains(renderEntries(m.entries, 80), "checkout is unavailable") {
+		t.Fatalf("/resume did not replace the active transcript: %+v", m)
+	}
+
+	updated, command = m.submit("/new")
+	m = updated.(model)
+	if command != nil || m.sessionID != "" || m.title != "" || m.outcome != outcomeNone {
+		t.Fatalf("/new did not reset the chat: %+v", m)
+	}
+}
+
+func TestChatEscapedSlashIsSentToAgent(t *testing.T) {
+	backend := &stubBackend{}
+	m := newModel(t.Context(), backend, Config{}, investigation.ConversationHistory{})
+	updated, command := m.submit("//healthz is failing")
+	m = updated.(model)
+	if command == nil || !m.busy {
+		t.Fatalf("escaped slash did not start an agent turn: %+v", m)
+	}
+	for command != nil {
+		message := command()
+		updated, command = m.Update(message)
+		m = updated.(model)
+		if !m.busy {
+			break
+		}
+	}
+	if !strings.Contains(renderEntries(m.entries, 80), "/healthz is failing") {
+		t.Fatal("escaped slash was not preserved as user input")
+	}
+}
+
+func TestChatLocalCommandDoesNotStartAgentTurn(t *testing.T) {
+	backend := &stubBackend{}
+	m := newModel(t.Context(), backend, Config{}, investigation.ConversationHistory{})
+	updated, command := m.submit("/stats")
+	m = updated.(model)
+	if command == nil || !m.busy {
+		t.Fatal("/stats did not run asynchronously")
+	}
+	updated, command = m.Update(command())
+	m = updated.(model)
+	if command != nil || m.busy || backend.submits != 0 {
+		t.Fatalf("/stats unexpectedly started an agent turn: %+v", m)
+	}
+	if !strings.Contains(renderEntries(m.entries, 80), "local command stats") {
+		t.Fatal("/stats output was not rendered")
+	}
+}
+
+func TestChatIngestRequiresNumberedConfirmation(t *testing.T) {
+	backend := &stubBackend{}
+	m := newModel(t.Context(), backend, Config{}, investigation.ConversationHistory{})
+	updated, command := m.submit("/ingest runbooks")
+	m = updated.(model)
+	if command == nil || !m.busy {
+		t.Fatal("/ingest did not preview asynchronously")
+	}
+	updated, command = m.Update(command())
+	m = updated.(model)
+	if command != nil || m.busy || m.pendingIngest == nil {
+		t.Fatalf("/ingest did not wait for confirmation: %+v", m)
+	}
+	content := renderEntries(m.entries, 80)
+	if !strings.Contains(content, "1. Lexical-only") ||
+		!strings.Contains(content, "2. Lexical and embeddings") {
+		t.Fatalf("ingestion choices were not rendered:\n%s", content)
+	}
+
+	updated, command = m.submit("1")
+	m = updated.(model)
+	if command == nil || !m.busy {
+		t.Fatal("lexical ingestion choice did not execute")
+	}
+	updated, command = m.Update(command())
+	m = updated.(model)
+	if command != nil || m.busy || m.pendingIngest != nil {
+		t.Fatalf("confirmed ingestion did not complete: %+v", m)
+	}
+	if len(backend.localRequests) != 2 ||
+		backend.localRequests[0].Name != "ingest-preview" ||
+		backend.localRequests[1].Name != "ingest-lexical" {
+		t.Fatalf("unexpected local command sequence: %+v", backend.localRequests)
+	}
+}
+
+func TestChatCloseRequiresNumberedConfirmation(t *testing.T) {
+	backend := &stubBackend{}
+	m := newModel(t.Context(), backend, Config{}, investigation.ConversationHistory{})
+	updated, command := m.submit("/close incident incident-1")
+	m = updated.(model)
+	if command == nil || !m.busy {
+		t.Fatal("/close did not prepare asynchronously")
+	}
+	updated, command = m.Update(command())
+	m = updated.(model)
+	if command != nil || m.busy || m.pendingAction == nil {
+		t.Fatalf("/close did not wait for confirmation: %+v", m)
+	}
+	if !strings.Contains(renderEntries(m.entries, 80), "1. Confirm close") {
+		t.Fatal("close confirmation was not rendered")
+	}
+
+	updated, command = m.submit("1")
+	m = updated.(model)
+	if command == nil || !m.busy {
+		t.Fatal("confirmed close did not execute")
+	}
+	updated, command = m.Update(command())
+	m = updated.(model)
+	if command != nil || m.busy || m.pendingAction != nil {
+		t.Fatalf("confirmed close did not complete: %+v", m)
+	}
+	if len(backend.localRequests) != 2 ||
+		backend.localRequests[0].Name != "close-preview" ||
+		backend.localRequests[1].Name != "close-incident" {
+		t.Fatalf("unexpected close sequence: %+v", backend.localRequests)
+	}
+}
+
 func TestChatCtrlCCancelsCurrentRunAndKeepsSession(t *testing.T) {
 	backend := &blockingBackend{}
 	m := newModel(t.Context(), backend, Config{}, investigation.ConversationHistory{})
@@ -159,6 +319,8 @@ func TestChatCtrlCCancelsCurrentRunAndKeepsSession(t *testing.T) {
 type stubBackend struct {
 	submits           int
 	resolutionRequest investigation.ResolutionRequest
+	history           investigation.ConversationHistory
+	localRequests     []LocalCommandRequest
 }
 
 func (b *stubBackend) Submit(
@@ -217,7 +379,29 @@ func (b *stubBackend) History(
 	context.Context,
 	string,
 ) (investigation.ConversationHistory, error) {
-	return investigation.ConversationHistory{}, nil
+	return b.history, nil
+}
+
+func (b *stubBackend) RecentSessions(
+	context.Context,
+	int,
+) ([]domain.InvestigationSession, error) {
+	if b.history.Session.ID != "" {
+		return []domain.InvestigationSession{b.history.Session}, nil
+	}
+	return []domain.InvestigationSession{{
+		ID:     "session-1",
+		Status: domain.InvestigationSessionActive,
+		Title:  "Payment failure",
+	}}, nil
+}
+
+func (b *stubBackend) ExecuteLocal(
+	_ context.Context,
+	request LocalCommandRequest,
+) (string, error) {
+	b.localRequests = append(b.localRequests, request)
+	return "local command " + request.Name, nil
 }
 
 func (b *stubBackend) Resolve(
@@ -280,6 +464,20 @@ func (*blockingBackend) History(
 	string,
 ) (investigation.ConversationHistory, error) {
 	return investigation.ConversationHistory{}, nil
+}
+
+func (*blockingBackend) RecentSessions(
+	context.Context,
+	int,
+) ([]domain.InvestigationSession, error) {
+	return nil, nil
+}
+
+func (*blockingBackend) ExecuteLocal(
+	context.Context,
+	LocalCommandRequest,
+) (string, error) {
+	return "", nil
 }
 
 func (*blockingBackend) Resolve(

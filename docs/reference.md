@@ -649,6 +649,10 @@ with the command printed by the setup script.
 
 ## Commands
 
+Bare `opslens` opens the interactive investigation chat on a terminal. Within
+the chat, `/help` lists concise session and local-operations commands. Existing
+subcommands below remain stable for scripts, JSON output, and advanced usage.
+
 ```text
 opslens init [directory]       Create config, database, and schema
 opslens doctor                 Check SQLite, OpenAI credentials, and model access

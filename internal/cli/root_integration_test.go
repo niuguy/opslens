@@ -20,6 +20,7 @@ import (
 	playbookpkg "github.com/niuguy/opslens/internal/playbook"
 	storesqlite "github.com/niuguy/opslens/internal/store/sqlite"
 	"github.com/niuguy/opslens/internal/testutil"
+	investigationtui "github.com/niuguy/opslens/internal/tui/investigation"
 )
 
 func TestCLIIntegrationInvestigationEvaluation(t *testing.T) {
@@ -152,6 +153,128 @@ func TestCLIIntegrationInvestigationIntakeWorkflow(t *testing.T) {
 		stdinStarted.Intake.Redactions != 1 ||
 		strings.Contains(stdinStarted.Intake.Text, "stdin-secret") {
 		t.Fatalf("unexpected stdin investigation: %+v", stdinStarted)
+	}
+}
+
+func TestCLIIntegrationBareCommandUsesPipedEvidence(t *testing.T) {
+	project := newIntegrationProject(t)
+	runCLICommand(t, "init", project)
+	fakeOpenAI := testutil.NewOpenAIServer()
+	defer fakeOpenAI.Close()
+	configureTestOpenAI(t, project, fakeOpenAI.URL())
+	chdirForTest(t, project)
+	t.Setenv("OPENAI_API_KEY", testutil.TestAPIKey)
+
+	output, err := executeCLICommandWithInput(
+		"payment connection refused while checkout called payment",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output, "Investigation session:") ||
+		!strings.Contains(output, "payment-service reachability") {
+		t.Fatalf("bare command did not investigate piped evidence:\n%s", output)
+	}
+}
+
+func TestCLIIntegrationBareCommandWithEmptyRedirectedInputShowsHelp(t *testing.T) {
+	output := runCLICommand(t)
+	if !strings.Contains(output, "Usage:") ||
+		!strings.Contains(output, "Available Commands:") {
+		t.Fatalf("bare command with empty redirected input did not show help:\n%s", output)
+	}
+}
+
+func TestCLIIntegrationChatLocalCommandsAndConfirmedIngestion(t *testing.T) {
+	project := newIntegrationProject(t)
+	runCLICommand(t, "init", project)
+	if err := os.MkdirAll(filepath.Join(project, "runbooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(project, "runbooks", "payment.md"),
+		[]byte("Check PAYMENT_SERVICE_ADDR when checkout cannot reach payment.\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	chdirForTest(t, project)
+	runCLICommand(
+		t,
+		"incident", "create", "Checkout payment failure",
+		"--id", "incident-chat",
+	)
+	runCLICommand(
+		t,
+		"inv", "--record-only",
+		"--incident", "incident-chat",
+		"payment connection refused",
+	)
+	r, err := openRuntime(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	backend := newInvestigationChatBackend(r, "")
+
+	for _, request := range []investigationtui.LocalCommandRequest{
+		{Name: "stats"},
+		{Name: "catalog"},
+		{Name: "playbooks"},
+		{Name: "incidents"},
+		{Name: "issues"},
+		{Name: "ingest-preview", Args: []string{"runbooks"}},
+	} {
+		output, err := backend.ExecuteLocal(t.Context(), request)
+		if err != nil {
+			t.Fatalf("execute local command %+v: %v", request, err)
+		}
+		if strings.TrimSpace(output) == "" {
+			t.Fatalf("local command returned empty output: %+v", request)
+		}
+	}
+	output, err := backend.ExecuteLocal(t.Context(), investigationtui.LocalCommandRequest{
+		Name: "ingest-lexical",
+		Args: []string{"runbooks"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output, "Indexed: 2") ||
+		!strings.Contains(output, "lexical-only") {
+		t.Fatalf("unexpected confirmed ingestion output:\n%s", output)
+	}
+	sessions, err := backend.RecentSessions(t.Context(), 1)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("load linked chat session: %v %+v", err, sessions)
+	}
+	preview, err := backend.ExecuteLocal(t.Context(), investigationtui.LocalCommandRequest{
+		Name: "note-preview",
+		Args: []string{sessions[0].ID, "observation", "Payment connection refusal confirmed."},
+	})
+	if err != nil || !strings.Contains(preview, "incident-chat") {
+		t.Fatalf("preview incident note: %v\n%s", err, preview)
+	}
+	noteOutput, err := backend.ExecuteLocal(t.Context(), investigationtui.LocalCommandRequest{
+		Name: "incident-note",
+		Args: []string{sessions[0].ID, "observation", "Payment connection refusal confirmed."},
+	})
+	if err != nil || !strings.Contains(noteOutput, "Incident note recorded") {
+		t.Fatalf("record incident note: %v\n%s", err, noteOutput)
+	}
+	closePreview, err := backend.ExecuteLocal(t.Context(), investigationtui.LocalCommandRequest{
+		Name: "close-preview",
+		Args: []string{"incident", "incident-chat"},
+	})
+	if err != nil || !strings.Contains(closePreview, "Close incident") {
+		t.Fatalf("preview incident close: %v\n%s", err, closePreview)
+	}
+	closeOutput, err := backend.ExecuteLocal(t.Context(), investigationtui.LocalCommandRequest{
+		Name: "close-incident",
+		Args: []string{"incident-chat"},
+	})
+	if err != nil || !strings.Contains(closeOutput, "incident-chat closed") {
+		t.Fatalf("close incident: %v\n%s", err, closeOutput)
 	}
 }
 
@@ -548,10 +671,10 @@ func TestCLIIntegrationInvestigationFailureGuidance(t *testing.T) {
 func TestRootHelpLeadsWithInvestigationWorkflow(t *testing.T) {
 	output := runCLICommand(t, "--help")
 	for _, expected := range []string{
-		"opslens inv",
+		`Run "opslens"`,
 		"symptom, exact error, alert, or piped log dump",
-		"read-only evidence tools",
-		"inv resolve",
+		"uses read-only",
+		"asks for an explicit",
 	} {
 		if !strings.Contains(output, expected) {
 			t.Fatalf("root help missing %q:\n%s", expected, output)
@@ -567,7 +690,7 @@ func TestCLIOnboardingPrintsSafeNextCommands(t *testing.T) {
 		`export OPENAI_API_KEY="your-api-key"`,
 		"opslens ingest runbooks --dry-run",
 		"opslens ingest runbooks",
-		`opslens inv "paste the symptom or exact error"`,
+		"  opslens\n",
 	} {
 		if !strings.Contains(initOutput, expected) {
 			t.Fatalf("init output missing %q:\n%s", expected, initOutput)

@@ -1,0 +1,55 @@
+package investigationtui
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestParseChatInput(t *testing.T) {
+	tests := []struct {
+		raw       string
+		command   chatCommandName
+		args      int
+		literal   string
+		isCommand bool
+		wantError bool
+	}{
+		{raw: "payment failed", literal: "payment failed"},
+		{raw: "/help", command: chatCommandHelp, isCommand: true},
+		{raw: "/resume session-1", command: chatCommandResume, args: 1, isCommand: true},
+		{raw: "/history", command: chatCommandSessions, isCommand: true},
+		{raw: "//healthz is failing", literal: "/healthz is failing"},
+		{raw: "/unknown", wantError: true},
+	}
+	for _, test := range tests {
+		parsed, err := parseChatInput(test.raw)
+		if (err != nil) != test.wantError {
+			t.Fatalf("parseChatInput(%q) error = %v", test.raw, err)
+		}
+		if err != nil {
+			continue
+		}
+		if parsed.command != test.command ||
+			len(parsed.args) != test.args ||
+			parsed.literal != test.literal ||
+			parsed.isCommand != test.isCommand {
+			t.Fatalf("parseChatInput(%q) = %+v", test.raw, parsed)
+		}
+	}
+}
+
+func TestChatCommandHelpListsNavigationAndOutcomeCommands(t *testing.T) {
+	help := chatCommandHelpText()
+	for _, expected := range []string{
+		"/new",
+		"/resume",
+		"/sessions",
+		"/show",
+		"/record",
+		"//",
+	} {
+		if !strings.Contains(help, expected) {
+			t.Fatalf("chat help missing %q:\n%s", expected, help)
+		}
+	}
+}

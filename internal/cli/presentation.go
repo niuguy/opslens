@@ -79,6 +79,9 @@ func shouldUseTerminalPresentation(
 	if !terminalFile(output) || cliFlagEnabled(args, "--json") {
 		return false
 	}
+	if len(args) == 0 && terminalFile(input) {
+		return false
+	}
 	topLevel := firstCommandArgument(args)
 	if topLevel == "eval" || topLevel == "completion" || topLevel == "__complete" {
 		return false

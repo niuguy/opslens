@@ -39,7 +39,18 @@ the agent. See [the playbook specification](playbook-spec.md).
 
 ## Start with what you have
 
-Pass a symptom or exact error directly:
+In an initialized project, bare `opslens` opens the interactive chat:
+
+```bash
+opslens
+```
+
+Use `/help` inside the chat for session navigation, local diagnostics, optional
+catalog/playbook inspection, preview-first ingestion, and incident/issue views.
+These commands do not pass through a shell. Normal text remains a fresh bounded
+ReAct run in the same durable investigation session.
+
+You can still pass a symptom or exact error directly:
 
 ```bash
 opslens inv "checkout cannot reach payment: connection refused"

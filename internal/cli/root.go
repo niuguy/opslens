@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -48,20 +49,52 @@ func Execute(version string) error {
 }
 
 func newRootCommand(version string) *cobra.Command {
+	investigationCommand := newInvestigationCommand()
 	root := &cobra.Command{
 		Use:   "opslens",
 		Short: "Investigate operational failures from local project evidence",
 		Long: `OpsLens is a local-first operational investigation assistant.
 
-Start with "opslens inv" and a symptom, exact error, alert, or piped log dump.
-The agent uses read-only evidence tools, preserves an auditable session, and
-requires an explicit "inv resolve" command before creating an incident or issue.`,
-		Example: `  opslens inv "payment connection refused"
-  kubectl logs deployment/checkout | opslens inv
+Run "opslens" in an initialized project to open the investigation chat. The
+agent accepts a symptom, exact error, alert, or piped log dump; uses read-only
+evidence tools; preserves an auditable session; and asks for an explicit
+numbered choice before creating an incident or issue. Existing subcommands
+remain available for scripts and automation.`,
+		Example: `  opslens
+  opslens inv "payment connection refused"
+  kubectl logs deployment/checkout | opslens
   opslens inv -s latest "What remains unproven?"
   opslens inv show latest`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		Args:          cobra.NoArgs,
+	}
+	root.RunE = func(cmd *cobra.Command, _ []string) error {
+		input := cmd.InOrStdin()
+		if !terminalFile(input) {
+			data, err := io.ReadAll(io.LimitReader(
+				input,
+				investigation.MaxIntakeBytes+1,
+			))
+			if err != nil {
+				return fmt.Errorf("read investigation input: %w", err)
+			}
+			if len(data) > investigation.MaxIntakeBytes {
+				return errors.New("investigation input exceeds 256 KiB")
+			}
+			if strings.TrimSpace(string(data)) == "" {
+				return cmd.Help()
+			}
+			investigationCommand.SetIn(bytes.NewReader(data))
+		} else if !terminalFile(cmd.OutOrStdout()) {
+			return cmd.Help()
+		} else {
+			investigationCommand.SetIn(input)
+		}
+		investigationCommand.SetContext(cmd.Context())
+		investigationCommand.SetOut(cmd.OutOrStdout())
+		investigationCommand.SetErr(cmd.ErrOrStderr())
+		return investigationCommand.RunE(investigationCommand, nil)
 	}
 	root.Version = version
 	root.SetVersionTemplate("opslens {{.Version}}\n")
@@ -72,7 +105,7 @@ requires an explicit "inv resolve" command before creating an incident or issue.
 		newPlaybookCommand(),
 		newSearchCommand(),
 		newAskCommand(),
-		newInvestigationCommand(),
+		investigationCommand,
 		newStatsCommand(),
 		newCatalogCommand(),
 		newIncidentCommand(),
@@ -315,7 +348,7 @@ or remediation issue.`,
 				return err
 			}
 			defer r.close()
-			if !recordOnly {
+			if !recordOnly && !useTUI {
 				if err := validateInvestigationAgent(r); err != nil {
 					return err
 				}
@@ -498,40 +531,6 @@ func newInvestigationConversation(
 				Now:         time.Now,
 				NewRecordID: newRecordID,
 			},
-		},
-	)
-}
-
-type investigationChatBackend struct {
-	*investigation.Conversation
-	resolver *investigation.ResolutionService
-}
-
-func newInvestigationChatBackend(
-	r *runtime,
-	incidentID string,
-) *investigationChatBackend {
-	return &investigationChatBackend{
-		Conversation: newInvestigationConversation(r, incidentID),
-		resolver:     newInvestigationResolutionService(r),
-	}
-}
-
-func (b *investigationChatBackend) Resolve(
-	ctx context.Context,
-	request investigation.ResolutionRequest,
-) (investigation.ResolutionResult, error) {
-	return b.resolver.Resolve(ctx, request)
-}
-
-func newInvestigationResolutionService(r *runtime) *investigation.ResolutionService {
-	return investigation.NewResolutionService(
-		r.store,
-		investigation.ResolutionConfig{
-			WorkspaceID: r.cfg.Catalog.WorkspaceID,
-			ProjectID:   r.cfg.Catalog.ProjectID,
-			Now:         time.Now,
-			NewRecordID: newRecordID,
 		},
 	)
 }
@@ -1221,7 +1220,7 @@ func newInitCommand() *cobra.Command {
 				"  opslens ingest runbooks --dry-run  # replace runbooks with your docs path",
 			)
 			fmt.Fprintln(cmd.OutOrStdout(), "  opslens ingest runbooks")
-			fmt.Fprintln(cmd.OutOrStdout(), "  opslens inv \"paste the symptom or exact error\"")
+			fmt.Fprintln(cmd.OutOrStdout(), "  opslens")
 			return nil
 		},
 	}

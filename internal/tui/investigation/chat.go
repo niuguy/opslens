@@ -30,6 +30,8 @@ type Backend interface {
 		context.Context,
 		investigation.ResolutionRequest,
 	) (investigation.ResolutionResult, error)
+	RecentSessions(context.Context, int) ([]domain.InvestigationSession, error)
+	ExecuteLocal(context.Context, LocalCommandRequest) (string, error)
 }
 
 type Config struct {
@@ -62,24 +64,26 @@ type transcriptEntry struct {
 }
 
 type model struct {
-	ctx          context.Context
-	backend      Backend
-	title        string
-	sessionID    string
-	initialText  string
-	entries      []transcriptEntry
-	viewport     viewport.Model
-	input        textarea.Model
-	width        int
-	height       int
-	busy         bool
-	status       string
-	turnCancel   context.CancelFunc
-	stream       <-chan streamItem
-	lastError    error
-	outcome      outcomeStage
-	withIncident bool
-	resolution   *investigation.ResolutionResult
+	ctx           context.Context
+	backend       Backend
+	title         string
+	sessionID     string
+	initialText   string
+	entries       []transcriptEntry
+	viewport      viewport.Model
+	input         textarea.Model
+	width         int
+	height        int
+	busy          bool
+	status        string
+	turnCancel    context.CancelFunc
+	stream        <-chan streamItem
+	lastError     error
+	outcome       outcomeStage
+	withIncident  bool
+	resolution    *investigation.ResolutionResult
+	pendingIngest []string
+	pendingAction *LocalCommandRequest
 }
 
 type streamStartedMsg struct {
@@ -101,6 +105,24 @@ type streamItemMsg struct {
 type resolutionFinishedMsg struct {
 	result  investigation.ResolutionResult
 	request investigation.ResolutionRequest
+	err     error
+}
+
+type sessionsLoadedMsg struct {
+	sessions []domain.InvestigationSession
+	err      error
+}
+
+type historyLoadedMsg struct {
+	history investigation.ConversationHistory
+	resume  bool
+	err     error
+}
+
+type localCommandFinishedMsg struct {
+	name    string
+	request LocalCommandRequest
+	output  string
 	err     error
 }
 
@@ -218,6 +240,98 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.finishResolution(message)
 		m.refreshViewport()
 		return m, nil
+	case sessionsLoadedMsg:
+		m.busy = false
+		m.input.Focus()
+		if message.err != nil {
+			m.appendCommandError(message.err)
+		} else {
+			m.entries = append(m.entries, transcriptEntry{
+				role: "system",
+				text: formatSessionList(message.sessions),
+			})
+			m.status = "Ready"
+		}
+		m.refreshViewport()
+		return m, nil
+	case historyLoadedMsg:
+		m.busy = false
+		m.input.Focus()
+		if message.err != nil {
+			m.appendCommandError(message.err)
+		} else if message.resume {
+			if message.history.Session.Status != domain.InvestigationSessionActive {
+				m.appendCommandError(fmt.Errorf(
+					"investigation session %q is %s; only active sessions can be resumed",
+					message.history.Session.ID,
+					message.history.Session.Status,
+				))
+			} else {
+				m.loadHistory(message.history)
+			}
+		} else {
+			m.entries = append(m.entries, transcriptEntry{
+				role: "system",
+				text: formatHistorySummary(message.history),
+			})
+			m.status = "Ready"
+		}
+		m.refreshViewport()
+		return m, nil
+	case localCommandFinishedMsg:
+		m.busy = false
+		m.input.Focus()
+		if message.err != nil {
+			m.appendCommandError(message.err)
+		} else {
+			m.entries = append(m.entries, transcriptEntry{
+				role: "system",
+				text: message.output,
+			})
+			if message.name == "ingest-preview" {
+				m.pendingIngest = append([]string{}, message.request.Args...)
+				m.entries = append(m.entries, transcriptEntry{
+					role: "system",
+					text: `Choose ingestion mode:
+1. Lexical-only (no model call)
+2. Lexical and embeddings
+3. Cancel`,
+				})
+				m.input.Placeholder = "Choose 1, 2, or 3…"
+				m.status = "Confirm ingestion"
+			} else if message.name == "note-preview" {
+				request := LocalCommandRequest{
+					Name: "incident-note",
+					Args: append([]string(nil), message.request.Args...),
+				}
+				m.pendingAction = &request
+				m.entries = append(m.entries, transcriptEntry{
+					role: "system",
+					text: "1. Confirm note\n2. Cancel",
+				})
+				m.input.Placeholder = "Choose 1 or 2…"
+				m.status = "Confirm incident note"
+			} else if message.name == "close-preview" {
+				request := LocalCommandRequest{
+					Name: "close-" + message.request.Args[0],
+					Args: []string{message.request.Args[1]},
+				}
+				m.pendingAction = &request
+				m.entries = append(m.entries, transcriptEntry{
+					role: "system",
+					text: "1. Confirm close\n2. Cancel",
+				})
+				m.input.Placeholder = "Choose 1 or 2…"
+				m.status = "Confirm close"
+			} else {
+				m.pendingIngest = nil
+				m.pendingAction = nil
+				m.status = fmt.Sprintf("/%s complete", message.name)
+				m.restoreInputPlaceholder()
+			}
+		}
+		m.refreshViewport()
+		return m, nil
 	case tea.KeyPressMsg:
 		keyName := message.Keystroke()
 		if keyName == "ctrl+c" {
@@ -252,17 +366,65 @@ func (m model) submit(raw string) (tea.Model, tea.Cmd) {
 	if raw == "" {
 		return m, nil
 	}
-	switch strings.ToLower(raw) {
-	case "/exit", "/quit", "exit", "quit":
-		return m, tea.Quit
-	case "/help":
-		m.entries = append(m.entries, transcriptEntry{
-			role: "system",
-			text: "Commands: /help, /exit. Press Enter to send, Ctrl+J for a newline, and Ctrl+C to cancel the current run or exit while idle. After each conclusion, choose a numbered outcome or type a follow-up question.",
-		})
+	parsed, err := parseChatInput(raw)
+	if err != nil {
+		m.appendCommandError(err)
 		m.input.Reset()
 		m.refreshViewport()
 		return m, nil
+	}
+	if parsed.isCommand {
+		return m.runChatCommand(parsed)
+	}
+	raw = parsed.literal
+	switch strings.ToLower(raw) {
+	case "exit", "quit":
+		return m, tea.Quit
+	}
+	if m.pendingAction != nil {
+		switch raw {
+		case "1":
+			request := *m.pendingAction
+			m.input.Reset()
+			m.input.Blur()
+			m.busy = true
+			m.status = "Applying confirmed change…"
+			return m, m.executeLocalCommand(request)
+		case "2", "cancel":
+			m.pendingAction = nil
+			m.input.Reset()
+			m.restoreInputPlaceholder()
+			m.status = "Change cancelled"
+			return m, nil
+		default:
+			return m.commandError(fmt.Errorf("choose 1 to confirm or 2 to cancel"))
+		}
+	}
+	if m.pendingIngest != nil {
+		switch raw {
+		case "1", "2":
+			name := "ingest-lexical"
+			if raw == "2" {
+				name = "ingest-embeddings"
+			}
+			request := LocalCommandRequest{
+				Name: name,
+				Args: append([]string(nil), m.pendingIngest...),
+			}
+			m.input.Reset()
+			m.input.Blur()
+			m.busy = true
+			m.status = "Ingesting selected files…"
+			return m, m.executeLocalCommand(request)
+		case "3", "cancel":
+			m.pendingIngest = nil
+			m.input.Reset()
+			m.restoreInputPlaceholder()
+			m.status = "Ingestion cancelled"
+			return m, nil
+		default:
+			return m.commandError(fmt.Errorf("choose ingestion mode 1, 2, or 3"))
+		}
 	}
 	if m.outcome == outcomeChoice {
 		switch raw {

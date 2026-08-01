@@ -490,8 +490,6 @@ func TestOpsLensBinaryInteractiveInvestigationChat(t *testing.T) {
 	cmd := exec.CommandContext(
 		ctx,
 		binary,
-		"inv",
-		"payment connection refused",
 	)
 	cmd.Dir = project
 	cmd.Env = environment
@@ -521,8 +519,21 @@ func TestOpsLensBinaryInteractiveInvestigationChat(t *testing.T) {
 		t,
 		chunks,
 		"",
+		"New investigation",
+	)
+	if _, err := terminal.Write([]byte("payment connection refused\r")); err != nil {
+		t.Fatal(err)
+	}
+	output = waitForInteractiveText(
+		t,
+		chunks,
+		output,
 		"The runbook points to payment-service reachability",
 	)
+	if _, err := terminal.Write([]byte("/sessions\r")); err != nil {
+		t.Fatal(err)
+	}
+	output = waitForInteractiveText(t, chunks, output, "Recent investigations (1)")
 	if _, err := terminal.Write([]byte("Could DNS be involved?\r")); err != nil {
 		t.Fatal(err)
 	}
@@ -884,7 +895,7 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 		"Initialized OpsLens",
 		`export OPENAI_API_KEY="your-api-key"`,
 		"opslens ingest runbooks --dry-run",
-		`opslens inv "paste the symptom or exact error"`,
+		"  opslens\n",
 	} {
 		if !strings.Contains(initOutput, expected) {
 			t.Fatalf("init output missing %q:\n%s", expected, initOutput)
@@ -1697,9 +1708,9 @@ func TestOpsLensBinaryInvestigationReleaseWorkflow(t *testing.T) {
 	environment := environmentWith("OPENAI_API_KEY", "")
 	help := runBinary(t, binary, repoRoot, environment, "--help")
 	for _, expected := range []string{
-		"opslens inv",
-		"read-only evidence tools",
-		"inv resolve",
+		`Run "opslens"`,
+		"uses read-only",
+		"asks for an explicit",
 	} {
 		if !strings.Contains(help, expected) {
 			t.Fatalf("release help missing %q:\n%s", expected, help)

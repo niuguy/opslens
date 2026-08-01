@@ -304,7 +304,6 @@ func writeHomebrewFormula(
 	content := fmt.Sprintf(`class Opslens < Formula
   desc "Local-first operational incident investigation CLI"
   homepage "https://github.com/%s/%s"
-  version "%s"
   license "MIT"
 
   on_macos do
@@ -340,7 +339,6 @@ end
 `,
 		moduleParts[1],
 		moduleParts[2],
-		version,
 		darwinArmURL,
 		darwinArmSum,
 		darwinIntelURL,

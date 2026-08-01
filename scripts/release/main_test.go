@@ -161,7 +161,6 @@ func TestWriteHomebrewFormulaUsesReleaseArchives(t *testing.T) {
 	formula := string(data)
 	for _, expected := range []string{
 		`class Opslens < Formula`,
-		`version "0.1.0"`,
 		`license "MIT"`,
 		`on_macos do`,
 		`on_linux do`,
@@ -174,6 +173,9 @@ func TestWriteHomebrewFormulaUsesReleaseArchives(t *testing.T) {
 		if !strings.Contains(formula, expected) {
 			t.Fatalf("formula missing %q:\n%s", expected, formula)
 		}
+	}
+	if strings.Contains(formula, `version "`) {
+		t.Fatalf("formula contains a redundant explicit version:\n%s", formula)
 	}
 	for _, artifact := range artifacts {
 		checksum, err := fileChecksum(artifact)

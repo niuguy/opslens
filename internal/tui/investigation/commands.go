@@ -43,15 +43,8 @@ type chatCommandSpec struct {
 var chatCommandSpecs = []chatCommandSpec{
 	{name: chatCommandNew, usage: "/new", description: "Start a blank investigation"},
 	{name: chatCommandResume, usage: "/resume [latest|id]", description: "Resume an active investigation", acceptsArgs: true},
-	{name: chatCommandSessions, usage: "/sessions", description: "List recent investigations"},
-	{name: chatCommandShow, usage: "/show [latest|id]", description: "Inspect a saved investigation", acceptsArgs: true},
 	{name: chatCommandRecord, usage: "/record", description: "Choose a numbered outcome"},
 	{name: chatCommandDoctor, usage: "/doctor", description: "Check configuration and model access"},
-	{name: chatCommandStats, usage: "/stats", description: "Show local index statistics"},
-	{name: chatCommandCatalog, usage: "/catalog", description: "Inspect service and query context"},
-	{name: chatCommandPlaybooks, usage: "/playbooks [path]", description: "Validate structured playbooks", acceptsArgs: true},
-	{name: chatCommandIncidents, usage: "/incidents [id]", description: "List or inspect incidents", acceptsArgs: true},
-	{name: chatCommandIssues, usage: "/issues [id]", description: "List or inspect remediation issues", acceptsArgs: true},
 	{name: chatCommandIngest, usage: "/ingest [path]", description: "Preview and confirm safe ingestion", acceptsArgs: true},
 	{name: chatCommandNote, usage: "/note [kind] <text>", description: "Confirm a note on the linked incident", acceptsArgs: true},
 	{name: chatCommandClose, usage: "/close <type> <id>", description: "Confirm closing an incident or issue", acceptsArgs: true},
@@ -118,7 +111,8 @@ func chatCommandHelpText() string {
 	for _, command := range chatCommandSpecs {
 		fmt.Fprintf(&help, "\n%-22s %s", command.usage, command.description)
 	}
-	help.WriteString("\n\nNormal text continues the iterative investigation. Prefix a literal slash with //.")
+	help.WriteString("\n\nBrowse saved investigations, incidents, issues, playbooks, catalog context, and index coverage with `opslens ui`.")
+	help.WriteString("\nNormal text continues the iterative investigation. Prefix a literal slash with //.")
 	return help.String()
 }
 

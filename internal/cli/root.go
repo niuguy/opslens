@@ -58,13 +58,13 @@ func newRootCommand(version string) *cobra.Command {
 Run "opslens" in an initialized project to open the investigation chat. The
 agent accepts a symptom, exact error, alert, or piped log dump; uses read-only
 evidence tools; preserves an auditable session; and asks for an explicit
-numbered choice before creating an incident or issue. Existing subcommands
-remain available for scripts and automation.`,
+numbered choice before creating an incident or issue. Run "opslens ui" to browse
+the local workspace. Advanced subcommands remain available for scripts and
+automation.`,
 		Example: `  opslens
-  opslens inv "payment connection refused"
   kubectl logs deployment/checkout | opslens
   opslens inv -s latest "What remains unproven?"
-  opslens inv show latest`,
+  opslens ui`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
@@ -103,18 +103,27 @@ remain available for scripts and automation.`,
 		newDoctorCommand(),
 		newIngestCommand(),
 		newPlaybookCommand(),
+		investigationCommand,
+		newUICommand(),
+	)
+	root.AddCommand(hiddenCommands(
 		newSearchCommand(),
 		newAskCommand(),
-		investigationCommand,
 		newStatsCommand(),
 		newCatalogCommand(),
 		newIncidentCommand(),
 		newIssueCommand(),
 		newTelemetryCommand(),
 		newEvaluationCommand(),
-		newUICommand(),
-	)
+	)...)
 	return root
+}
+
+func hiddenCommands(commands ...*cobra.Command) []*cobra.Command {
+	for _, command := range commands {
+		command.Hidden = true
+	}
+	return commands
 }
 
 func newPlaybookCommand() *cobra.Command {
@@ -491,11 +500,11 @@ or remediation issue.`,
 		false,
 		"record the investigation intake without running the agent",
 	)
-	cmd.AddCommand(
+	cmd.AddCommand(hiddenCommands(
 		newInvestigationListCommand(),
 		newInvestigationShowCommand(),
-		newInvestigationResolveCommand(),
-	)
+	)...)
+	cmd.AddCommand(newInvestigationResolveCommand())
 	return cmd
 }
 

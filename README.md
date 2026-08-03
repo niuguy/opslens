@@ -63,10 +63,11 @@ Type what you know. OpsLens accepts a vague symptom, exact error, pasted alert,
 or a focused log sample. The agent shows each read-only tool call and keeps the
 chat open for follow-up questions.
 
-Type `/` to open the command palette. Commands cover session navigation, local
-diagnostics, evidence ingestion, playbooks, incidents, and issues. Use the arrow
-keys to select, Tab or Enter to complete, and `/exit` to leave. The session is
-preserved. Prefix literal slash-leading evidence with `//`.
+Type `/` to open the focused investigation command palette. It covers starting
+or resuming a session, recording an outcome, diagnostics, evidence ingestion,
+incident notes, and confirmed closure. Use the arrow keys to select, Tab or
+Enter to complete, and `/exit` to leave. The session is preserved. Prefix
+literal slash-leading evidence with `//`.
 
 After a conclusion, choose what should be recorded:
 
@@ -85,12 +86,12 @@ Open the embedded, read-only React interface from any initialized project:
 opslens ui
 ```
 
-The UI lists investigation histories and their audited tool activity, incidents,
-remediation issues, structured playbooks, and cataloged services and telemetry
-queries. It binds only to a local loopback address, reads the same SQLite state
-as the CLI, and does not require an OpenAI API key. Use `opslens ui --no-open`
-to print the local URL without opening a browser, or `--port <port>` to select a
-stable port.
+The UI is the primary browsing surface for investigation histories and audited
+tool activity, incidents, remediation issues, structured playbooks, cataloged
+services and telemetry queries, and index coverage. It binds only to a local
+loopback address, reads the same SQLite state as the CLI, and does not require
+an OpenAI API key. Use `opslens ui --no-open` to print the local URL without
+opening a browser, or `--port <port>` to select a stable port.
 
 ![OpsLens local web UI showing investigation history, playbooks, and indexed evidence](docs/assets/opslens-ui.png)
 
@@ -157,9 +158,9 @@ opslens inv --record-only < error.log
 ```
 
 Resume with `opslens inv -s latest`. Start against an existing incident with
-`opslens inv --incident <incident-id> "symptom"`. Use `opslens --help` and the
-[advanced reference](docs/reference.md) for the complete scriptable command
-surface.
+`opslens inv --incident <incident-id> "symptom"`. The primary help stays focused
+on everyday workflows; compatible script and automation commands are documented
+in the [advanced reference](docs/reference.md).
 
 ## Privacy and safety
 
@@ -187,10 +188,6 @@ incident data.
 - Shared storage, additional model providers, and external issue export are not
   implemented yet.
 
-The CLI and local workflow are MIT licensed and will remain useful without a
-hosted service. Future team collaboration or managed hosting may be offered as a
-separate product over documented, portable interfaces.
-
 ## Documentation
 
 - [Investigation workflow](docs/investigation.md)
@@ -201,5 +198,3 @@ separate product over documented, portable interfaces.
 Contributions are welcome; read [CONTRIBUTING.md](CONTRIBUTING.md) before
 submitting a change. Report vulnerabilities using the private process in
 [SECURITY.md](SECURITY.md).
-
-OpsLens is available under the [MIT License](LICENSE).

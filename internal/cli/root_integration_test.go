@@ -185,6 +185,53 @@ func TestCLIIntegrationBareCommandWithEmptyRedirectedInputShowsHelp(t *testing.T
 	}
 }
 
+func TestCLIIntegrationRootHelpPrioritizesPrimaryWorkflows(t *testing.T) {
+	command := newRootCommand("test")
+	for _, name := range []string{"init", "doctor", "ingest", "playbook", "inv", "ui"} {
+		child, _, err := command.Find([]string{name})
+		if err != nil || child == nil || child.Hidden {
+			t.Fatalf("primary command %q is unavailable or hidden: %v", name, err)
+		}
+	}
+	for _, name := range []string{
+		"ask",
+		"search",
+		"stats",
+		"catalog",
+		"incident",
+		"issue",
+		"telemetry",
+		"eval",
+	} {
+		child, _, err := command.Find([]string{name})
+		if err != nil || child == nil || !child.Hidden {
+			t.Fatalf("advanced command %q is unavailable or visible: %v", name, err)
+		}
+	}
+	for _, name := range []string{"list", "show"} {
+		child, _, err := command.Find([]string{"inv", name})
+		if err != nil || child == nil || !child.Hidden {
+			t.Fatalf("UI-first investigation command %q is unavailable or visible: %v", name, err)
+		}
+	}
+	resolve, _, err := command.Find([]string{"inv", "resolve"})
+	if err != nil || resolve == nil || resolve.Hidden {
+		t.Fatalf("scriptable investigation resolution is unavailable or hidden: %v", err)
+	}
+
+	output := runCLICommand(t, "--help")
+	for _, visible := range []string{"\n  doctor", "\n  ingest", "\n  init", "\n  inv", "\n  playbook", "\n  ui"} {
+		if !strings.Contains(output, visible) {
+			t.Fatalf("primary help missing %q:\n%s", visible, output)
+		}
+	}
+	for _, hidden := range []string{"\n  ask", "\n  catalog", "\n  eval", "\n  incident", "\n  issue", "\n  search", "\n  stats", "\n  telemetry"} {
+		if strings.Contains(output, hidden) {
+			t.Fatalf("primary help still lists %q:\n%s", hidden, output)
+		}
+	}
+}
+
 func TestCLIIntegrationChatLocalCommandsAndConfirmedIngestion(t *testing.T) {
 	project := newIntegrationProject(t)
 	runCLICommand(t, "init", project)

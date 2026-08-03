@@ -83,7 +83,7 @@ func shouldUseTerminalPresentation(
 		return false
 	}
 	topLevel := firstCommandArgument(args)
-	if topLevel == "eval" || topLevel == "completion" || topLevel == "__complete" {
+	if topLevel == "ui" || topLevel == "eval" || topLevel == "completion" || topLevel == "__complete" {
 		return false
 	}
 	if topLevel != "inv" {

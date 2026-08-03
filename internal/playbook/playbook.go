@@ -28,6 +28,17 @@ const (
 
 var identifierPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
 
+var ignoredDiscoveryDirectories = map[string]struct{}{
+	".git":         {},
+	".opslens":     {},
+	"build":        {},
+	"coverage":     {},
+	"dist":         {},
+	"node_modules": {},
+	"target":       {},
+	"vendor":       {},
+}
+
 type Playbook struct {
 	APIVersion string   `json:"apiVersion" yaml:"apiVersion"`
 	Kind       string   `json:"kind" yaml:"kind"`
@@ -227,6 +238,11 @@ func Discover(projectRoot, path string) ([]Playbook, error) {
 				return filepath.SkipDir
 			}
 			return nil
+		}
+		if entry.IsDir() && current != absolute {
+			if _, ignored := ignoredDiscoveryDirectories[entry.Name()]; ignored {
+				return filepath.SkipDir
+			}
 		}
 		if entry.IsDir() || !IsPath(entry.Name()) {
 			return nil

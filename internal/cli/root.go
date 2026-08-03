@@ -112,6 +112,7 @@ remain available for scripts and automation.`,
 		newIssueCommand(),
 		newTelemetryCommand(),
 		newEvaluationCommand(),
+		newUICommand(),
 	)
 	return root
 }

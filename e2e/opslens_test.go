@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -199,6 +200,57 @@ func TestOpsLensBinaryUnifiedTerminalPresentation(t *testing.T) {
 		!strings.Contains(errorOutput, "run `opslens init`") ||
 		strings.Contains(errorOutput, "error: no .opslens") {
 		t.Fatalf("unexpected terminal error presentation: err=%v\n%s", err, errorOutput)
+	}
+
+	uiCommand := exec.Command(binary, "ui", "--no-open", "--port", "0")
+	uiCommand.Dir = project
+	uiCommand.Env = os.Environ()
+	terminal, err := pty.Start(uiCommand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer terminal.Close()
+	lineResult := make(chan string, 1)
+	lineError := make(chan error, 1)
+	go func() {
+		line, readErr := bufio.NewReader(terminal).ReadString('\n')
+		if readErr != nil {
+			lineError <- readErr
+			return
+		}
+		lineResult <- line
+	}()
+	var startupLine string
+	select {
+	case startupLine = <-lineResult:
+	case readErr := <-lineError:
+		_ = uiCommand.Process.Kill()
+		t.Fatalf("read ui startup: %v", readErr)
+	case <-time.After(5 * time.Second):
+		_ = uiCommand.Process.Kill()
+		t.Fatal("ui startup URL was not streamed to the terminal")
+	}
+	uiURL := strings.TrimSpace(strings.TrimPrefix(startupLine, "OpsLens UI: "))
+	if !strings.HasPrefix(uiURL, "http://127.0.0.1:") {
+		_ = uiCommand.Process.Kill()
+		t.Fatalf("unexpected ui startup line %q", startupLine)
+	}
+	health, err := http.Get(uiURL + "/api/v1/health")
+	if err != nil {
+		_ = uiCommand.Process.Kill()
+		t.Fatalf("query ui health: %v", err)
+	}
+	health.Body.Close()
+	if health.StatusCode != http.StatusOK {
+		_ = uiCommand.Process.Kill()
+		t.Fatalf("ui health status = %d, want 200", health.StatusCode)
+	}
+	if _, err := terminal.Write([]byte{3}); err != nil {
+		_ = uiCommand.Process.Kill()
+		t.Fatalf("stop ui: %v", err)
+	}
+	if err := uiCommand.Wait(); err != nil {
+		t.Fatalf("wait for ui shutdown: %v", err)
 	}
 }
 

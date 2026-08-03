@@ -5,10 +5,20 @@ PUBLIC_MODULE ?=
 VHS ?= vhs
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildDate=$(BUILD_DATE)
 
-.PHONY: build format fmt-check test test-integration test-e2e test-e2e-live check eval-investigation verify-demo verify-demo-stack demo-up demo-status demo-down demo-reset demo-tapes-validate demo-tape-onboarding demo-tape-live demo-tape-readme package-release
+.PHONY: build web-install web-build web-check format fmt-check test test-integration test-e2e test-e2e-live check eval-investigation verify-demo verify-demo-stack demo-up demo-status demo-down demo-reset demo-tapes-validate demo-tape-onboarding demo-tape-live demo-tape-readme package-release
 
 build:
+	mkdir -p dist
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/opslens ./cmd/opslens
+
+web-install:
+	npm --prefix web ci
+
+web-build:
+	npm --prefix web run build
+
+web-check:
+	npm --prefix web run check
 
 format:
 	gofmt -w $$(find . -name '*.go' -not -path './vendor/*')

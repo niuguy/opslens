@@ -10,6 +10,8 @@ stores its index in a project-local SQLite database.
 
 The primary workflow is `opslens inv`: give it a symptom, exact error, alert, or
 log dump, then investigate and follow up in the same auditable terminal chat.
+Use `opslens ui` when a browser is more convenient for reviewing the resulting
+history and project context.
 
 The current release uses:
 
@@ -96,6 +98,24 @@ its findings, the user will choose whether to keep only the session, attach or
 create an incident, create a remediation issue of a selected kind, or record
 both. The agent may draft these records but will not choose or create one
 without confirmation.
+
+### Local web UI
+
+`opslens ui` starts a read-only HTTP server on an available loopback port and
+opens the embedded React interface in the default browser. The server reads the
+configured SQLite backend and project playbook files directly; it does not
+initialize a model client or require an API key.
+
+```bash
+opslens ui
+opslens ui --no-open
+opslens ui --port 43111
+```
+
+The interface includes an overview, investigation session/message/tool history,
+incidents, remediation issues, structured playbooks, and cataloged services,
+signals, and governed queries. The initial API is GET-only, and `--host` accepts
+only loopback addresses. Stop it with `Ctrl+C`.
 
 Start from a short symptom, a pasted error, or piped logs:
 
@@ -620,6 +640,7 @@ subcommands below remain stable for scripts, JSON output, and advanced usage.
 opslens init [directory]       Create config, database, and schema
 opslens doctor                 Check SQLite, OpenAI credentials, and model access
 opslens playbook validate      Validate structured playbook YAML locally
+opslens ui                     Browse local history and context in a read-only web UI
 opslens ingest [path]          Incrementally ingest supported files
 opslens search <query>         Run lexical, vector, or hybrid retrieval
 opslens ask <question>         Generate a cited answer through the OpenAI API

@@ -118,6 +118,30 @@ func TestDiscoverFindsOnlyPlaybooksAndRejectsDuplicateIDs(t *testing.T) {
 	}
 }
 
+func TestDiscoverSkipsGeneratedAndPrivateDirectories(t *testing.T) {
+	root := t.TempDir()
+	for _, directory := range []string{".git", ".opslens", "node_modules", "vendor", "dist"} {
+		path := filepath.Join(root, directory)
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(
+			filepath.Join(path, "invalid.opslens-playbook.yaml"),
+			[]byte("not a playbook"),
+			0o600,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	results, err := Discover(root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 0 {
+		t.Fatalf("discovered ignored playbooks: %+v", results)
+	}
+}
+
 func TestLoadFileRejectsSymlinkOutsideProject(t *testing.T) {
 	project := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "outside.opslens-playbook.yaml")

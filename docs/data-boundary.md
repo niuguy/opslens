@@ -136,6 +136,7 @@ opslens inv --record-only < error.log
 opslens inv list
 opslens inv show latest
 opslens inv resolve latest --as session
+opslens ui
 opslens incident update <incident-id> --severity high
 opslens incident note <incident-id> --kind observation "Operator note"
 ```

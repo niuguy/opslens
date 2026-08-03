@@ -28,6 +28,27 @@ brew install niuguy/tap/opslens
 Prebuilt archives and checksums are also available from
 [GitHub Releases](https://github.com/niuguy/opslens/releases).
 
+To build from source, install Go 1.25 or later and run:
+
+```bash
+git clone https://github.com/niuguy/opslens.git
+cd opslens
+make build
+./dist/opslens --help
+```
+
+To make that build available as `opslens` without using `sudo`, copy it into a
+user-local binary directory and ensure that directory is on `PATH`:
+
+```bash
+mkdir -p "$HOME/.local/bin"
+install -m 0755 dist/opslens "$HOME/.local/bin/opslens"
+export PATH="$HOME/.local/bin:$PATH"
+opslens --help
+```
+
+Add the `PATH` export to your shell profile to keep it across terminal sessions.
+
 ## Start an investigation
 
 ```bash
@@ -55,6 +76,23 @@ After a conclusion, choose what should be recorded:
 4. Record both.
 
 The model cannot make this choice or execute remediation.
+
+## Browse the local workspace
+
+Open the embedded, read-only React interface from any initialized project:
+
+```bash
+opslens ui
+```
+
+The UI lists investigation histories and their audited tool activity, incidents,
+remediation issues, structured playbooks, and cataloged services and telemetry
+queries. It binds only to a local loopback address, reads the same SQLite state
+as the CLI, and does not require an OpenAI API key. Use `opslens ui --no-open`
+to print the local URL without opening a browser, or `--port <port>` to select a
+stable port.
+
+![OpsLens local web UI showing investigation history, playbooks, and indexed evidence](docs/assets/opslens-ui.png)
 
 ## Add project context when useful
 
@@ -162,21 +200,6 @@ separate product over documented, portable interfaces.
 
 Contributions are welcome; read [CONTRIBUTING.md](CONTRIBUTING.md) before
 submitting a change. Report vulnerabilities using the private process in
-[SECURITY.md](SECURITY.md). The project name and branding are covered separately
-in [TRADEMARKS.md](TRADEMARKS.md).
-
-## Development
-
-Go 1.25 or later is required:
-
-```bash
-make check
-make eval-investigation
-make verify-demo
-make build
-```
-
-Deterministic tests use fake OpenAI and observability endpoints. A real provider
-is contacted only by explicitly selected live tests.
+[SECURITY.md](SECURITY.md).
 
 OpsLens is available under the [MIT License](LICENSE).

@@ -30,6 +30,17 @@ make build
 ./dist/opslens --help
 ```
 
+For changes under `web/`, install the pinned frontend dependencies and rebuild
+the React assets embedded in the Go binary:
+
+```bash
+make web-install
+make web-build
+```
+
+Commit the generated files under `internal/webui/assets/` with the source
+change. Node is not required to build or run OpsLens from those embedded assets.
+
 Tests must not contact a real model or observability provider unless they are
 explicitly opt-in. Prefer deterministic fake transports and sanitized fixtures.
 

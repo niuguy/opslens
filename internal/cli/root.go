@@ -105,6 +105,7 @@ automation.`,
 		newPlaybookCommand(),
 		investigationCommand,
 		newUICommand(),
+		newExportCommand(),
 	)
 	root.AddCommand(hiddenCommands(
 		newSearchCommand(),
@@ -298,10 +299,12 @@ func openRuntime(ctx context.Context) (*runtime, error) {
 		cfg.Models.Answer.Model,
 	)
 	var agent model.AgentModel
-	if cfg.Models.Agent.Provider == "openai" {
-		agent = model.NewOpenAIAgent(
-			openAIProvider.URL,
-			os.Getenv(openAIProvider.APIKeyEnvironmentVariable),
+	agentProvider, agentProviderErr := cfg.Provider(cfg.Models.Agent.Provider)
+	if agentProviderErr == nil {
+		agent, _ = model.NewAgent(
+			cfg.Models.Agent.Provider,
+			agentProvider.URL,
+			os.Getenv(agentProvider.APIKeyEnvironmentVariable),
 			cfg.Models.Agent.Model,
 		)
 	}
@@ -515,8 +518,12 @@ func newInvestigationConversation(
 	tools := investigation.NewReadOnlyTools(
 		r.store,
 		r.store,
+		r.embedder,
 		r.cfg.Catalog.WorkspaceID,
 		r.cfg.Catalog.ProjectID,
+		r.cfg.Retrieval.LexicalWeight,
+		r.cfg.Retrieval.VectorWeight,
+		r.cfg.Retrieval.Candidates,
 	)
 	tools = append(
 		tools,
@@ -527,6 +534,7 @@ func newInvestigationConversation(
 			r.cfg.Catalog.ProjectID,
 		)...,
 	)
+	tools = append(tools, investigation.NewKubernetesTool())
 	return investigation.NewConversation(
 		r.store,
 		r.agent,

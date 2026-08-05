@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/niuguy/opslens/internal/domain"
@@ -29,9 +30,15 @@ type lexicalSearchTool struct {
 func NewReadOnlyTools(
 	documents store.Store,
 	evidence store.EvidenceStore,
+	embedder retrieval.Embedder,
 	workspaceID string,
 	projectID string,
+	lexicalWeight float64,
+	vectorWeight float64,
+	candidates int,
 ) []AgentTool {
+	docService := retrieval.New(documents, embedder, lexicalWeight, vectorWeight, candidates)
+
 	catalogKinds := []domain.EvidenceKind{
 		domain.EvidenceKindService,
 		domain.EvidenceKindSignal,
@@ -45,9 +52,20 @@ func NewReadOnlyTools(
 	return []AgentTool{
 		&lexicalSearchTool{
 			name:        "search_runbooks",
-			description: "Search indexed project documentation and runbooks, including structured OpsLens InvestigationPlaybooks, for operational guidance. Use playbook triggers and investigation steps as a diagnostic plan, not as proof. Returns evidence IDs, paths, line ranges, and bounded excerpts.",
+			description: "Search indexed project documentation and runbooks, including structured OpsLens InvestigationPlaybooks, for operational guidance. Uses hybrid search combining lexical matching and semantic vector similarity for higher-quality results. Use playbook triggers and investigation steps as a diagnostic plan, not as proof. Returns evidence IDs, paths, line ranges, and bounded excerpts.",
 			search: func(ctx context.Context, query string) ([]domain.SearchResult, error) {
-				return documents.LexicalSearch(ctx, query, agentSearchLimit)
+				if embedder == nil {
+					return documents.LexicalSearch(ctx, query, agentSearchLimit)
+				}
+				results, err := docService.Search(ctx, query, "hybrid", agentSearchLimit)
+				var warning *retrieval.VectorWarning
+				if errors.As(err, &warning) {
+					return warning.Results, nil
+				}
+				if err != nil {
+					return nil, fmt.Errorf("hybrid document search: %w", err)
+				}
+				return results, nil
 			},
 		},
 		&lexicalSearchTool{

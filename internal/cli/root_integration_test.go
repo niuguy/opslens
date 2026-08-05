@@ -1086,7 +1086,7 @@ func TestCLIIntegrationOpenAIWorkflow(t *testing.T) {
 	}
 
 	counts := fakeOpenAI.Counts()
-	if counts.Models != 1 || counts.Embeddings != 4 || counts.Responses != 5 {
+	if counts.Models != 1 || counts.Embeddings != 5 || counts.Responses != 5 {
 		t.Fatalf("unexpected OpenAI request counts: %+v", counts)
 	}
 }

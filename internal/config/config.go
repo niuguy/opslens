@@ -126,7 +126,7 @@ func Default(root string) Config {
 				APIKeyEnvironmentVariable: "OPENAI_API_KEY",
 			},
 			"anthropic": {
-				URL:                       "https://api.anthropic.com",
+				URL:                       "https://api.anthropic.com/v1",
 				APIKeyEnvironmentVariable: "ANTHROPIC_API_KEY",
 			},
 		},

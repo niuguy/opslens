@@ -1403,7 +1403,7 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 	}
 
 	counts := fakeOpenAI.Counts()
-	if counts.Models != 1 || counts.Embeddings != 4 || counts.Responses != 5 {
+	if counts.Models != 1 || counts.Embeddings != 5 || counts.Responses != 5 {
 		t.Fatalf("unexpected OpenAI request counts: %+v", counts)
 	}
 
@@ -2159,6 +2159,175 @@ func TestOpsLensBinaryInvestigationQueriesLiveLoki(t *testing.T) {
 	if counts := fakeOpenAI.Counts(); counts.Responses != 4 || counts.Embeddings != 0 {
 		t.Fatalf("unexpected OpenAI calls: %+v", counts)
 	}
+}
+
+func TestOpsLensBinaryExportWorkflow(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "opslens")
+	build := exec.Command(
+		"go", "build", "-trimpath", "-o", binary, "./cmd/opslens",
+	)
+	build.Dir = repositoryRoot(t)
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build opslens: %v\n%s", err, output)
+	}
+	fakeOpenAI := testutil.NewOpenAIServer()
+	defer fakeOpenAI.Close()
+	environment := environmentWith("OPENAI_API_KEY", testutil.TestAPIKey)
+	project := createE2EProject(t)
+	runBinary(t, binary, project, environment, "init", project)
+	configureE2EProviders(t, project, fakeOpenAI.URL(), "", "")
+
+	stdout, _ := runBinaryStreams(t, binary, project, environment,
+		"inv", "--once", "payment connection refused")
+	sessionID := extractSessionID(t, stdout)
+	if sessionID == "" {
+		t.Fatalf("could not extract session ID from investigation output:\n%s", stdout)
+	}
+	t.Logf("investigation session: %s", sessionID)
+
+	markdown := runBinary(t, binary, project, environment,
+		"export", sessionID, "--format", "markdown")
+	if !strings.Contains(markdown, "# Investigation:") {
+		t.Errorf("markdown export missing title:\n%s", markdown)
+	}
+	if !strings.Contains(markdown, sessionID) {
+		t.Errorf("markdown export missing session ID:\n%s", markdown)
+	}
+	if !strings.Contains(markdown, "Timeline") {
+		t.Errorf("markdown export missing Timeline section:\n%s", markdown)
+	}
+	if !strings.Contains(markdown, "Tool Executions") {
+		t.Errorf("markdown export missing Tool Executions table:\n%s", markdown)
+	}
+	if !strings.Contains(markdown, "Exported by OpsLens") {
+		t.Errorf("markdown export missing Exported by footer:\n%s", markdown)
+	}
+
+	outputFile := filepath.Join(project, "investigation.md")
+	runBinary(t, binary, project, environment,
+		"export", sessionID, "--format", "markdown", "--output", "investigation.md")
+	if _, err := os.Stat(outputFile); err != nil {
+		t.Errorf("export file was not created: %v", err)
+	} else {
+		content, err := os.ReadFile(outputFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(content), "# Investigation:") {
+			t.Error("export file content missing title")
+		}
+	}
+
+	jsonOutput := runBinary(t, binary, project, environment,
+		"export", sessionID, "--json")
+	var detail struct {
+		Session struct {
+			ID string `json:"id"`
+		} `json:"session"`
+		Messages       []map[string]any `json:"messages"`
+		ToolExecutions []map[string]any `json:"toolExecutions"`
+	}
+	if err := json.Unmarshal([]byte(jsonOutput), &detail); err != nil {
+		t.Fatalf("export JSON is not valid: %v\n%s", err, jsonOutput)
+	}
+	if detail.Session.ID != sessionID {
+		t.Errorf("JSON export session ID mismatch: got %q, want %q",
+			detail.Session.ID, sessionID)
+	}
+	if len(detail.Messages) == 0 {
+		t.Error("JSON export has no messages")
+	}
+	if len(detail.ToolExecutions) == 0 {
+		t.Error("JSON export has no tool executions")
+	}
+
+	latestMD := runBinary(t, binary, project, environment,
+		"export", "latest", "--format", "markdown")
+	if !strings.Contains(latestMD, "# Investigation:") {
+		t.Errorf("latest export missing title:\n%s", latestMD)
+	}
+}
+
+func TestOpsLensBinaryAnthropicAgentWorkflow(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "opslens")
+	build := exec.Command(
+		"go", "build", "-trimpath", "-o", binary, "./cmd/opslens",
+	)
+	build.Dir = repositoryRoot(t)
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build opslens: %v\n%s", err, output)
+	}
+	fakeAnthropic := testutil.NewAnthropicServer()
+	defer fakeAnthropic.Close()
+	environment := environmentWith("ANTHROPIC_API_KEY", testutil.TestAnthropicAPIKey)
+	project := createE2EProject(t)
+	runBinary(t, binary, project, environment, "init", project)
+
+	path := filepath.Join(project, ".opslens", "config.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	providers := cfg["providers"].(map[string]any)
+	anthropicProvider := providers["anthropic"].(map[string]any)
+	anthropicProvider["url"] = fakeAnthropic.URL()
+	models := cfg["models"].(map[string]any)
+	agent := models["agent"].(map[string]any)
+	agent["provider"] = "anthropic"
+	agent["model"] = "claude-sonnet-4-20250514"
+	embedding := models["embedding"].(map[string]any)
+	embedding["provider"] = "openai"
+	embedding["model"] = testutil.TestEmbeddingModel
+	answer := models["answer"].(map[string]any)
+	answer["provider"] = "openai"
+	answer["model"] = testutil.TestResponseModel
+	if _, hasOpenAIKey := providers["openai"]; !hasOpenAIKey {
+		providers["openai"] = map[string]any{
+			"url":                       "https://api.openai.com/v1",
+			"apiKeyEnvironmentVariable": "OPENAI_API_KEY",
+		}
+	}
+	updated, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated = append(updated, '\n')
+	if err := os.WriteFile(path, updated, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, _ := runBinaryStreams(t, binary, project, environment,
+		"inv", "--once", "payment connection refused")
+	if !strings.Contains(stdout, "Investigation session:") {
+		t.Fatalf("investigation did not start:\n%s", stdout)
+	}
+	counts := fakeAnthropic.Counts()
+	if counts.Messages == 0 {
+		t.Error("Anthropic agent made no message requests")
+	}
+	t.Logf("Anthropic message requests: %d", counts.Messages)
+
+	system := fakeAnthropic.LastSystemPrompt()
+	if !strings.Contains(system, "OpsLens, an operational investigation agent") {
+		t.Errorf("Anthropic system prompt missing agent instructions:\n%s", system)
+	}
+}
+
+func extractSessionID(t *testing.T, output string) string {
+	t.Helper()
+	for _, line := range strings.Split(output, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "Investigation session:") {
+			parts := strings.Fields(line)
+			if len(parts) >= 3 {
+				return parts[2]
+			}
+		}
+	}
+	return ""
 }
 
 func repositoryRoot(t *testing.T) string {

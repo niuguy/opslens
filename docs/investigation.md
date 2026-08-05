@@ -51,9 +51,11 @@ its grounded conclusion.
 
 Type `/` to replace the transcript temporarily with the command palette. It
 shows one command per row. Continue typing to filter, use the arrow keys to
-select, and press Tab or Enter to complete the highlighted command. `/help`
-shows the full reference and `/exit` preserves the session before leaving. Use
-`//` when literal evidence begins with a slash.
+select, and press Tab or Enter to complete the highlighted command. The palette
+stays focused on investigation actions; use `opslens ui` to browse saved
+history, incidents, issues, playbooks, catalog context, and index coverage.
+`/help` shows the complete chat reference and `/exit` preserves the session
+before leaving. Use `//` when literal evidence begins with a slash.
 
 `Ctrl+C` has two meanings:
 
@@ -88,7 +90,13 @@ opslens inv -s latest
 opslens inv -s <session-id>
 ```
 
-List or inspect saved trajectories:
+Browse saved trajectories and their audited tool activity in the local UI:
+
+```bash
+opslens ui
+```
+
+Compatible list and JSON commands remain available for scripts:
 
 ```bash
 opslens inv list
@@ -158,8 +166,9 @@ is a backstop rather than a complete secret scanner.
 
 ## Incident and issue follow-up
 
-The chat provides `/incidents`, `/issues`, confirmed `/note`, and confirmed
-`/close` operations. Scriptable lifecycle commands remain available:
+Browse incidents and remediation issues with `opslens ui`. The chat provides
+confirmed `/note` and `/close` operations for the active investigation.
+Scriptable lifecycle commands remain available:
 
 ```bash
 opslens incident show <incident-id>

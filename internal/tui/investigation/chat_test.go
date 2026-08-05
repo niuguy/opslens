@@ -159,12 +159,12 @@ func TestChatSlashShowsCommandPaletteAndCompletesSelection(t *testing.T) {
 func TestChatEnterCompletesPartialSlashCommandBeforeRunningIt(t *testing.T) {
 	backend := &stubBackend{}
 	m := newModel(t.Context(), backend, Config{}, investigation.ConversationHistory{})
-	m.input.SetValue("/st")
+	m.input.SetValue("/do")
 	m.resize()
 
 	updated, command := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
 	m = updated.(model)
-	if command != nil || m.input.Value() != "/stats" || backend.submits != 0 {
+	if command != nil || m.input.Value() != "/doctor" || backend.submits != 0 {
 		t.Fatalf("partial command was not completed safely: %+v", m)
 	}
 }

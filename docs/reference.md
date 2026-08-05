@@ -633,18 +633,23 @@ with the command printed by the setup script.
 ## Commands
 
 Bare `opslens` opens the interactive investigation chat on a terminal. Within
-the chat, `/help` lists concise session and local-operations commands. Existing
-subcommands below remain stable for scripts, JSON output, and advanced usage.
+the chat, `/help` lists concise investigation actions. `opslens ui` is the
+primary browsing surface for saved operational context. Primary CLI help is
+intentionally limited to everyday workflows; the compatible advanced commands
+below remain available for scripts, JSON output, CI, and troubleshooting.
 
 ```text
+Primary workflows
 opslens init [directory]       Create config, database, and schema
 opslens doctor                 Check SQLite, OpenAI credentials, and model access
 opslens playbook validate      Validate structured playbook YAML locally
 opslens ui                     Browse local history and context in a read-only web UI
 opslens ingest [path]          Incrementally ingest supported files
+opslens inv [symptom...]       Open an investigation, optionally with --incident
+
+Advanced and scriptable workflows
 opslens search <query>         Run lexical, vector, or hybrid retrieval
 opslens ask <question>         Generate a cited answer through the OpenAI API
-opslens inv [symptom...]       Open an investigation, optionally with --incident
 opslens inv list               List active or completed investigation sessions
 opslens inv show               Show messages, tools, and linked outcomes
 opslens inv resolve            Complete a session with explicit selected outcomes

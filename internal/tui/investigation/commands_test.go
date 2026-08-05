@@ -38,18 +38,32 @@ func TestParseChatInput(t *testing.T) {
 	}
 }
 
-func TestChatCommandHelpListsNavigationAndOutcomeCommands(t *testing.T) {
+func TestChatCommandHelpPrioritizesInvestigationActions(t *testing.T) {
 	help := chatCommandHelpText()
 	for _, expected := range []string{
 		"/new",
 		"/resume",
-		"/sessions",
-		"/show",
 		"/record",
+		"/doctor",
+		"/ingest",
+		"opslens ui",
 		"//",
 	} {
 		if !strings.Contains(help, expected) {
 			t.Fatalf("chat help missing %q:\n%s", expected, help)
+		}
+	}
+	for _, movedToUI := range []string{
+		"/sessions",
+		"/show",
+		"/stats",
+		"/catalog",
+		"/playbooks",
+		"/incidents",
+		"/issues",
+	} {
+		if strings.Contains(help, movedToUI) {
+			t.Fatalf("chat help still promotes UI-first command %q:\n%s", movedToUI, help)
 		}
 	}
 }
@@ -67,11 +81,31 @@ func TestSlashPromptsEveryCanonicalChatCommand(t *testing.T) {
 }
 
 func TestSlashSuggestionsFilterByCommandPrefix(t *testing.T) {
-	suggestions := chatCommandSuggestions("/st")
-	if len(suggestions) != 1 || suggestions[0].name != chatCommandStats {
-		t.Fatalf("/st suggestions = %+v", suggestions)
+	suggestions := chatCommandSuggestions("/do")
+	if len(suggestions) != 1 || suggestions[0].name != chatCommandDoctor {
+		t.Fatalf("/do suggestions = %+v", suggestions)
+	}
+	if suggestions := chatCommandSuggestions("/st"); len(suggestions) != 0 {
+		t.Fatalf("UI-first /stats unexpectedly appeared in palette: %+v", suggestions)
 	}
 	if suggestions := chatCommandSuggestions("//healthz"); len(suggestions) != 0 {
 		t.Fatalf("escaped slash unexpectedly prompted commands: %+v", suggestions)
+	}
+}
+
+func TestUIFirstChatCommandsRemainAcceptedForCompatibility(t *testing.T) {
+	for _, command := range []string{
+		"/sessions",
+		"/show latest",
+		"/stats",
+		"/catalog",
+		"/playbooks",
+		"/incidents",
+		"/issues",
+	} {
+		parsed, err := parseChatInput(command)
+		if err != nil || !parsed.isCommand {
+			t.Fatalf("compatibility command %q was not accepted: %+v %v", command, parsed, err)
+		}
 	}
 }

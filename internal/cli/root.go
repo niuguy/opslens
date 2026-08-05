@@ -58,13 +58,13 @@ func newRootCommand(version string) *cobra.Command {
 Run "opslens" in an initialized project to open the investigation chat. The
 agent accepts a symptom, exact error, alert, or piped log dump; uses read-only
 evidence tools; preserves an auditable session; and asks for an explicit
-numbered choice before creating an incident or issue. Existing subcommands
-remain available for scripts and automation.`,
+numbered choice before creating an incident or issue. Run "opslens ui" to browse
+the local workspace. Advanced subcommands remain available for scripts and
+automation.`,
 		Example: `  opslens
-  opslens inv "payment connection refused"
   kubectl logs deployment/checkout | opslens
   opslens inv -s latest "What remains unproven?"
-  opslens inv show latest`,
+  opslens ui`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args:          cobra.NoArgs,
@@ -103,18 +103,28 @@ remain available for scripts and automation.`,
 		newDoctorCommand(),
 		newIngestCommand(),
 		newPlaybookCommand(),
+		investigationCommand,
+		newUICommand(),
+		newExportCommand(),
+	)
+	root.AddCommand(hiddenCommands(
 		newSearchCommand(),
 		newAskCommand(),
-		investigationCommand,
 		newStatsCommand(),
 		newCatalogCommand(),
 		newIncidentCommand(),
 		newIssueCommand(),
 		newTelemetryCommand(),
 		newEvaluationCommand(),
-		newUICommand(),
-	)
+	)...)
 	return root
+}
+
+func hiddenCommands(commands ...*cobra.Command) []*cobra.Command {
+	for _, command := range commands {
+		command.Hidden = true
+	}
+	return commands
 }
 
 func newPlaybookCommand() *cobra.Command {
@@ -289,10 +299,12 @@ func openRuntime(ctx context.Context) (*runtime, error) {
 		cfg.Models.Answer.Model,
 	)
 	var agent model.AgentModel
-	if cfg.Models.Agent.Provider == "openai" {
-		agent = model.NewOpenAIAgent(
-			openAIProvider.URL,
-			os.Getenv(openAIProvider.APIKeyEnvironmentVariable),
+	agentProvider, agentProviderErr := cfg.Provider(cfg.Models.Agent.Provider)
+	if agentProviderErr == nil {
+		agent, _ = model.NewAgent(
+			cfg.Models.Agent.Provider,
+			agentProvider.URL,
+			os.Getenv(agentProvider.APIKeyEnvironmentVariable),
 			cfg.Models.Agent.Model,
 		)
 	}
@@ -491,11 +503,11 @@ or remediation issue.`,
 		false,
 		"record the investigation intake without running the agent",
 	)
-	cmd.AddCommand(
+	cmd.AddCommand(hiddenCommands(
 		newInvestigationListCommand(),
 		newInvestigationShowCommand(),
-		newInvestigationResolveCommand(),
-	)
+	)...)
+	cmd.AddCommand(newInvestigationResolveCommand())
 	return cmd
 }
 
@@ -506,8 +518,12 @@ func newInvestigationConversation(
 	tools := investigation.NewReadOnlyTools(
 		r.store,
 		r.store,
+		r.embedder,
 		r.cfg.Catalog.WorkspaceID,
 		r.cfg.Catalog.ProjectID,
+		r.cfg.Retrieval.LexicalWeight,
+		r.cfg.Retrieval.VectorWeight,
+		r.cfg.Retrieval.Candidates,
 	)
 	tools = append(
 		tools,
@@ -518,6 +534,7 @@ func newInvestigationConversation(
 			r.cfg.Catalog.ProjectID,
 		)...,
 	)
+	tools = append(tools, investigation.NewKubernetesTool())
 	return investigation.NewConversation(
 		r.store,
 		r.agent,

@@ -70,12 +70,12 @@ type anthropicToolChoice struct {
 }
 
 type anthropicRequest struct {
-	Model      string                `json:"model"`
-	System     string                `json:"system,omitempty"`
-	Messages   []anthropicMessage    `json:"messages"`
-	Tools      []anthropicTool       `json:"tools,omitempty"`
-	ToolChoice *anthropicToolChoice  `json:"tool_choice,omitempty"`
-	MaxTokens  int                   `json:"max_tokens"`
+	Model      string               `json:"model"`
+	System     string               `json:"system,omitempty"`
+	Messages   []anthropicMessage   `json:"messages"`
+	Tools      []anthropicTool      `json:"tools,omitempty"`
+	ToolChoice *anthropicToolChoice `json:"tool_choice,omitempty"`
+	MaxTokens  int                  `json:"max_tokens"`
 }
 
 type anthropicResponse struct {

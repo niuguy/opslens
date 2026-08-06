@@ -1,4 +1,5 @@
 .opslens/
+/opslens
 dist/
 node_modules/
 *.tsbuildinfo

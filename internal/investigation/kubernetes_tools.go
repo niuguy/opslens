@@ -22,18 +22,18 @@ const (
 )
 
 var allowedKubectlResources = map[string]struct{}{
-	"pods":         {},
-	"deployments":  {},
-	"services":     {},
-	"events":       {},
-	"nodes":        {},
-	"namespaces":   {},
-	"daemonsets":   {},
-	"statefulsets": {},
-	"configmaps":   {},
-	"ingresses":    {},
-	"jobs":         {},
-	"cronjobs":     {},
+	"pods":                   {},
+	"deployments":            {},
+	"services":               {},
+	"events":                 {},
+	"nodes":                  {},
+	"namespaces":             {},
+	"daemonsets":             {},
+	"statefulsets":           {},
+	"configmaps":             {},
+	"ingresses":              {},
+	"jobs":                   {},
+	"cronjobs":               {},
 	"persistentvolumeclaims": {},
 }
 
@@ -417,8 +417,8 @@ func extractKubectlItems(output json.RawMessage) []json.RawMessage {
 func extractPodSummary(item json.RawMessage) json.RawMessage {
 	var pod struct {
 		Metadata struct {
-			Name      string `json:"name"`
-			Namespace string `json:"namespace"`
+			Name      string            `json:"name"`
+			Namespace string            `json:"namespace"`
 			Labels    map[string]string `json:"labels"`
 		} `json:"metadata"`
 		Status struct {
@@ -426,9 +426,9 @@ func extractPodSummary(item json.RawMessage) json.RawMessage {
 			Message           string `json:"message"`
 			Reason            string `json:"reason"`
 			ContainerStatuses []struct {
-				Name         string `json:"name"`
-				Ready        bool   `json:"ready"`
-				RestartCount int    `json:"restartCount"`
+				Name         string                     `json:"name"`
+				Ready        bool                       `json:"ready"`
+				RestartCount int                        `json:"restartCount"`
 				State        map[string]json.RawMessage `json:"state"`
 			} `json:"containerStatuses"`
 			Conditions []struct {
@@ -446,11 +446,11 @@ func extractPodSummary(item json.RawMessage) json.RawMessage {
 				Namespace string `json:"namespace"`
 			} `json:"metadata"`
 			Status struct {
-				Replicas          int `json:"replicas"`
-				ReadyReplicas     int `json:"readyReplicas"`
-				AvailableReplicas int `json:"availableReplicas"`
+				Replicas            int `json:"replicas"`
+				ReadyReplicas       int `json:"readyReplicas"`
+				AvailableReplicas   int `json:"availableReplicas"`
 				UnavailableReplicas int `json:"unavailableReplicas"`
-				Conditions []struct {
+				Conditions          []struct {
 					Type   string `json:"type"`
 					Status string `json:"status"`
 				} `json:"conditions"`
@@ -513,10 +513,10 @@ func extractPodSummary(item json.RawMessage) json.RawMessage {
 	}
 
 	summary, err := json.Marshal(struct {
-		Name              string                                          `json:"name"`
-		Namespace         string                                          `json:"namespace"`
-		Phase             string                                          `json:"phase"`
-		Containers        []struct {
+		Name       string `json:"name"`
+		Namespace  string `json:"namespace"`
+		Phase      string `json:"phase"`
+		Containers []struct {
 			Name         string `json:"name"`
 			Ready        bool   `json:"ready"`
 			RestartCount int    `json:"restartCount"`

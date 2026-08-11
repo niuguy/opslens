@@ -1,13 +1,13 @@
-# Local and OpenAI data boundary
+# Local and model-provider data boundary
 
 OpsLens is local-first, not model-free. This document describes the current data
-flow implemented in the CLI so an operator can decide which commands are
-appropriate for a project.
+flow implemented in the CLI so an operator can decide which commands and model
+providers are appropriate for a project.
 
 ## Always local
 
 The following remain on the local machine unless a command explicitly selects
-some of their content for an OpenAI request:
+some of their content for a request to the configured model provider:
 
 - Source files, runbooks, and structured playbooks, which remain authoritative
   on disk.
@@ -85,10 +85,20 @@ A model-backed investigation sends:
   agent invokes an optional telemetry tool.
 - Retrieved structured-playbook excerpts when runbook search selects them.
 
-The OpenAI Responses requests set `store: false`. This is a request setting, not
-a substitute for reviewing OpenAI's current service and retention terms.
+OpenAI Responses requests set `store: false`. This is a request setting, not a
+substitute for reviewing OpenAI's current service and retention terms.
 Encrypted reasoning continuation returned by OpenAI may be sent back during the
 same bounded tool loop; it is not the durable provider-neutral session record.
+When Anthropic is selected for `models.agent`, the same investigation content is
+sent through the Anthropic Messages API instead; review Anthropic's current
+service and retention terms.
+
+When `kubectl` is available, an investigation may also invoke bounded,
+read-only Kubernetes inspection using the machine's current context. Compact
+resource descriptions, status, events, metrics, or logs returned by `kubectl`
+are stored in the tool audit and sent to the configured agent provider in the
+next turn. Commands use a fixed resource allowlist and timeout; logs are capped
+at 200 lines and one hour. OpsLens does not bypass the current context's RBAC.
 
 `inv --record-only` stores the redacted intake locally and makes no model call.
 
@@ -105,8 +115,8 @@ OpsLens does not automatically upload:
 
 Only `inv resolve` creates selected outcome records, and that operation is local.
 `incident update` and `incident note` are also explicit local mutations. Notes
-become part of searchable incident history and may later be included in an
-OpenAI-backed investigation when the history tool retrieves them.
+become part of searchable incident history and may later be included in a
+model-backed investigation when the history tool retrieves them.
 
 ## Safety limitations
 
@@ -136,21 +146,23 @@ opslens inv --record-only < error.log
 opslens inv list
 opslens inv show latest
 opslens inv resolve latest --as session
+opslens export latest > investigation.md
 opslens ui
 opslens incident update <incident-id> --severity high
 opslens incident note <incident-id> --kind observation "Operator note"
 ```
 
-Catalog building, local issue/incident lifecycle commands, deterministic
-evaluation, and JSONL replay also operate locally unless followed by an
-OpenAI-backed `ask` or `inv` command.
+Catalog building, investigation export, local issue/incident lifecycle
+commands, deterministic evaluation, and JSONL replay also operate locally
+unless followed by a model-backed `ask` or `inv` command.
 
 ## Current support limits
 
 - One operator and one project-local SQLite database.
-- OpenAI is the only implemented model provider.
+- OpenAI implements embedding, answer, and investigation-agent roles; Anthropic
+  implements the investigation-agent role only.
 - Exact vector scanning is intended for small and medium local indexes.
 - No automatic remediation or agent write tools.
-- Optional live telemetry adapters are preview features, not a supported
-  production mirroring pipeline.
-- No shared database, additional model adapter, or external issue export yet.
+- Optional live telemetry and Kubernetes adapters are preview features, not a
+  supported production mirroring pipeline.
+- No shared database or external issue-tracker synchronization yet.

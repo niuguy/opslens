@@ -5,9 +5,9 @@ error, symptom, or log dump. OpsLens opens an iterative terminal chat, retrieves
 project and incident context, runs bounded read-only evidence tools, and keeps a
 cited investigation trail for follow-up.
 
-It ships as a single CGo-free Go binary. Project state stays in local SQLite;
-OpenAI provides embeddings and investigation reasoning when a model-backed
-command is used.
+It ships as a single CGo-free Go binary. Project state stays in local SQLite.
+OpenAI provides embeddings and standalone answers; the investigation agent can
+use either OpenAI or Anthropic.
 
 ## Demo
 
@@ -58,6 +58,24 @@ cd /path/to/project
 opslens init .
 opslens
 ```
+
+OpenAI is the default for all model roles. To use Anthropic for investigation
+reasoning, initialize first, then change only `models.agent` in
+`.opslens/config.json` and export its key:
+
+```json
+{
+  "provider": "anthropic",
+  "model": "claude-sonnet-4-20250514"
+}
+```
+
+```bash
+export ANTHROPIC_API_KEY="your-api-key"
+```
+
+Keep the embedding and answer roles on OpenAI; those adapters are currently
+OpenAI-only.
 
 Type what you know. OpsLens accepts a vague symptom, exact error, pasted alert,
 or a focused log sample. The agent shows each read-only tool call and keeps the
@@ -158,9 +176,17 @@ opslens inv --record-only < error.log
 ```
 
 Resume with `opslens inv -s latest`. Start against an existing incident with
-`opslens inv --incident <incident-id> "symptom"`. The primary help stays focused
-on everyday workflows; compatible script and automation commands are documented
-in the [advanced reference](docs/reference.md).
+`opslens inv --incident <incident-id> "symptom"`. Export a completed or active
+investigation as a self-contained report:
+
+```bash
+opslens export latest > investigation.md
+opslens export latest --json > investigation.json
+```
+
+The primary help stays focused on everyday workflows; compatible script and
+automation commands are documented in the
+[advanced reference](docs/reference.md).
 
 ## Privacy and safety
 
@@ -169,11 +195,17 @@ returned embeddings, investigation history, tool audits, incidents, issues, and
 compact observations are stored under `.opslens/`. Credentials are read from
 environment variables and are not written to config.
 
-Model-backed commands send only the selected content needed for that request;
-OpsLens does not upload the SQLite database or indiscriminately send the whole
-project. Raw continuous telemetry remains in the observability backend. Live
-tools require bounded windows and persist audited compact results rather than a
-telemetry mirror.
+Model-backed commands send only the selected content needed for that request to
+the configured provider; OpsLens does not upload the SQLite database or
+indiscriminately send the whole project. Raw continuous telemetry remains in
+the observability backend. Live tools require bounded windows and persist
+audited compact results rather than a telemetry mirror.
+
+When `kubectl` is installed, the investigation agent can also inspect an
+allowlisted set of Kubernetes resources with bounded, read-only `get`,
+`describe`, `logs`, and `top` operations. It uses the machine's current
+Kubernetes context, so review that context and its access before starting a
+model-backed investigation.
 
 Read the [data boundary](docs/data-boundary.md) before using sensitive project or
 incident data.
@@ -181,12 +213,15 @@ incident data.
 ## Current scope
 
 - One operator and one project-local SQLite database.
-- OpenAI is the implemented model provider.
+- OpenAI implements embedding, answer, and investigation-agent roles; Anthropic
+  additionally implements the investigation-agent role.
 - Exact local vector scanning is intended for small and medium indexes.
 - Agent tools are read-only; remediation is never automatic.
-- Catalog and Prometheus, Loki, Tempo, and Jaeger integrations are optional.
-- Shared storage, additional model providers, and external issue export are not
-  implemented yet.
+- Catalog, Prometheus, Loki, Tempo, Jaeger, and local Kubernetes integrations
+  are optional.
+- Investigation sessions can be exported to Markdown or JSON.
+- Shared storage and external issue-tracker synchronization are not implemented
+  yet.
 
 ## Documentation
 

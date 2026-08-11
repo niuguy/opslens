@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -20,11 +24,22 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Verify release source
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Verify tag and release source
         run: |
-          make fmt-check
-          go vet ./...
-          go test ./...
+          git fetch origin main:refs/remotes/origin/main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "release tag must point to a commit on origin/main" >&2
+            exit 1
+          }
+          npm --prefix web ci
+          npm --prefix web run build
+          git diff --exit-code -- internal/webui/assets
+          make check
           make eval-investigation
           make verify-demo
       - name: Resolve release metadata

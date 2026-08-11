@@ -73,10 +73,15 @@ the agent can:
   observations.
 - Inspect one stored compact observation.
 - Run a bounded cataloged query against Prometheus, Loki, Tempo, or Jaeger.
+- When `kubectl` is available, inspect allowlisted Kubernetes resources using
+  bounded, read-only `get`, `describe`, `logs`, and `top` operations.
 
 Live queries must name a cataloged query and service, use an explicit RFC3339
 window no longer than one hour, and obey result limits. Tool arguments, results,
 failures, and duplicate-call rejections are retained in the session audit.
+Kubernetes inspection uses the machine's current context and is limited to a
+fixed resource allowlist, 15-second commands, at most 200 log lines, and log
+windows no longer than one hour.
 
 The agent cannot execute a mitigation, change infrastructure, create an
 incident, or create an issue.
@@ -88,6 +93,14 @@ Resume the most recently updated active session or choose an ID:
 ```bash
 opslens inv -s latest
 opslens inv -s <session-id>
+```
+
+Export a saved trajectory to Markdown or structured JSON when it needs to be
+shared or used in a post-mortem:
+
+```bash
+opslens export latest > investigation.md
+opslens export <session-id> --json > investigation.json
 ```
 
 Browse saved trajectories and their audited tool activity in the local UI:

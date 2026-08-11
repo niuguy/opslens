@@ -19,7 +19,8 @@ The current release uses:
 - SQLite FTS5 for lexical search.
 - Exact cosine vector search in Go for small and medium local indexes.
 - Reciprocal-rank fusion for hybrid search.
-- OpenAI embeddings and Responses APIs for model-backed commands.
+- OpenAI embeddings and Responses APIs for embedding, answer, and agent roles.
+- Anthropic Messages API as an alternative investigation-agent role.
 
 ## Status
 
@@ -85,13 +86,18 @@ Model roles are independent from provider connection settings:
     "openai": {
       "url": "https://api.openai.com/v1",
       "apiKeyEnvironmentVariable": "OPENAI_API_KEY"
+    },
+    "anthropic": {
+      "url": "https://api.anthropic.com/v1",
+      "apiKeyEnvironmentVariable": "ANTHROPIC_API_KEY"
     }
   }
 }
 ```
 
 Existing unversioned `openai` configuration is upgraded in memory when loaded.
-OpenAI is the implemented embedding, answer, and agent adapter.
+OpenAI implements all three model roles. Anthropic can be selected for
+`models.agent`; embedding and standalone answer generation remain OpenAI-only.
 
 The investigation command is session-first, not incident-first. After reviewing
 its findings, the user will choose whether to keep only the session, attach or
@@ -144,12 +150,12 @@ available.
 
 It accepts up to 256 KiB of UTF-8 input, normalizes line endings, redacts common
 tokens, passwords, and private keys, and atomically stores an active session
-plus its initial user message. A bounded OpenAI Responses loop can then call eight
-read-only tools: indexed runbook search, catalog search, historical
-incident/observation search, stored-observation inspection, cataloged Prometheus,
-Loki, Tempo, and Jaeger queries. It stores provider-neutral assistant/tool
-messages and an audited execution record for every tool call before returning
-cited findings.
+plus its initial user message. A bounded OpenAI Responses or Anthropic Messages
+loop can then call read-only tools for indexed runbook search, catalog search,
+historical incident/observation search, stored-observation inspection,
+cataloged Prometheus, Loki, Tempo, and Jaeger queries, and local Kubernetes
+inspection. It stores provider-neutral assistant/tool messages and an audited
+execution record for every tool call before returning cited findings.
 
 Live agent queries must select an exact checked-in query name or ID, service key,
 and RFC3339 window of at most one hour. Prometheus uses a fixed 30-second step;
@@ -157,6 +163,13 @@ Loki uses a fixed 1,000-entry cap. The compact result is retained in the audited
 tool trajectory but is not automatically stored as an `ObservationWindow` or
 attached to an incident. Use the explicit telemetry commands when the result
 should become durable incident evidence.
+
+When `kubectl` is in `PATH`, the agent can inspect an allowlist of common
+Kubernetes resources using the machine's current context. Operations are
+restricted to `get`, `describe`, `logs`, and `top`; commands time out after 15
+seconds, logs are capped at 200 lines and one hour, and captured output is
+bounded. Kubernetes results are sent to the configured agent provider and
+stored in the same audited tool trajectory.
 
 Reopen the same durable chat with:
 
@@ -177,15 +190,25 @@ Before recording a model-backed intake, `inv` checks that the configured agent
 credential exists and points to `opslens doctor` when it does not. If the
 provider or model fails after intake, the redacted session remains active and
 the error includes a resume command. Empty evidence searches return next-step
-guidance to the agent. Failure of an optional Prometheus, Loki, Tempo, or Jaeger
-backend is retained as a failed read-only tool audit so the agent can continue
-from local evidence.
+guidance to the agent. Failure of optional Prometheus, Loki, Tempo, Jaeger, or
+Kubernetes access is retained as a failed read-only tool audit so the agent can
+continue from local evidence.
 
 Use `opslens inv list` to find recent sessions and `opslens inv show
 <session-id>` to inspect the complete provider-neutral message/tool trajectory
 and any linked outcomes. Wherever an active session ID is accepted, `latest`
 selects the most recently updated active session in the configured workspace and
 project.
+
+Export an active or completed session as a post-mortem-style Markdown document
+or as structured JSON. Exports include session metadata, messages, tool audits,
+evidence citations, and recorded outcomes, and make no model call:
+
+```bash
+opslens export latest > investigation.md
+opslens export <session-id> --format markdown --output postmortem.md
+opslens export <session-id> --json > investigation.json
+```
 
 After reviewing the findings, explicitly complete the session and choose what
 becomes durable operational work:

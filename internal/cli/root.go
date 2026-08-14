@@ -682,9 +682,12 @@ func printInvestigationNextSteps(cmd *cobra.Command, sessionID string) {
 func validateInvestigationAgent(r *runtime) error {
 	if r.agent == nil {
 		return fmt.Errorf(
-			"investigation agent provider %q is not supported; use OpenAI or Anthropic, or add --record-only to save the intake without a model",
+			"investigation agent provider %q is not supported; use openai, anthropic, claude-code, or codex, or add --record-only to save the intake without a model",
 			r.cfg.Models.Agent.Provider,
 		)
+	}
+	if model.IsSubprocessProvider(r.cfg.Models.Agent.Provider) {
+		return nil
 	}
 	provider, err := r.cfg.Provider(r.cfg.Models.Agent.Provider)
 	if err != nil {

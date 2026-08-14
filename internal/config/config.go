@@ -129,6 +129,14 @@ func Default(root string) Config {
 				URL:                       "https://api.anthropic.com/v1",
 				APIKeyEnvironmentVariable: "ANTHROPIC_API_KEY",
 			},
+			"claude-code": {
+				URL:                       "https://api.anthropic.com",
+				APIKeyEnvironmentVariable: "ANTHROPIC_API_KEY",
+			},
+			"codex": {
+				URL:                       "https://api.openai.com",
+				APIKeyEnvironmentVariable: "CODEX_API_KEY",
+			},
 		},
 		Catalog: CatalogConfig{
 			Manifest:    "opslens.catalog.json",

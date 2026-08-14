@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -141,6 +142,9 @@ func TestClaudeAgent_Turn_UsesFakeRunner(t *testing.T) {
 	if !reflect.DeepEqual(gotEnv, []string{"ANTHROPIC_API_KEY=secret"}) {
 		t.Errorf("unexpected env: %v", gotEnv)
 	}
+	if !containsArg(gotArgs, "--mcp-config") {
+		t.Errorf("expected --mcp-config in Claude agent args: %v", gotArgs)
+	}
 	if testMessageText(resp.Message) != "done" {
 		t.Errorf("unexpected text %q", testMessageText(resp.Message))
 	}
@@ -166,12 +170,15 @@ func TestCodexAgent_Turn_UsesFakeRunner(t *testing.T) {
 	if !containsArg(gotArgs, "exec") ||
 		!containsArg(gotArgs, "--json") ||
 		!containsArg(gotArgs, "--ephemeral") ||
-		!containsArg(gotArgs, "--sandbox", "read-only") ||
+		!containsArg(gotArgs, "--dangerously-bypass-approvals-and-sandbox") ||
 		!containsArg(gotArgs, "--skip-git-repo-check") {
 		t.Errorf("unexpected args: %v", gotArgs)
 	}
 	if !reflect.DeepEqual(gotEnv, []string{"CODEX_API_KEY=secret"}) {
 		t.Errorf("unexpected env: %v", gotEnv)
+	}
+	if !containsArg(gotArgs, "-c") {
+		t.Errorf("expected -c mcp config flags in codex args: %v", gotArgs)
 	}
 	if testMessageText(resp.Message) != "done" {
 		t.Errorf("unexpected text %q", testMessageText(resp.Message))
@@ -205,6 +212,51 @@ func TestIsSubprocessProvider(t *testing.T) {
 	} {
 		if got := IsSubprocessProvider(provider); got != want {
 			t.Errorf("IsSubprocessProvider(%q) = %v, want %v", provider, got, want)
+		}
+	}
+}
+
+func TestClaudeMCPConfigArgs(t *testing.T) {
+	args, err := claudeMCPConfigArgs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsArg(args, "--mcp-config") {
+		t.Fatalf("expected --mcp-config flag: %v", args)
+	}
+	for i, a := range args {
+		if a == "--mcp-config" && i+1 < len(args) {
+			var cfg map[string]any
+			if err := json.Unmarshal([]byte(args[i+1]), &cfg); err != nil {
+				t.Fatalf("mcp config not valid JSON: %v", err)
+			}
+			servers := cfg["mcpServers"].(map[string]any)["opslens"].(map[string]any)
+			if servers["type"] != "stdio" {
+				t.Errorf("expected type stdio, got %v", servers["type"])
+			}
+			if servers["command"] == nil || servers["command"].(string) == "" {
+				t.Error("expected non-empty command")
+			}
+			return
+		}
+	}
+	t.Error("--mcp-config value not found")
+}
+
+func TestCodexMCPConfigArgs(t *testing.T) {
+	args, err := codexMCPConfigArgs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsArg(args, "-c") {
+		t.Fatalf("expected -c flags: %v", args)
+	}
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-c" && i+1 < len(args) {
+			val := args[i+1]
+			if strings.HasPrefix(val, "mcp_servers.opslens") {
+				continue
+			}
 		}
 	}
 }

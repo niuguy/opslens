@@ -2685,6 +2685,120 @@ func environmentWith(name, value string) []string {
 	return append(environment, prefix+value)
 }
 
+func TestOpsLensBinaryMCPProtocol(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "opslens")
+	build := exec.Command(
+		"go", "build", "-trimpath", "-o", binary, "./cmd/opslens",
+	)
+	build.Dir = repositoryRoot(t)
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build opslens: %v\n%s", err, output)
+	}
+	fakeOpenAI := testutil.NewOpenAIServer()
+	defer fakeOpenAI.Close()
+	project := createE2EProject(t)
+	environment := environmentWith("OPENAI_API_KEY", testutil.TestAPIKey)
+	runBinary(t, binary, project, environment, "init", project)
+	configureE2EProviders(t, project, fakeOpenAI.URL(), "", "")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, "mcp")
+	cmd.Dir = project
+	cmd.Env = environment
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderrBuf := &bytes.Buffer{}
+	cmd.Stderr = stderrBuf
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start mcp server: %v", err)
+	}
+
+	reader := bufio.NewScanner(stdout)
+	reader.Buffer(make([]byte, 0, 1<<20), 1<<20)
+
+	send := func(line string) {
+		if _, err := fmt.Fprintln(stdin, line); err != nil {
+			t.Fatalf("write to mcp stdin: %v", err)
+		}
+	}
+	recv := func() map[string]any {
+		if !reader.Scan() {
+			t.Fatalf("no response from mcp server: %v", reader.Err())
+		}
+		var resp map[string]any
+		if err := json.Unmarshal(reader.Bytes(), &resp); err != nil {
+			t.Fatalf("invalid mcp response: %v\n%s", err, reader.Text())
+		}
+		if errJSON, ok := resp["error"]; ok {
+			t.Fatalf("mcp protocol error: %v", errJSON)
+		}
+		return resp
+	}
+
+	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"e2e-test","version":"1.0"}}}`)
+	initResp := recv()
+	result := initResp["result"].(map[string]any)
+	info := result["serverInfo"].(map[string]any)
+	if info["name"] != "opslens" {
+		t.Errorf("expected server name opslens, got %v", info["name"])
+	}
+
+	send(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
+	toolsResp := recv()
+	toolsList := toolsResp["result"].(map[string]any)["tools"].([]any)
+	toolNames := make(map[string]bool)
+	for _, raw := range toolsList {
+		tool := raw.(map[string]any)
+		toolNames[tool["name"].(string)] = true
+	}
+	for _, want := range []string{"search_runbooks", "search_catalog", "search_history", "query_kubernetes", "query_prometheus"} {
+		if !toolNames[want] {
+			t.Errorf("expected tool %q in MCP tools list", want)
+		}
+	}
+
+	send(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_runbooks","arguments":{"query":"test"}}}`)
+	callResp := recv()
+	callResult := callResp["result"].(map[string]any)
+	if callResult["isError"].(bool) {
+		t.Errorf("tools/call search_runbooks returned error")
+	}
+	content := callResult["content"].([]any)
+	if len(content) == 0 {
+		t.Error("tools/call returned empty content")
+	}
+
+	send(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nonexistent","arguments":{}}}`)
+	if !reader.Scan() {
+		t.Fatal("expected error response for nonexistent tool")
+	}
+	var badResp map[string]any
+	if err := json.Unmarshal(reader.Bytes(), &badResp); err != nil {
+		t.Fatalf("invalid bad tool response: %v", err)
+	}
+	if errJSON, ok := badResp["error"]; !ok {
+		t.Error("expected JSON-RPC error for nonexistent tool call")
+	} else {
+		errObj := errJSON.(map[string]any)
+		if errObj["code"].(float64) != -32602 {
+			t.Errorf("expected error code -32602, got %v", errObj["code"])
+		}
+	}
+
+	stdin.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("mcp server exit error: %v\nstderr: %s", err, stderrBuf.String())
+	}
+}
+
 func setEnvironment(environment []string, name, value string) []string {
 	prefix := name + "="
 	updated := make([]string, 0, len(environment)+1)

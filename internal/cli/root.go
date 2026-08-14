@@ -116,6 +116,7 @@ automation.`,
 		newIssueCommand(),
 		newTelemetryCommand(),
 		newEvaluationCommand(),
+		newMCPCommand(version),
 	)...)
 	return root
 }

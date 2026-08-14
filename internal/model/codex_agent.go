@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"strings"
 	"time"
 )
@@ -67,12 +69,22 @@ func (a *CodexAgent) Turn(
 		defer cancel()
 	}
 
-	args := []string{
-		"exec", "--json", "--ephemeral",
-		"--sandbox", "read-only",
-		"--skip-git-repo-check",
-		prompt,
+	args := []string{"exec", "--json", "--ephemeral"}
+	if strings.TrimSpace(a.model) != "" {
+		args = append(args, "-m", a.model)
 	}
+	mcpArgs, mcpErr := codexMCPConfigArgs()
+	if mcpErr == nil {
+		// codex exec requires --dangerously-bypass-approvals-and-sandbox
+		// to call MCP tools non-interactively; default_tools_approval_mode
+		// does not apply in exec mode. Tracked upstream:
+		// https://github.com/openai/codex/issues/24135
+		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
+		args = append(args, mcpArgs...)
+	} else {
+		args = append(args, "--sandbox", "read-only")
+	}
+	args = append(args, "--skip-git-repo-check", prompt)
 	var env []string
 	if strings.TrimSpace(a.apiKey) != "" {
 		env = append(env, "CODEX_API_KEY="+a.apiKey)
@@ -87,6 +99,22 @@ func (a *CodexAgent) Turn(
 		return AgentResponse{}, err
 	}
 	return parseCodexResult(output)
+}
+
+func codexMCPConfigArgs() ([]string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	wd, wdErr := os.Getwd()
+	args := []string{
+		"-c", fmt.Sprintf("mcp_servers.opslens.command=%q", exe),
+		"-c", "mcp_servers.opslens.args=[\"mcp\"]",
+	}
+	if wdErr == nil {
+		args = append(args, "-c", fmt.Sprintf("mcp_servers.opslens.cwd=%q", wd))
+	}
+	return args, nil
 }
 
 func parseCodexResult(output string) (AgentResponse, error) {

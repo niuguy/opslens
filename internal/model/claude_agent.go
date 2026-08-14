@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 )
@@ -71,6 +72,10 @@ func (a *ClaudeAgent) Turn(
 	if strings.TrimSpace(a.apiKey) != "" {
 		args = append(args, "--bare")
 	}
+	if mcpArgs, err := claudeMCPConfigArgs(); err == nil {
+		args = append(args, "--allowedTools", "mcp__opslens__*")
+		args = append(args, mcpArgs...)
+	}
 	args = append(args, "-p", prompt)
 	if strings.TrimSpace(a.model) != "" {
 		args = append([]string{"--model", a.model}, args...)
@@ -89,6 +94,26 @@ func (a *ClaudeAgent) Turn(
 		return AgentResponse{}, err
 	}
 	return parseClaudeResult(output)
+}
+
+func claudeMCPConfigArgs() ([]string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := json.Marshal(map[string]any{
+		"mcpServers": map[string]any{
+			"opslens": map[string]any{
+				"type":    "stdio",
+				"command": exe,
+				"args":    []string{"mcp"},
+			},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return []string{"--mcp-config", string(cfg)}, nil
 }
 
 func parseClaudeResult(output string) (AgentResponse, error) {

@@ -46,6 +46,11 @@ a non-empty description, and use an object input schema with
 `additionalProperties=false`. OpsLens exposes it to models as
 `<plugin>__<tool>` to prevent collisions.
 
+Go plugin authors can use the public [`sdk/plugin`](../sdk/plugin/README.md)
+package to serve the protocol. A plugin executable must reserve stdout for MCP
+messages and write operational logs to stderr. The executable can otherwise be
+implemented in any language with an MCP stdio server.
+
 Tool calls should return JSON through MCP `structuredContent`. A single text
 content block containing JSON is accepted for compatibility. Results remain
 subject to the plugin output limit and the global investigation tool limit.
@@ -69,10 +74,14 @@ processes. `doctor` performs the MCP handshake and validates discovered tools.
 ## Repository strategy
 
 The core repository owns the manifest schema, host implementation,
-conformance tests, and one small example. Once the contract stabilizes,
-official integrations can live in an optional plugin monorepo and third-party
-plugins can live anywhere. A future registry should contain signed release
-metadata and checksums rather than requiring all source code in one repository.
+conformance tests, a small example, and a development-stage
+[AWS CLI reference plugin](../examples/plugins/aws/README.md). The examples use
+the public `github.com/niuguy/opslens/sdk/plugin` Go package; plugins in other
+languages can implement the MCP contract directly. Once the contract
+stabilizes, official integrations can live in an optional plugin monorepo and
+third-party plugins can live anywhere. A future registry should contain signed
+release metadata and checksums rather than requiring all source code in one
+repository.
 
 ## Next phases
 

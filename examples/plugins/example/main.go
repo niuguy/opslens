@@ -7,11 +7,11 @@ import (
 	"os"
 	"time"
 
-	"github.com/niuguy/opslens/internal/mcp"
+	pluginsdk "github.com/niuguy/opslens/sdk/plugin"
 )
 
 func main() {
-	server := mcp.NewServer("opslens-example-plugin", "0.1.0", []mcp.Tool{
+	server := pluginsdk.NewServer("opslens-example-plugin", "0.1.0", []pluginsdk.Tool{
 		{
 			Name:        "inspect_example",
 			Description: "Return bounded example evidence for plugin development and conformance checks.",

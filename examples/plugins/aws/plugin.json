@@ -1,0 +1,54 @@
+{
+  "apiVersion": "opslens.dev/v1alpha1",
+  "kind": "Plugin",
+  "metadata": {
+    "name": "aws",
+    "version": "0.1.0",
+    "description": "Bounded read-only AWS evidence collection through AWS CLI v2"
+  },
+  "spec": {
+    "transport": {
+      "type": "mcp-stdio",
+      "command": "./opslens-plugin-aws"
+    },
+    "permissions": {
+      "sideEffects": ["read"],
+      "environment": [
+        "HOME",
+        "AWS_PROFILE",
+        "AWS_REGION",
+        "AWS_DEFAULT_REGION",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_CONFIG_FILE",
+        "AWS_SHARED_CREDENTIALS_FILE",
+        "AWS_CA_BUNDLE",
+        "AWS_ROLE_ARN",
+        "AWS_WEB_IDENTITY_TOKEN_FILE",
+        "AWS_EC2_METADATA_DISABLED",
+        "AWS_MAX_ATTEMPTS",
+        "AWS_RETRY_MODE"
+      ]
+    },
+    "tools": {
+      "allow": [
+        "get_caller_identity",
+        "describe_instances",
+        "filter_log_events",
+        "get_metric_statistics"
+      ]
+    },
+    "capabilities": [
+      "aws.identity",
+      "aws.ec2.read",
+      "aws.cloudwatch.logs.read",
+      "aws.cloudwatch.metrics.read"
+    ],
+    "limits": {
+      "startupTimeoutSeconds": 5,
+      "callTimeoutSeconds": 20,
+      "maxOutputBytes": 65536
+    }
+  }
+}

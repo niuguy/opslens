@@ -146,6 +146,10 @@ validates the selected tools. Enabled tools are namespaced as
 the OpsLens MCP bridge. Read the [plugin architecture](plugins.md) for the
 manifest contract, trust boundary, and development workflow.
 
+The development-stage [AWS CLI plugin](../examples/plugins/aws/README.md)
+demonstrates a provider integration with specific bounded read operations. It
+does not expose arbitrary AWS CLI commands.
+
 Start from a short symptom, a pasted error, or piped logs:
 
 ```bash

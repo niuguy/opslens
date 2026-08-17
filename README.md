@@ -212,6 +212,9 @@ compiling provider-specific code into OpsLens. Plugins are checksum-pinned in a
 user-level trust registry and separately enabled per project; only strict,
 read-only, explicitly allowlisted tools are accepted. See the
 [plugin architecture and operator workflow](docs/plugins.md).
+The repository also includes a development-stage
+[AWS CLI reference plugin](examples/plugins/aws/README.md) showing how to add a
+provider without compiling it into the OpsLens binary.
 
 Read the [data boundary](docs/data-boundary.md) before using sensitive project or
 incident data.

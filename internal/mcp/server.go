@@ -15,6 +15,7 @@ type Tool struct {
 	Name        string
 	Description string
 	InputSchema json.RawMessage
+	ReadOnly    bool
 	Execute     func(ctx context.Context, arguments json.RawMessage) (json.RawMessage, error)
 }
 
@@ -165,6 +166,10 @@ func (s *Server) handleToolsList() (json.RawMessage, *rpcError) {
 			"name":        t.Name,
 			"description": t.Description,
 			"inputSchema": rawSchema,
+			"annotations": map[string]bool{
+				"readOnlyHint":    t.ReadOnly,
+				"destructiveHint": !t.ReadOnly,
+			},
 		}
 	}
 	raw, err := json.Marshal(map[string]any{"tools": tools})
@@ -201,8 +206,9 @@ func (s *Server) handleToolsCall(params json.RawMessage) (json.RawMessage, *rpcE
 	}
 	content := []map[string]any{{"type": "text", "text": text}}
 	raw, err := json.Marshal(map[string]any{
-		"content": content,
-		"isError": isError,
+		"content":           content,
+		"structuredContent": output,
+		"isError":           isError,
 	})
 	return json.RawMessage(raw), rpcErr(err, -32603)
 }

@@ -262,7 +262,10 @@ func TestCLIIntegrationChatLocalCommandsAndConfirmedIngestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.close()
-	backend := newInvestigationChatBackend(r, "")
+	backend, err := newInvestigationChatBackend(t.Context(), r, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, request := range []investigationtui.LocalCommandRequest{
 		{Name: "stats"},

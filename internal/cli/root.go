@@ -103,6 +103,7 @@ automation.`,
 		newDoctorCommand(),
 		newIngestCommand(),
 		newPlaybookCommand(),
+		newPluginCommand(),
 		investigationCommand,
 		newUICommand(),
 		newExportCommand(),
@@ -381,9 +382,13 @@ or remediation issue.`,
 				}
 			}
 			if useTUI {
+				backend, err := newInvestigationChatBackend(cmd.Context(), r, incidentID)
+				if err != nil {
+					return err
+				}
 				chat, err := investigationtui.Run(
 					cmd.Context(),
-					newInvestigationChatBackend(r, incidentID),
+					backend,
 					investigationtui.Config{
 						SessionID:   sessionID,
 						InitialText: initialText,
@@ -447,7 +452,15 @@ or remediation issue.`,
 				printInvestigationInput(cmd, result, nil)
 				return nil
 			}
-			turn, err := newInvestigationConversation(r, incidentID).Submit(
+			conversation, err := newInvestigationConversation(
+				cmd.Context(),
+				r,
+				incidentID,
+			)
+			if err != nil {
+				return err
+			}
+			turn, err := conversation.Submit(
 				cmd.Context(),
 				sessionID,
 				raw,
@@ -513,29 +526,14 @@ or remediation issue.`,
 }
 
 func newInvestigationConversation(
+	ctx context.Context,
 	r *runtime,
 	incidentID string,
-) *investigation.Conversation {
-	tools := investigation.NewReadOnlyTools(
-		r.store,
-		r.store,
-		r.embedder,
-		r.cfg.Catalog.WorkspaceID,
-		r.cfg.Catalog.ProjectID,
-		r.cfg.Retrieval.LexicalWeight,
-		r.cfg.Retrieval.VectorWeight,
-		r.cfg.Retrieval.Candidates,
-	)
-	tools = append(
-		tools,
-		investigation.NewObservabilityTools(
-			newLiveQueryService(r),
-			r.store,
-			r.cfg.Catalog.WorkspaceID,
-			r.cfg.Catalog.ProjectID,
-		)...,
-	)
-	tools = append(tools, investigation.NewKubernetesTool())
+) (*investigation.Conversation, error) {
+	tools, err := newInvestigationTools(ctx, r)
+	if err != nil {
+		return nil, err
+	}
 	return investigation.NewConversation(
 		r.store,
 		r.agent,
@@ -551,7 +549,7 @@ func newInvestigationConversation(
 				NewRecordID: newRecordID,
 			},
 		},
-	)
+	), nil
 }
 
 func recordInvestigationInput(

@@ -34,6 +34,9 @@ func TestDefaultUsesProviderNeutralModelsWithoutStoringKeys(t *testing.T) {
 		cfg.Catalog.ProjectID != filepath.Base(root) {
 		t.Fatalf("unexpected catalog defaults: %+v", cfg.Catalog)
 	}
+	if cfg.Plugins.MaxExternalTools != 16 || len(cfg.Plugins.Enabled) != 0 {
+		t.Fatalf("unexpected plugin defaults: %+v", cfg.Plugins)
+	}
 	if cfg.Observability.Prometheus.URL != "http://localhost:9090" ||
 		cfg.Observability.Prometheus.BearerTokenEnvironmentVariable !=
 			"PROMETHEUS_BEARER_TOKEN" {
@@ -105,6 +108,34 @@ func TestDefaultUsesProviderNeutralModelsWithoutStoringKeys(t *testing.T) {
 		if _, storesToken := providerFields["bearerToken"]; storesToken {
 			t.Fatalf("config stores a %s bearer token: %s", provider, encoded)
 		}
+	}
+}
+
+func TestSavePersistsFocusedPluginEnablement(t *testing.T) {
+	root := t.TempDir()
+	cfg, err := WriteDefault(root, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Plugins.Enabled = []string{"aws", "datadog"}
+	if err := Save(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Plugins.Enabled) != 2 ||
+		loaded.Plugins.Enabled[0] != "aws" ||
+		loaded.Plugins.Enabled[1] != "datadog" {
+		t.Fatalf("plugin enablement was not saved: %+v", loaded.Plugins)
+	}
+	info, err := os.Stat(ConfigPath(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("config permissions = %o", info.Mode().Perm())
 	}
 }
 

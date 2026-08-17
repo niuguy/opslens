@@ -100,6 +100,15 @@ are stored in the tool audit and sent to the configured agent provider in the
 next turn. Commands use a fixed resource allowlist and timeout; logs are capped
 at 200 lines and one hour. OpsLens does not bypass the current context's RBAC.
 
+When a trusted external plugin is enabled, OpsLens starts its checksum-pinned
+executable locally and communicates through MCP over standard input and output.
+The process inherits only baseline process settings and environment variables
+explicitly declared by its trusted manifest. Plugin tool results are bounded,
+stored in the same tool audit, and sent to the configured agent provider on the
+next turn. A plugin is executable code with the operator's OS permissions; the
+manifest policy and environment filtering are not an OS sandbox. Project config
+alone cannot activate a plugin without a matching user-level project grant.
+
 `inv --record-only` stores the redacted intake locally and makes no model call.
 
 ## Data not sent automatically
@@ -165,4 +174,6 @@ unless followed by a model-backed `ask` or `inv` command.
 - No automatic remediation or agent write tools.
 - Optional live telemetry and Kubernetes adapters are preview features, not a
   supported production mirroring pipeline.
+- External plugins are local, explicitly trusted, read-only MCP executables;
+  remote installation and write-capable plugins are not supported.
 - No shared database or external issue-tracker synchronization yet.

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/niuguy/opslens/internal/investigation"
 	"github.com/niuguy/opslens/internal/mcp"
 	"github.com/spf13/cobra"
 )
@@ -31,25 +30,10 @@ responses to stdout. Logging goes to stderr.`,
 			}
 			defer r.close()
 
-			tools := investigation.NewReadOnlyTools(
-				r.store,
-				r.store,
-				r.embedder,
-				r.cfg.Catalog.WorkspaceID,
-				r.cfg.Catalog.ProjectID,
-				r.cfg.Retrieval.LexicalWeight,
-				r.cfg.Retrieval.VectorWeight,
-				r.cfg.Retrieval.Candidates,
-			)
-			tools = append(tools,
-				investigation.NewObservabilityTools(
-					newLiveQueryService(r),
-					r.store,
-					r.cfg.Catalog.WorkspaceID,
-					r.cfg.Catalog.ProjectID,
-				)...,
-			)
-			tools = append(tools, investigation.NewKubernetesTool())
+			tools, err := newInvestigationTools(cmd.Context(), r)
+			if err != nil {
+				return err
+			}
 
 			serverTools := make([]mcp.Tool, 0, len(tools))
 			for _, tool := range tools {
@@ -59,6 +43,7 @@ responses to stdout. Logging goes to stderr.`,
 					Name:        def.Name,
 					Description: def.Description,
 					InputSchema: def.InputSchema,
+					ReadOnly:    true,
 					Execute: func(ctx context.Context, arguments json.RawMessage) (json.RawMessage, error) {
 						return t.Execute(ctx, arguments)
 					},

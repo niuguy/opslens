@@ -207,6 +207,12 @@ allowlisted set of Kubernetes resources with bounded, read-only `get`,
 Kubernetes context, so review that context and its access before starting a
 model-backed investigation.
 
+Trusted external integrations can be added as local MCP-stdio plugins without
+compiling provider-specific code into OpsLens. Plugins are checksum-pinned in a
+user-level trust registry and separately enabled per project; only strict,
+read-only, explicitly allowlisted tools are accepted. See the
+[plugin architecture and operator workflow](docs/plugins.md).
+
 Read the [data boundary](docs/data-boundary.md) before using sensitive project or
 incident data.
 
@@ -219,6 +225,8 @@ incident data.
 - Agent tools are read-only; remediation is never automatic.
 - Catalog, Prometheus, Loki, Tempo, Jaeger, and local Kubernetes integrations
   are optional.
+- Trusted external read-only plugins can contribute namespaced investigation
+  tools through MCP stdio.
 - Investigation sessions can be exported to Markdown or JSON.
 - Shared storage and external issue-tracker synchronization are not implemented
   yet.
@@ -229,6 +237,7 @@ incident data.
 - [Investigation playbook specification](docs/playbook-spec.md)
 - [Local and OpenAI data boundary](docs/data-boundary.md)
 - [Advanced command and telemetry reference](docs/reference.md)
+- [Plugin architecture and development](docs/plugins.md)
 
 Contributions are welcome; read [CONTRIBUTING.md](CONTRIBUTING.md) before
 submitting a change. Report vulnerabilities using the private process in

@@ -23,7 +23,13 @@ type Config struct {
 	Observability ObservabilityConfig `json:"observability"`
 	Ingestion     IngestionConfig     `json:"ingestion"`
 	Retrieval     RetrievalConfig     `json:"retrieval"`
+	Plugins       PluginConfig        `json:"plugins"`
 	LegacyOpenAI  *OpenAIConfig       `json:"openai,omitempty"`
+}
+
+type PluginConfig struct {
+	Enabled          []string `json:"enabled,omitempty"`
+	MaxExternalTools int      `json:"maxExternalTools"`
 }
 
 type ProjectConfig struct {
@@ -174,6 +180,7 @@ func Default(root string) Config {
 			},
 		},
 		Retrieval: RetrievalConfig{LexicalWeight: 0.4, VectorWeight: 0.6, Candidates: 40, Limit: 8},
+		Plugins:   PluginConfig{MaxExternalTools: 16},
 	}
 }
 
@@ -209,6 +216,9 @@ func Load(start string) (Config, string, error) {
 		migrateLegacyOpenAI(&cfg)
 	}
 	applyModelDefaults(&cfg, defaults)
+	if cfg.Plugins.MaxExternalTools == 0 {
+		cfg.Plugins.MaxExternalTools = defaults.Plugins.MaxExternalTools
+	}
 	cfg.Version = CurrentConfigVersion
 	cfg.LegacyOpenAI = nil
 
@@ -331,6 +341,19 @@ func validate(cfg Config) error {
 	if cfg.Storage.Driver != "sqlite" {
 		return fmt.Errorf("unsupported storage driver %q", cfg.Storage.Driver)
 	}
+	if cfg.Plugins.MaxExternalTools < 1 || cfg.Plugins.MaxExternalTools > 64 {
+		return fmt.Errorf("plugins maxExternalTools must be between 1 and 64")
+	}
+	seenPlugins := make(map[string]struct{}, len(cfg.Plugins.Enabled))
+	for _, name := range cfg.Plugins.Enabled {
+		if name == "" {
+			return errors.New("enabled plugin name cannot be empty")
+		}
+		if _, duplicate := seenPlugins[name]; duplicate {
+			return fmt.Errorf("enabled plugin %q is listed more than once", name)
+		}
+		seenPlugins[name] = struct{}{}
+	}
 	roles := map[string]ModelSelection{
 		"embedding": cfg.Models.Embedding,
 		"answer":    cfg.Models.Answer,
@@ -413,6 +436,50 @@ func WriteDefault(root string, force bool) (Config, error) {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// Save writes an updated project configuration without changing its location
+// or permissions. Callers are responsible for loading and validating the
+// configuration before making a focused update.
+func Save(root string, cfg Config) error {
+	if err := validate(cfg); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	path := ConfigPath(root)
+	temporary, err := os.CreateTemp(filepath.Dir(path), ".config-*.json")
+	if err != nil {
+		return err
+	}
+	temporaryPath := temporary.Name()
+	removeTemporary := true
+	defer func() {
+		_ = temporary.Close()
+		if removeTemporary {
+			_ = os.Remove(temporaryPath)
+		}
+	}()
+	if err := temporary.Chmod(0o600); err != nil {
+		return err
+	}
+	if _, err := temporary.Write(data); err != nil {
+		return err
+	}
+	if err := temporary.Sync(); err != nil {
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temporaryPath, path); err != nil {
+		return err
+	}
+	removeTemporary = false
+	return nil
 }
 
 func DatabasePath(root string, cfg Config) string {

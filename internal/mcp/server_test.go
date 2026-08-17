@@ -25,7 +25,7 @@ func newLinesReader(lines ...string) io.Reader {
 
 func TestServeInitializeAndToolsList(t *testing.T) {
 	server := NewServer("test-server", "1.0.0", []Tool{
-		{Name: "search", Description: "Find things", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)},
+		{Name: "search", Description: "Find things", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`), ReadOnly: true},
 	})
 
 	var outBuf bytes.Buffer
@@ -80,6 +80,10 @@ func TestServeInitializeAndToolsList(t *testing.T) {
 	tool := toolsList[0].(map[string]any)
 	if tool["name"] != "search" {
 		t.Errorf("expected tool name search, got %v", tool["name"])
+	}
+	annotations := tool["annotations"].(map[string]any)
+	if annotations["readOnlyHint"] != true || annotations["destructiveHint"] != false {
+		t.Errorf("unexpected tool annotations: %v", annotations)
 	}
 
 	pingResp := responses[2]
@@ -160,6 +164,10 @@ func TestServeToolsCall(t *testing.T) {
 	}
 	if toolsResp["result"].(map[string]any)["isError"] != false {
 		t.Error("expected isError false")
+	}
+	structured := toolsResp["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if structured["value"] != float64(42) {
+		t.Errorf("unexpected structured content: %v", structured)
 	}
 
 	mu.Lock()

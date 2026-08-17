@@ -1,0 +1,28 @@
+{
+  "apiVersion": "opslens.dev/v1alpha1",
+  "kind": "Plugin",
+  "metadata": {
+    "name": "example",
+    "version": "0.1.0",
+    "description": "Reference read-only OpsLens plugin"
+  },
+  "spec": {
+    "transport": {
+      "type": "mcp-stdio",
+      "command": "./opslens-plugin-example"
+    },
+    "permissions": {
+      "sideEffects": ["read"],
+      "environment": []
+    },
+    "tools": {
+      "allow": ["inspect_example"]
+    },
+    "capabilities": ["example.inspect"],
+    "limits": {
+      "startupTimeoutSeconds": 3,
+      "callTimeoutSeconds": 15,
+      "maxOutputBytes": 65536
+    }
+  }
+}

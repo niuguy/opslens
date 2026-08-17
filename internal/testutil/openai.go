@@ -20,6 +20,7 @@ const (
 	TestLiveMetricsAnswer   = "The bounded Prometheus window confirms elevated payment_request_failures_total values. Correlate the metric window with payment-service reachability and logs before recording a cause."
 	TestLiveTracesAnswer    = "The bounded Tempo window returns a failed POST /charge trace reference. Inspect that trace and correlate its timestamp with payment logs and metrics before recording a cause."
 	TestLoopFinalAnswer     = "The available runbook evidence points to payment-service reachability. Repeated identical searches were stopped, and no stronger cause is proven."
+	TestPluginAnswer        = "The external example plugin inspected checkout and returned bounded read-only evidence. The plugin result is observed evidence; no remediation was executed."
 )
 
 type OpenAIServer struct {
@@ -211,6 +212,7 @@ func (f *OpenAIServer) serveAgentResponse(
 		CallID  string `json:"call_id"`
 		Role    string `json:"role"`
 		Content string `json:"content"`
+		Output  string `json:"output"`
 	}
 	if err := json.Unmarshal(input, &items); err != nil || len(items) == 0 {
 		http.Error(w, "invalid agent response input", http.StatusBadRequest)
@@ -226,8 +228,14 @@ func (f *OpenAIServer) serveAgentResponse(
 	hasLivePrometheusOutput := false
 	hasLiveTempoOutput := false
 	loopHardening := false
+	pluginInspection := false
+	hasPluginOutput := false
 	toolOutputs := 0
 	for _, item := range items {
+		if item.Role == "user" &&
+			strings.Contains(strings.ToLower(item.Content), "exercise external plugin e2e") {
+			pluginInspection = true
+		}
 		if item.Role == "user" &&
 			strings.Contains(strings.ToLower(item.Content), "exercise loop hardening") {
 			loopHardening = true
@@ -250,6 +258,11 @@ func (f *OpenAIServer) serveAgentResponse(
 		if item.Type == "function_call_output" {
 			toolOutputs++
 			switch item.CallID {
+			case "call_plugin_inspect":
+				hasPluginOutput = strings.Contains(
+					item.Output,
+					"Example plugin inspected checkout",
+				)
 			case "call_search_runbooks":
 				hasInitialToolOutput = true
 			case "call_search_history":
@@ -262,6 +275,20 @@ func (f *OpenAIServer) serveAgentResponse(
 				hasLiveTempoOutput = true
 			}
 		}
+	}
+	if hasPluginOutput {
+		f.writeAgentText(w, "resp_agent_plugin_complete", TestPluginAnswer)
+		return
+	}
+	if pluginInspection {
+		f.writeAgentToolCall(
+			w,
+			"resp_agent_plugin_tool",
+			"call_plugin_inspect",
+			"example__inspect_example",
+			`{"subject":"checkout"}`,
+		)
+		return
 	}
 	if loopHardening {
 		if toolChoice == "none" {

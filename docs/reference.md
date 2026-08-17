@@ -123,6 +123,29 @@ incidents, remediation issues, structured playbooks, and cataloged services,
 signals, and governed queries. The initial API is GET-only, and `--host` accepts
 only loopback addresses. Stop it with `Ctrl+C`.
 
+### External plugins
+
+OpsLens can load strict read-only investigation tools from explicitly trusted
+local MCP-stdio plugins. Registration pins the manifest and executable
+checksums; project enablement is recorded separately in the user-level trust
+registry and `.opslens/config.json`.
+
+```bash
+opslens plugin validate ./plugin.json
+opslens plugin add ./plugin.json
+opslens plugin inspect aws datadog
+opslens plugin doctor --all
+opslens plugin enable aws datadog
+opslens plugin list
+opslens plugin disable datadog
+```
+
+`inspect` never starts plugin processes. `doctor` performs MCP discovery and
+validates the selected tools. Enabled tools are namespaced as
+`<plugin>__<tool>` and participate in both the local investigation agent and
+the OpsLens MCP bridge. Read the [plugin architecture](plugins.md) for the
+manifest contract, trust boundary, and development workflow.
+
 Start from a short symptom, a pasted error, or piped logs:
 
 ```bash

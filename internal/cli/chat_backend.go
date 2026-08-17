@@ -32,11 +32,16 @@ type investigationChatBackend struct {
 }
 
 func newInvestigationChatBackend(
+	ctx context.Context,
 	r *runtime,
 	incidentID string,
-) *investigationChatBackend {
+) (*investigationChatBackend, error) {
+	conversation, err := newInvestigationConversation(ctx, r, incidentID)
+	if err != nil {
+		return nil, err
+	}
 	return &investigationChatBackend{
-		Conversation: newInvestigationConversation(r, incidentID),
+		Conversation: conversation,
 		resolver:     newInvestigationResolutionService(r),
 		preflight: func() error {
 			return validateInvestigationAgent(r)
@@ -45,7 +50,7 @@ func newInvestigationChatBackend(
 		workspaceID:  r.cfg.Catalog.WorkspaceID,
 		projectID:    r.cfg.Catalog.ProjectID,
 		app:          r,
-	}
+	}, nil
 }
 
 func (b *investigationChatBackend) RecentSessions(

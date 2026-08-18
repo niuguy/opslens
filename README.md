@@ -7,15 +7,14 @@ cited investigation trail for follow-up.
 
 It ships as a single CGo-free Go binary. Project state stays in local SQLite.
 OpenAI provides embeddings and standalone answers; the investigation agent can
-use either OpenAI or Anthropic.
+use OpenAI or Anthropic directly, or run through an authenticated Claude Code
+or Codex CLI. Provider integrations are extensible through a trusted, read-only
+plugin system, so AWS, GCP, Datadog, or internal tools do not need to be
+compiled into OpsLens.
 
 ## Demo
 
 [![OpsLens investigates a live Loki and Prometheus incident](docs/assets/opslens-demo.gif)](examples/demo/README.md)
-
-The reproducible [VHS tapes](examples/demo/tapes) are checked in. See the
-[demo recording guide](examples/demo/README.md#record-the-terminal-demo) to
-render the deterministic walkthrough or the opt-in live investigation.
 
 ## Install
 
@@ -77,6 +76,11 @@ export ANTHROPIC_API_KEY="your-api-key"
 Keep the embedding and answer roles on OpenAI; those adapters are currently
 OpenAI-only.
 
+You can also set `models.agent.provider` to `claude-code` or `codex` and select
+a model supported by the corresponding installed, authenticated CLI. OpsLens
+launches it in headless mode and automatically connects the OpsLens MCP bridge,
+including tools contributed by enabled plugins.
+
 Type what you know. OpsLens accepts a vague symptom, exact error, pasted alert,
 or a focused log sample. The agent shows each read-only tool call and keeps the
 chat open for follow-up questions.
@@ -95,6 +99,40 @@ After a conclusion, choose what should be recorded:
 4. Record both.
 
 The model cannot make this choice or execute remediation.
+
+## Extend OpsLens with plugins
+
+OpsLens can load external integrations as MCP-stdio plugin executables. A
+plugin publishes strict read-only tools using the open
+[`v1alpha1` manifest schema](schemas/opslens-plugin-v1alpha1.schema.json), and
+can live in its own repository and release independently from OpsLens.
+
+Registering a plugin pins checksums for its manifest and executable in a
+user-level trust registry. Each project must then enable it explicitly:
+
+```bash
+opslens plugin validate ./plugin.json
+opslens plugin add ./plugin.json
+opslens plugin doctor my-plugin
+opslens plugin enable my-plugin
+opslens plugin list
+```
+
+Enabled tools are namespaced, such as `aws__filter_log_events`, to prevent
+collisions. An investigation can use tools from several enabled plugins;
+inspect multiple registrations together with
+`opslens plugin inspect aws datadog`, or run `opslens plugin doctor --all`
+before an investigation. The same namespaced tools are exposed through the
+OpsLens MCP bridge, allowing Claude Code or Codex to discover and call plugin
+integrations while investigating.
+
+The repository includes a development-stage
+[AWS CLI plugin](examples/plugins/aws/README.md) for bounded identity, EC2, and
+CloudWatch evidence. Plugin authors can use the public
+[`sdk/plugin`](sdk/plugin/README.md) Go package or implement the same MCP stdio
+contract in another language. See the
+[plugin architecture and authoring guide](docs/plugins.md) for manifests,
+permissions, result schemas, process limits, and repository strategy.
 
 ## Browse the local workspace
 
@@ -207,14 +245,9 @@ allowlisted set of Kubernetes resources with bounded, read-only `get`,
 Kubernetes context, so review that context and its access before starting a
 model-backed investigation.
 
-Trusted external integrations can be added as local MCP-stdio plugins without
-compiling provider-specific code into OpsLens. Plugins are checksum-pinned in a
-user-level trust registry and separately enabled per project; only strict,
-read-only, explicitly allowlisted tools are accepted. See the
-[plugin architecture and operator workflow](docs/plugins.md).
-The repository also includes a development-stage
-[AWS CLI reference plugin](examples/plugins/aws/README.md) showing how to add a
-provider without compiling it into the OpsLens binary.
+Plugins execute with the same operating-system permissions as OpsLens; the
+manifest policy is not an OS sandbox. Only register reviewed executables and
+grant each project the plugins it needs.
 
 Read the [data boundary](docs/data-boundary.md) before using sensitive project or
 incident data.

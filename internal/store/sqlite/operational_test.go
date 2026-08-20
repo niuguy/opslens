@@ -401,6 +401,49 @@ func TestIncidentLifecycleRoundTripAndScopeIsolation(t *testing.T) {
 	}); err == nil || !strings.Contains(err.Error(), "already closed") {
 		t.Fatalf("expected closed-note rejection, got %v", err)
 	}
+	events, err := s.IncidentEvents(ctx, domain.IncidentEventFilter{
+		WorkspaceID: want.WorkspaceID,
+		ProjectID:   want.ProjectID,
+		IncidentID:  want.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTypes := []domain.IncidentEventType{
+		domain.IncidentEventCreated,
+		domain.IncidentEventDetailsUpdated,
+		domain.IncidentEventNoteAdded,
+		domain.IncidentEventNoteAdded,
+		domain.IncidentEventStatusChanged,
+		domain.IncidentEventStatusChanged,
+	}
+	if len(events) != len(wantTypes) {
+		t.Fatalf("incident event count = %d, want %d: %+v", len(events), len(wantTypes), events)
+	}
+	for index, event := range events {
+		if event.Sequence != index+1 || event.Type != wantTypes[index] || len(event.Payload) == 0 {
+			t.Fatalf("unexpected incident event %d: %+v", index, event)
+		}
+	}
+	otherEvents, err := s.IncidentEvents(ctx, domain.IncidentEventFilter{
+		WorkspaceID: "workspace-b",
+		ProjectID:   want.ProjectID,
+		IncidentID:  want.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(otherEvents) != 0 {
+		t.Fatalf("incident events crossed workspace scope: %+v", otherEvents)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE incident_events SET type = 'changed'`); err == nil ||
+		!strings.Contains(err.Error(), "append-only") {
+		t.Fatalf("expected append-only update rejection, got %v", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM incident_events`); err == nil ||
+		!strings.Contains(err.Error(), "append-only") {
+		t.Fatalf("expected append-only delete rejection, got %v", err)
+	}
 }
 
 func TestPutObservationWindowRejectsUnboundedTimeRange(t *testing.T) {

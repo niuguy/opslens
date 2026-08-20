@@ -438,6 +438,9 @@ opslens incident update incident-123 \
 opslens incident note incident-123 --kind observation \
   "Payment connection refusals confirmed."
 opslens incident note incident-123 --kind mitigation < mitigation.txt
+opslens incident status incident-123 mitigating
+opslens incident status incident-123 monitoring
+opslens incident status incident-123 resolved
 opslens incident show incident-123 --json
 opslens ask --mode lexical \
   --incident incident-123 \
@@ -449,9 +452,12 @@ opslens incident close incident-123 \
 opslens incident list --status closed
 ```
 
-Incident IDs are scoped to the configured workspace and project. A capture that
-uses `--incident` must reference an existing open incident; closed incidents
-reject new observations, updates, and notes. Severity is optional and one of
+Incident IDs are scoped to the configured workspace and project. The lifecycle
+is `triage`, `investigating`, `mitigating`, `monitoring`, `resolved`,
+`post_incident`, and the terminal states `closed` or `cancelled`. A capture that
+uses `--incident` must reference an active incident; terminal incidents reject
+new observations, updates, and notes. `incident close` is a convenience that
+passes an active incident through `resolved` before closing it. Severity is optional and one of
 `critical`, `high`, `medium`, or `low`. Affected services are free-form
 references; repeated `--service` flags replace the list without requiring a
 catalog entry.
@@ -460,6 +466,9 @@ Incident notes accept argument text or stdin, are limited to 64 KiB of UTF-8,
 and use one of `observation`, `decision`, `mitigation`, or `action`. They are
 append-only and returned chronologically by `incident show`, together with the
 lifecycle record, investigations, bounded observations, and recorded answers.
+Incident creation, detail updates, lifecycle transitions, and notes also append
+to a per-incident event stream. Sequence numbers preserve write order, and
+SQLite triggers reject event updates or deletion.
 
 `ask --incident <id>` without an evidence-kind restriction assembles a complete
 investigation context: the lifecycle record, every attached compact observation,

@@ -84,6 +84,16 @@ WHERE type = 'table' AND name = 'incident_notes'`).Scan(&incidentNotesTable); er
 	if incidentNotesTable != 1 {
 		t.Fatalf("incident_notes table count = %d, want 1", incidentNotesTable)
 	}
+	var incidentEventsTable int
+	if err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*)
+FROM sqlite_master
+WHERE type = 'table' AND name = 'incident_events'`).Scan(&incidentEventsTable); err != nil {
+		t.Fatal(err)
+	}
+	if incidentEventsTable != 1 {
+		t.Fatalf("incident_events table count = %d, want 1", incidentEventsTable)
+	}
 }
 
 func TestMigrateAdoptsExistingUnversionedSchema(t *testing.T) {

@@ -252,7 +252,12 @@ func (s *Store) CreateIncident(ctx context.Context, incident domain.Incident) er
 	if incident.ClosedAt != nil {
 		closedAt = formatTime(*incident.ClosedAt)
 	}
-	_, err = s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `
 INSERT INTO incident_records(
   workspace_id, project_id, id, status, severity, title, summary,
   affected_services_json, started_at, updated_at, status_changed_at, closed_at
@@ -265,7 +270,19 @@ INSERT INTO incident_records(
 	if err != nil {
 		return fmt.Errorf("create incident %q: %w", incident.ID, err)
 	}
-	return nil
+	if err := appendIncidentEventTx(
+		ctx,
+		tx,
+		incident.WorkspaceID,
+		incident.ProjectID,
+		incident.ID,
+		domain.IncidentEventCreated,
+		incident,
+		incident.StartedAt,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) UpdateIncident(
@@ -339,6 +356,21 @@ WHERE workspace_id = ? AND project_id = ? AND id = ? AND status = ?`,
 	if changed != 1 {
 		return fmt.Errorf("incident %q changed concurrently", incident.ID)
 	}
+	if err := appendIncidentEventTx(
+		ctx,
+		tx,
+		incident.WorkspaceID,
+		incident.ProjectID,
+		incident.ID,
+		domain.IncidentEventDetailsUpdated,
+		struct {
+			Before domain.Incident `json:"before"`
+			After  domain.Incident `json:"after"`
+		}{Before: current, After: incident},
+		incident.UpdatedAt,
+	); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -403,6 +435,63 @@ ORDER BY started_at DESC, id`,
 	return incidents, rows.Err()
 }
 
+func (s *Store) IncidentEvents(
+	ctx context.Context,
+	filter domain.IncidentEventFilter,
+) ([]domain.IncidentEvent, error) {
+	if strings.TrimSpace(filter.WorkspaceID) == "" ||
+		strings.TrimSpace(filter.ProjectID) == "" {
+		return nil, errors.New("incident event workspace and project are required")
+	}
+	if filter.Type != "" && !filter.Type.Valid() {
+		return nil, fmt.Errorf("invalid incident event type %q", filter.Type)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, workspace_id, project_id, incident_id, sequence, type, payload_json,
+       occurred_at
+FROM incident_events
+WHERE workspace_id = ? AND project_id = ?
+  AND (? = '' OR incident_id = ?)
+  AND (? = '' OR type = ?)
+ORDER BY incident_id, sequence`,
+		filter.WorkspaceID,
+		filter.ProjectID,
+		filter.IncidentID,
+		filter.IncidentID,
+		string(filter.Type),
+		string(filter.Type),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var events []domain.IncidentEvent
+	for rows.Next() {
+		var event domain.IncidentEvent
+		var eventType, payload, occurredAt string
+		if err := rows.Scan(
+			&event.ID,
+			&event.WorkspaceID,
+			&event.ProjectID,
+			&event.IncidentID,
+			&event.Sequence,
+			&eventType,
+			&payload,
+			&occurredAt,
+		); err != nil {
+			return nil, err
+		}
+		event.Type = domain.IncidentEventType(eventType)
+		event.Payload = json.RawMessage(payload)
+		event.OccurredAt, err = parseTime(occurredAt)
+		if err != nil {
+			return nil, fmt.Errorf("decode incident event %q time: %w", event.ID, err)
+		}
+		events = append(events, event)
+	}
+	return events, rows.Err()
+}
+
 func (s *Store) AddIncidentNote(
 	ctx context.Context,
 	note domain.IncidentNote,
@@ -453,6 +542,18 @@ INSERT INTO incident_notes(
 		formatTime(note.CreatedAt),
 	); err != nil {
 		return domain.Incident{}, fmt.Errorf("add incident note %q: %w", note.ID, err)
+	}
+	if err := appendIncidentEventTx(
+		ctx,
+		tx,
+		note.WorkspaceID,
+		note.ProjectID,
+		note.IncidentID,
+		domain.IncidentEventNoteAdded,
+		note,
+		note.CreatedAt,
+	); err != nil {
+		return domain.Incident{}, err
 	}
 	result, err := tx.ExecContext(ctx, `
 UPDATE incident_records
@@ -699,6 +800,21 @@ WHERE workspace_id = ? AND project_id = ? AND id = ? AND status = ?`,
 	if changed != 1 {
 		return domain.Incident{}, fmt.Errorf("incident %q changed concurrently", id)
 	}
+	if err := appendIncidentEventTx(
+		ctx,
+		tx,
+		workspaceID,
+		projectID,
+		id,
+		domain.IncidentEventStatusChanged,
+		struct {
+			From domain.IncidentStatus `json:"from"`
+			To   domain.IncidentStatus `json:"to"`
+		}{From: current.Status, To: status},
+		changedAt,
+	); err != nil {
+		return domain.Incident{}, err
+	}
 	current.Status = status
 	current.Summary = newSummary
 	current.UpdatedAt = changedAt
@@ -710,6 +826,56 @@ WHERE workspace_id = ? AND project_id = ? AND id = ? AND status = ?`,
 		current.ClosedAt = nil
 	}
 	return current, nil
+}
+
+func appendIncidentEventTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	workspaceID string,
+	projectID string,
+	incidentID string,
+	eventType domain.IncidentEventType,
+	payload any,
+	occurredAt time.Time,
+) error {
+	if strings.TrimSpace(workspaceID) == "" ||
+		strings.TrimSpace(projectID) == "" ||
+		strings.TrimSpace(incidentID) == "" ||
+		!eventType.Valid() ||
+		occurredAt.IsZero() {
+		return errors.New("incident event scope, incident, type, and occurrence time are required")
+	}
+	payloadJSON, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("encode incident event %s payload: %w", eventType, err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO incident_events(
+  workspace_id, project_id, id, incident_id, sequence, type, payload_json,
+  occurred_at
+)
+VALUES(
+  ?, ?, lower(hex(randomblob(16))), ?,
+  COALESCE((
+    SELECT MAX(sequence) + 1
+    FROM incident_events
+    WHERE workspace_id = ? AND project_id = ? AND incident_id = ?
+  ), 1),
+  ?, ?, ?
+)`,
+		workspaceID,
+		projectID,
+		incidentID,
+		workspaceID,
+		projectID,
+		incidentID,
+		string(eventType),
+		string(payloadJSON),
+		formatTime(occurredAt),
+	); err != nil {
+		return fmt.Errorf("append incident event %s: %w", eventType, err)
+	}
+	return nil
 }
 
 type scanner interface {

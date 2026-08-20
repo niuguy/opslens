@@ -418,6 +418,48 @@ SET status_changed_at = updated_at
 WHERE status_changed_at = '';
 `,
 	},
+	{
+		Version: 9,
+		Name:    "append_only_incident_events",
+		Schema: `
+CREATE TABLE incident_events (
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  incident_id TEXT NOT NULL,
+  sequence INTEGER NOT NULL CHECK(sequence > 0),
+  type TEXT NOT NULL,
+  payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),
+  occurred_at TEXT NOT NULL,
+  PRIMARY KEY(workspace_id, project_id, id),
+  UNIQUE(workspace_id, project_id, incident_id, sequence),
+  FOREIGN KEY(workspace_id, project_id, incident_id)
+    REFERENCES incident_records(workspace_id, project_id, id)
+);
+CREATE INDEX idx_incident_events_incident_sequence
+  ON incident_events(workspace_id, project_id, incident_id, sequence);
+CREATE INDEX idx_incident_events_scope_type_time
+  ON incident_events(workspace_id, project_id, type, occurred_at);
+INSERT INTO incident_events(
+  workspace_id, project_id, id, incident_id, sequence, type, payload_json, occurred_at
+)
+SELECT workspace_id, project_id, lower(hex(randomblob(16))), id, 1,
+       'incident_created',
+       json_object('status', status, 'backfilled', json('true')),
+       started_at
+FROM incident_records;
+CREATE TRIGGER incident_events_no_update
+BEFORE UPDATE ON incident_events
+BEGIN
+  SELECT RAISE(ABORT, 'incident events are append-only');
+END;
+CREATE TRIGGER incident_events_no_delete
+BEFORE DELETE ON incident_events
+BEGIN
+  SELECT RAISE(ABORT, 'incident events are append-only');
+END;
+`,
+	},
 }
 
 func (s *Store) Migrate(ctx context.Context) error {

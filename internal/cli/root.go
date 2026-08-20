@@ -2627,6 +2627,7 @@ func newIncidentNoteCommand() *cobra.Command {
 
 type incidentDetail struct {
 	Incident       domain.Incident               `json:"incident"`
+	Events         []domain.IncidentEvent        `json:"events"`
 	Notes          []domain.IncidentNote         `json:"notes"`
 	Investigations []domain.InvestigationSession `json:"investigations"`
 	Observations   []domain.ObservationWindow    `json:"observations"`
@@ -2656,6 +2657,20 @@ func newIncidentShowCommand() *cobra.Command {
 			}
 			if !found {
 				return fmt.Errorf("incident %q was not found", args[0])
+			}
+			events, err := r.store.IncidentEvents(
+				cmd.Context(),
+				domain.IncidentEventFilter{
+					WorkspaceID: incident.WorkspaceID,
+					ProjectID:   incident.ProjectID,
+					IncidentID:  incident.ID,
+				},
+			)
+			if err != nil {
+				return err
+			}
+			if events == nil {
+				events = []domain.IncidentEvent{}
 			}
 			notes, err := r.store.IncidentNotes(
 				cmd.Context(),
@@ -2727,6 +2742,7 @@ func newIncidentShowCommand() *cobra.Command {
 				encoder.SetIndent("", "  ")
 				return encoder.Encode(incidentDetail{
 					Incident:       incident,
+					Events:         events,
 					Notes:          notes,
 					Investigations: sessions,
 					Observations:   observations,
@@ -2735,6 +2751,17 @@ func newIncidentShowCommand() *cobra.Command {
 			}
 			if err := writeIncident(cmd, incident, false); err != nil {
 				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Events (%d):\n", len(events))
+			for _, event := range events {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"- %d  %s  %s  %s\n",
+					event.Sequence,
+					event.OccurredAt.Format(time.RFC3339Nano),
+					event.Type,
+					strings.TrimSpace(string(event.Payload)),
+				)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Notes (%d):\n", len(notes))
 			for _, note := range notes {

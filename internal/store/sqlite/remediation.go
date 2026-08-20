@@ -280,6 +280,18 @@ INSERT INTO incident_records(
 		); err != nil {
 			return fmt.Errorf("create resolved incident %q: %w", incident.ID, err)
 		}
+		if err := appendIncidentEventTx(
+			ctx,
+			tx,
+			incident.WorkspaceID,
+			incident.ProjectID,
+			incident.ID,
+			domain.IncidentEventCreated,
+			incident,
+			incident.StartedAt,
+		); err != nil {
+			return err
+		}
 		if err := putResolutionOutcome(
 			ctx,
 			tx,

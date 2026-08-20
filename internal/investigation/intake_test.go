@@ -77,13 +77,13 @@ func TestSessionStartServicePersistsRedactedInitialMessage(t *testing.T) {
 	}
 }
 
-func TestSessionStartServiceLinksOnlyOpenExistingIncident(t *testing.T) {
+func TestSessionStartServiceLinksOnlyActiveExistingIncident(t *testing.T) {
 	now := time.Date(2026, 7, 29, 9, 0, 0, 0, time.UTC)
 	incident := domain.Incident{
 		ID:          "incident-1",
 		WorkspaceID: "workspace",
 		ProjectID:   "project",
-		Status:      domain.IncidentStatusOpen,
+		Status:      domain.IncidentStatusInvestigating,
 		Title:       "Checkout unavailable",
 		StartedAt:   now.Add(-time.Hour),
 		UpdatedAt:   now.Add(-time.Minute),
@@ -113,7 +113,7 @@ func TestSessionStartServiceLinksOnlyOpenExistingIncident(t *testing.T) {
 	store.calls = 0
 	store.incident.Status = domain.IncidentStatusClosed
 	if _, err := service.Start(t.Context(), "another symptom", ""); err == nil ||
-		!strings.Contains(err.Error(), "only attach to open incidents") ||
+		!strings.Contains(err.Error(), "only attach to active incidents") ||
 		store.calls != 0 {
 		t.Fatalf("expected closed incident rejection before persistence, got %v", err)
 	}

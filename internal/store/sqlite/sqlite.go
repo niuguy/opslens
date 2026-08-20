@@ -404,6 +404,20 @@ CREATE INDEX idx_incident_notes_incident_time
   ON incident_notes(workspace_id, project_id, incident_id, created_at, id);
 `,
 	},
+	{
+		Version: 8,
+		Name:    "incident_lifecycle",
+		Schema: `
+ALTER TABLE incident_records
+  ADD COLUMN status_changed_at TEXT NOT NULL DEFAULT '';
+UPDATE incident_records
+SET status = 'investigating'
+WHERE status = 'open';
+UPDATE incident_records
+SET status_changed_at = updated_at
+WHERE status_changed_at = '';
+`,
+	},
 }
 
 func (s *Store) Migrate(ctx context.Context) error {

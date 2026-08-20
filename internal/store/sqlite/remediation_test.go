@@ -39,14 +39,15 @@ func TestResolveInvestigationSessionCreatesSelectedOutcomesAtomically(t *testing
 	}
 	completedAt := startedAt.Add(10 * time.Minute)
 	incident := domain.Incident{
-		ID:          "incident-resolution",
-		WorkspaceID: session.WorkspaceID,
-		ProjectID:   session.ProjectID,
-		Status:      domain.IncidentStatusOpen,
-		Title:       session.Title,
-		Summary:     "Inspect PAYMENT_SERVICE_ADDR.",
-		StartedAt:   startedAt,
-		UpdatedAt:   completedAt,
+		ID:              "incident-resolution",
+		WorkspaceID:     session.WorkspaceID,
+		ProjectID:       session.ProjectID,
+		Status:          domain.IncidentStatusInvestigating,
+		Title:           session.Title,
+		Summary:         "Inspect PAYMENT_SERVICE_ADDR.",
+		StartedAt:       startedAt,
+		UpdatedAt:       completedAt,
+		StatusChangedAt: startedAt,
 	}
 	issue := domain.RemediationIssue{
 		ID:          "issue-resolution",
@@ -176,13 +177,14 @@ func TestResolveInvestigationSessionAttachesExistingIncident(t *testing.T) {
 	store := openMigratedStore(t)
 	now := time.Date(2026, 7, 29, 10, 30, 0, 0, time.UTC)
 	incident := domain.Incident{
-		ID:          "incident-existing",
-		WorkspaceID: "workspace",
-		ProjectID:   "project",
-		Status:      domain.IncidentStatusOpen,
-		Title:       "Checkout unavailable",
-		StartedAt:   now.Add(-time.Hour),
-		UpdatedAt:   now.Add(-time.Minute),
+		ID:              "incident-existing",
+		WorkspaceID:     "workspace",
+		ProjectID:       "project",
+		Status:          domain.IncidentStatusInvestigating,
+		Title:           "Checkout unavailable",
+		StartedAt:       now.Add(-time.Hour),
+		UpdatedAt:       now.Add(-time.Minute),
+		StatusChangedAt: now.Add(-time.Hour),
 	}
 	if err := store.CreateIncident(ctx, incident); err != nil {
 		t.Fatal(err)
@@ -268,13 +270,14 @@ func TestResolveInvestigationSessionRollsBackOnOutcomeConflict(t *testing.T) {
 	store := openMigratedStore(t)
 	now := time.Date(2026, 7, 26, 20, 0, 0, 0, time.UTC)
 	existing := domain.Incident{
-		ID:          "incident-existing",
-		WorkspaceID: "workspace",
-		ProjectID:   "project",
-		Status:      domain.IncidentStatusOpen,
-		Title:       "Existing",
-		StartedAt:   now,
-		UpdatedAt:   now,
+		ID:              "incident-existing",
+		WorkspaceID:     "workspace",
+		ProjectID:       "project",
+		Status:          domain.IncidentStatusInvestigating,
+		Title:           "Existing",
+		StartedAt:       now,
+		UpdatedAt:       now,
+		StatusChangedAt: now,
 	}
 	if err := store.CreateIncident(ctx, existing); err != nil {
 		t.Fatal(err)

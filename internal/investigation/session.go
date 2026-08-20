@@ -88,9 +88,9 @@ func (s *SessionStartService) Start(
 		if !found {
 			return SessionStartResult{}, fmt.Errorf("incident %q was not found", incidentID)
 		}
-		if incident.Status != domain.IncidentStatusOpen {
+		if !incident.Status.Active() {
 			return SessionStartResult{}, fmt.Errorf(
-				"incident %q is %s; investigations can only attach to open incidents",
+				"incident %q is %s; investigations can only attach to active incidents",
 				incidentID,
 				incident.Status,
 			)

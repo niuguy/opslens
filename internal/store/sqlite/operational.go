@@ -255,12 +255,13 @@ func (s *Store) CreateIncident(ctx context.Context, incident domain.Incident) er
 	_, err = s.db.ExecContext(ctx, `
 INSERT INTO incident_records(
   workspace_id, project_id, id, status, severity, title, summary,
-  affected_services_json, started_at, updated_at, closed_at
-) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  affected_services_json, started_at, updated_at, status_changed_at, closed_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		incident.WorkspaceID, incident.ProjectID, incident.ID,
 		string(incident.Status), string(incident.Severity), incident.Title,
 		incident.Summary, string(affectedServices),
-		formatTime(incident.StartedAt), formatTime(incident.UpdatedAt), closedAt)
+		formatTime(incident.StartedAt), formatTime(incident.UpdatedAt),
+		formatTime(incident.StatusChangedAt), closedAt)
 	if err != nil {
 		return fmt.Errorf("create incident %q: %w", incident.ID, err)
 	}
@@ -274,8 +275,8 @@ func (s *Store) UpdateIncident(
 	if err := validateIncident(incident); err != nil {
 		return err
 	}
-	if incident.Status != domain.IncidentStatusOpen {
-		return errors.New("only open incidents can be updated")
+	if !incident.Status.Mutable() {
+		return errors.New("terminal incidents cannot be updated")
 	}
 	affectedServices, err := json.Marshal(incident.AffectedServices)
 	if err != nil {
@@ -288,7 +289,7 @@ func (s *Store) UpdateIncident(
 	defer tx.Rollback()
 	current, err := scanIncident(tx.QueryRowContext(ctx, `
 SELECT id, workspace_id, project_id, status, severity, title, summary,
-       affected_services_json, started_at, updated_at, closed_at
+       affected_services_json, started_at, updated_at, status_changed_at, closed_at
 FROM incident_records
 WHERE workspace_id = ? AND project_id = ? AND id = ?`,
 		incident.WorkspaceID,
@@ -301,8 +302,11 @@ WHERE workspace_id = ? AND project_id = ? AND id = ?`,
 	if err != nil {
 		return err
 	}
-	if current.Status != domain.IncidentStatusOpen {
-		return fmt.Errorf("incident %q is already %s", incident.ID, current.Status)
+	if !current.Status.Mutable() {
+		return fmt.Errorf("incident %q is %s", incident.ID, current.Status)
+	}
+	if incident.Status != current.Status || !incident.StatusChangedAt.Equal(current.StatusChangedAt) {
+		return errors.New("incident status must be changed through a lifecycle transition")
 	}
 	if !incident.StartedAt.Equal(current.StartedAt) {
 		return errors.New("incident start time cannot be changed")
@@ -323,7 +327,7 @@ WHERE workspace_id = ? AND project_id = ? AND id = ? AND status = ?`,
 		incident.WorkspaceID,
 		incident.ProjectID,
 		incident.ID,
-		domain.IncidentStatusOpen,
+		current.Status,
 	)
 	if err != nil {
 		return fmt.Errorf("update incident %q: %w", incident.ID, err)
@@ -333,7 +337,7 @@ WHERE workspace_id = ? AND project_id = ? AND id = ? AND status = ?`,
 		return err
 	}
 	if changed != 1 {
-		return fmt.Errorf("incident %q is no longer open", incident.ID)
+		return fmt.Errorf("incident %q changed concurrently", incident.ID)
 	}
 	return tx.Commit()
 }
@@ -351,7 +355,7 @@ func (s *Store) Incident(
 	}
 	incident, err := scanIncident(s.db.QueryRowContext(ctx, `
 SELECT id, workspace_id, project_id, status, severity, title, summary,
-       affected_services_json, started_at, updated_at, closed_at
+       affected_services_json, started_at, updated_at, status_changed_at, closed_at
 FROM incident_records
 WHERE workspace_id = ? AND project_id = ? AND id = ?`,
 		workspaceID, projectID, id))
@@ -377,7 +381,7 @@ func (s *Store) Incidents(
 	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, workspace_id, project_id, status, severity, title, summary,
-       affected_services_json, started_at, updated_at, closed_at
+       affected_services_json, started_at, updated_at, status_changed_at, closed_at
 FROM incident_records
 WHERE workspace_id = ? AND project_id = ?
   AND (? = '' OR status = ?)
@@ -413,7 +417,7 @@ func (s *Store) AddIncidentNote(
 	defer tx.Rollback()
 	incident, err := scanIncident(tx.QueryRowContext(ctx, `
 SELECT id, workspace_id, project_id, status, severity, title, summary,
-       affected_services_json, started_at, updated_at, closed_at
+       affected_services_json, started_at, updated_at, status_changed_at, closed_at
 FROM incident_records
 WHERE workspace_id = ? AND project_id = ? AND id = ?`,
 		note.WorkspaceID,
@@ -426,7 +430,7 @@ WHERE workspace_id = ? AND project_id = ? AND id = ?`,
 	if err != nil {
 		return domain.Incident{}, err
 	}
-	if incident.Status != domain.IncidentStatusOpen {
+	if !incident.Status.Mutable() {
 		return domain.Incident{}, fmt.Errorf(
 			"incident %q is already %s",
 			incident.ID,
@@ -459,7 +463,7 @@ WHERE workspace_id = ? AND project_id = ? AND id = ? AND status = ?`,
 		note.WorkspaceID,
 		note.ProjectID,
 		note.IncidentID,
-		domain.IncidentStatusOpen,
+		incident.Status,
 	)
 	if err != nil {
 		return domain.Incident{}, fmt.Errorf(
@@ -474,7 +478,7 @@ WHERE workspace_id = ? AND project_id = ? AND id = ? AND status = ?`,
 	}
 	if changed != 1 {
 		return domain.Incident{}, fmt.Errorf(
-			"incident %q is no longer open",
+			"incident %q changed concurrently",
 			note.IncidentID,
 		)
 	}
@@ -536,6 +540,38 @@ ORDER BY created_at, id`,
 	return notes, rows.Err()
 }
 
+func (s *Store) TransitionIncident(
+	ctx context.Context,
+	workspaceID string,
+	projectID string,
+	id string,
+	status domain.IncidentStatus,
+	changedAt time.Time,
+) (domain.Incident, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.Incident{}, err
+	}
+	defer tx.Rollback()
+	incident, err := transitionIncidentTx(
+		ctx,
+		tx,
+		workspaceID,
+		projectID,
+		id,
+		status,
+		changedAt,
+		nil,
+	)
+	if err != nil {
+		return domain.Incident{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return domain.Incident{}, err
+	}
+	return incident, nil
+}
+
 func (s *Store) CloseIncident(
 	ctx context.Context,
 	workspaceID string,
@@ -544,54 +580,136 @@ func (s *Store) CloseIncident(
 	summary string,
 	closedAt time.Time,
 ) (domain.Incident, error) {
-	if strings.TrimSpace(workspaceID) == "" ||
-		strings.TrimSpace(projectID) == "" ||
-		strings.TrimSpace(id) == "" ||
-		closedAt.IsZero() {
-		return domain.Incident{}, errors.New(
-			"workspace, project, incident ID, and close time are required",
-		)
-	}
-	current, found, err := s.Incident(ctx, workspaceID, projectID, id)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return domain.Incident{}, err
 	}
-	if !found {
+	defer tx.Rollback()
+	current, err := scanIncident(tx.QueryRowContext(ctx, `
+SELECT id, workspace_id, project_id, status, severity, title, summary,
+       affected_services_json, started_at, updated_at, status_changed_at, closed_at
+FROM incident_records
+WHERE workspace_id = ? AND project_id = ? AND id = ?`,
+		workspaceID, projectID, id,
+	))
+	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Incident{}, fmt.Errorf("incident %q was not found", id)
 	}
-	if current.Status != domain.IncidentStatusOpen {
-		return domain.Incident{}, fmt.Errorf("incident %q is already %s", id, current.Status)
-	}
-	if closedAt.Before(current.StartedAt) {
-		return domain.Incident{}, errors.New("incident close time cannot precede start time")
-	}
-	result, err := s.db.ExecContext(ctx, `
-UPDATE incident_records
-SET status = ?, summary = CASE WHEN ? = '' THEN summary ELSE ? END,
-    updated_at = ?, closed_at = ?
-WHERE workspace_id = ? AND project_id = ? AND id = ? AND status = ?`,
-		string(domain.IncidentStatusClosed), summary, summary,
-		formatTime(closedAt), formatTime(closedAt),
-		workspaceID, projectID, id, string(domain.IncidentStatusOpen))
 	if err != nil {
-		return domain.Incident{}, fmt.Errorf("close incident %q: %w", id, err)
+		return domain.Incident{}, err
+	}
+	if current.Status.CanTransitionTo(domain.IncidentStatusResolved) {
+		if _, err := transitionIncidentTx(
+			ctx,
+			tx,
+			workspaceID,
+			projectID,
+			id,
+			domain.IncidentStatusResolved,
+			closedAt,
+			nil,
+		); err != nil {
+			return domain.Incident{}, err
+		}
+	}
+	incident, err := transitionIncidentTx(
+		ctx,
+		tx,
+		workspaceID,
+		projectID,
+		id,
+		domain.IncidentStatusClosed,
+		closedAt,
+		&summary,
+	)
+	if err != nil {
+		return domain.Incident{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return domain.Incident{}, err
+	}
+	return incident, nil
+}
+
+func transitionIncidentTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	workspaceID string,
+	projectID string,
+	id string,
+	status domain.IncidentStatus,
+	changedAt time.Time,
+	summary *string,
+) (domain.Incident, error) {
+	if strings.TrimSpace(workspaceID) == "" ||
+		strings.TrimSpace(projectID) == "" ||
+		strings.TrimSpace(id) == "" ||
+		!status.Valid() ||
+		changedAt.IsZero() {
+		return domain.Incident{}, errors.New(
+			"workspace, project, incident ID, valid status, and transition time are required",
+		)
+	}
+	current, err := scanIncident(tx.QueryRowContext(ctx, `
+SELECT id, workspace_id, project_id, status, severity, title, summary,
+       affected_services_json, started_at, updated_at, status_changed_at, closed_at
+FROM incident_records
+WHERE workspace_id = ? AND project_id = ? AND id = ?`,
+		workspaceID, projectID, id,
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Incident{}, fmt.Errorf("incident %q was not found", id)
+	}
+	if err != nil {
+		return domain.Incident{}, err
+	}
+	if !current.Status.CanTransitionTo(status) {
+		return domain.Incident{}, fmt.Errorf(
+			"incident %q cannot transition from %s to %s",
+			id,
+			current.Status,
+			status,
+		)
+	}
+	if changedAt.Before(current.UpdatedAt) {
+		return domain.Incident{}, errors.New("incident transition time cannot precede last update")
+	}
+	newSummary := current.Summary
+	if summary != nil && strings.TrimSpace(*summary) != "" {
+		newSummary = strings.TrimSpace(*summary)
+	}
+	var closedAt any
+	if status.Terminal() {
+		closedAt = formatTime(changedAt)
+	}
+	result, err := tx.ExecContext(ctx, `
+UPDATE incident_records
+SET status = ?, summary = ?, updated_at = ?, status_changed_at = ?, closed_at = ?
+WHERE workspace_id = ? AND project_id = ? AND id = ? AND status = ?`,
+		string(status), newSummary, formatTime(changedAt), formatTime(changedAt), closedAt,
+		workspaceID, projectID, id, string(current.Status),
+	)
+	if err != nil {
+		return domain.Incident{}, fmt.Errorf("transition incident %q: %w", id, err)
 	}
 	changed, err := result.RowsAffected()
 	if err != nil {
 		return domain.Incident{}, err
 	}
-	if changed == 0 {
-		incident, found, err := s.Incident(ctx, workspaceID, projectID, id)
-		if err != nil {
-			return domain.Incident{}, err
-		}
-		if !found {
-			return domain.Incident{}, fmt.Errorf("incident %q was not found", id)
-		}
-		return domain.Incident{}, fmt.Errorf("incident %q is already %s", id, incident.Status)
+	if changed != 1 {
+		return domain.Incident{}, fmt.Errorf("incident %q changed concurrently", id)
 	}
-	incident, _, err := s.Incident(ctx, workspaceID, projectID, id)
-	return incident, err
+	current.Status = status
+	current.Summary = newSummary
+	current.UpdatedAt = changedAt
+	current.StatusChangedAt = changedAt
+	if status.Terminal() {
+		value := changedAt
+		current.ClosedAt = &value
+	} else {
+		current.ClosedAt = nil
+	}
+	return current, nil
 }
 
 type scanner interface {
@@ -600,12 +718,12 @@ type scanner interface {
 
 func scanIncident(row scanner) (domain.Incident, error) {
 	var incident domain.Incident
-	var status, severity, affectedServices, startedAt, updatedAt string
+	var status, severity, affectedServices, startedAt, updatedAt, statusChangedAt string
 	var closedAt sql.NullString
 	if err := row.Scan(
 		&incident.ID, &incident.WorkspaceID, &incident.ProjectID, &status, &severity,
 		&incident.Title, &incident.Summary, &affectedServices, &startedAt,
-		&updatedAt, &closedAt,
+		&updatedAt, &statusChangedAt, &closedAt,
 	); err != nil {
 		return domain.Incident{}, err
 	}
@@ -620,6 +738,9 @@ func scanIncident(row scanner) (domain.Incident, error) {
 	}
 	if incident.UpdatedAt, err = parseTime(updatedAt); err != nil {
 		return domain.Incident{}, fmt.Errorf("decode incident update: %w", err)
+	}
+	if incident.StatusChangedAt, err = parseTime(statusChangedAt); err != nil {
+		return domain.Incident{}, fmt.Errorf("decode incident status change: %w", err)
 	}
 	if closedAt.Valid {
 		value, err := parseTime(closedAt.String)
@@ -920,18 +1041,21 @@ func validateIncident(incident domain.Incident) error {
 		}
 		services[service] = struct{}{}
 	}
-	if incident.StartedAt.IsZero() || incident.UpdatedAt.IsZero() {
-		return errors.New("incident start and update times are required")
+	if incident.StartedAt.IsZero() || incident.UpdatedAt.IsZero() || incident.StatusChangedAt.IsZero() {
+		return errors.New("incident start, update, and status change times are required")
 	}
 	if incident.UpdatedAt.Before(incident.StartedAt) {
 		return errors.New("incident update time cannot precede start time")
 	}
-	if incident.Status == domain.IncidentStatusOpen && incident.ClosedAt != nil {
-		return errors.New("open incident cannot have a close time")
+	if incident.StatusChangedAt.Before(incident.StartedAt) || incident.StatusChangedAt.After(incident.UpdatedAt) {
+		return errors.New("incident status change time must fall between start and update times")
 	}
-	if incident.Status == domain.IncidentStatusClosed {
+	if !incident.Status.Terminal() && incident.ClosedAt != nil {
+		return errors.New("non-terminal incident cannot have a close time")
+	}
+	if incident.Status.Terminal() {
 		if incident.ClosedAt == nil {
-			return errors.New("closed incident requires a close time")
+			return errors.New("terminal incident requires a close time")
 		}
 		if incident.ClosedAt.Before(incident.StartedAt) {
 			return errors.New("incident close time cannot precede start time")

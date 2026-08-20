@@ -26,12 +26,83 @@ func (severity IncidentSeverity) Valid() bool {
 type IncidentStatus string
 
 const (
-	IncidentStatusOpen   IncidentStatus = "open"
-	IncidentStatusClosed IncidentStatus = "closed"
+	IncidentStatusTriage        IncidentStatus = "triage"
+	IncidentStatusInvestigating IncidentStatus = "investigating"
+	IncidentStatusMitigating    IncidentStatus = "mitigating"
+	IncidentStatusMonitoring    IncidentStatus = "monitoring"
+	IncidentStatusResolved      IncidentStatus = "resolved"
+	IncidentStatusPostIncident  IncidentStatus = "post_incident"
+	IncidentStatusClosed        IncidentStatus = "closed"
+	IncidentStatusCancelled     IncidentStatus = "cancelled"
 )
 
 func (status IncidentStatus) Valid() bool {
-	return status == IncidentStatusOpen || status == IncidentStatusClosed
+	switch status {
+	case IncidentStatusTriage,
+		IncidentStatusInvestigating,
+		IncidentStatusMitigating,
+		IncidentStatusMonitoring,
+		IncidentStatusResolved,
+		IncidentStatusPostIncident,
+		IncidentStatusClosed,
+		IncidentStatusCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+func (status IncidentStatus) Active() bool {
+	switch status {
+	case IncidentStatusTriage,
+		IncidentStatusInvestigating,
+		IncidentStatusMitigating,
+		IncidentStatusMonitoring:
+		return true
+	default:
+		return false
+	}
+}
+
+func (status IncidentStatus) Mutable() bool {
+	return status.Valid() && status != IncidentStatusClosed && status != IncidentStatusCancelled
+}
+
+func (status IncidentStatus) Terminal() bool {
+	return status == IncidentStatusClosed || status == IncidentStatusCancelled
+}
+
+func (status IncidentStatus) CanTransitionTo(next IncidentStatus) bool {
+	if status == next || !status.Valid() || !next.Valid() {
+		return false
+	}
+	switch status {
+	case IncidentStatusTriage:
+		return next == IncidentStatusInvestigating || next == IncidentStatusCancelled
+	case IncidentStatusInvestigating:
+		return next == IncidentStatusMitigating ||
+			next == IncidentStatusMonitoring ||
+			next == IncidentStatusResolved ||
+			next == IncidentStatusCancelled
+	case IncidentStatusMitigating:
+		return next == IncidentStatusInvestigating ||
+			next == IncidentStatusMonitoring ||
+			next == IncidentStatusResolved ||
+			next == IncidentStatusCancelled
+	case IncidentStatusMonitoring:
+		return next == IncidentStatusInvestigating ||
+			next == IncidentStatusMitigating ||
+			next == IncidentStatusResolved ||
+			next == IncidentStatusCancelled
+	case IncidentStatusResolved:
+		return next == IncidentStatusInvestigating ||
+			next == IncidentStatusPostIncident ||
+			next == IncidentStatusClosed
+	case IncidentStatusPostIncident:
+		return next == IncidentStatusInvestigating || next == IncidentStatusClosed
+	default:
+		return false
+	}
 }
 
 type Incident struct {
@@ -45,6 +116,7 @@ type Incident struct {
 	AffectedServices []string         `json:"affectedServices,omitempty"`
 	StartedAt        time.Time        `json:"startedAt"`
 	UpdatedAt        time.Time        `json:"updatedAt"`
+	StatusChangedAt  time.Time        `json:"statusChangedAt"`
 	ClosedAt         *time.Time       `json:"closedAt,omitempty"`
 }
 

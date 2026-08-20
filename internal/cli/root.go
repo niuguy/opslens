@@ -506,7 +506,7 @@ or remediation issue.`,
 		&incidentID,
 		"incident",
 		"",
-		"attach a new investigation session to an existing open incident",
+		"attach a new investigation session to an existing active incident",
 	)
 	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
 	cmd.Flags().BoolVar(&interactive, "interactive", false, "force the interactive investigation chat")
@@ -1955,6 +1955,7 @@ func newIncidentCommand() *cobra.Command {
 		newIncidentListCommand(),
 		newIncidentShowCommand(),
 		newIncidentUpdateCommand(),
+		newIncidentStatusCommand(),
 		newIncidentNoteCommand(),
 		newIncidentCloseCommand(),
 	)
@@ -2299,7 +2300,7 @@ func newIncidentCreateCommand() *cobra.Command {
 	var outputJSON bool
 	cmd := &cobra.Command{
 		Use:   "create <title>",
-		Short: "Create an open incident",
+		Short: "Create an investigating incident",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			startedAt := time.Now().UTC()
@@ -2333,13 +2334,14 @@ func newIncidentCreateCommand() *cobra.Command {
 				ID:               id,
 				WorkspaceID:      r.cfg.Catalog.WorkspaceID,
 				ProjectID:        r.cfg.Catalog.ProjectID,
-				Status:           domain.IncidentStatusOpen,
+				Status:           domain.IncidentStatusInvestigating,
 				Severity:         severity,
 				Title:            args[0],
 				Summary:          summary,
 				AffectedServices: affectedServices,
 				StartedAt:        startedAt.UTC(),
 				UpdatedAt:        startedAt.UTC(),
+				StatusChangedAt:  startedAt.UTC(),
 			}
 			if err := r.store.CreateIncident(cmd.Context(), incident); err != nil {
 				return err
@@ -2380,9 +2382,9 @@ func newIncidentListCommand() *cobra.Command {
 		Short: "List incidents in the configured workspace and project",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			status := domain.IncidentStatus(statusName)
+			status := domain.IncidentStatus(strings.ToLower(strings.TrimSpace(statusName)))
 			if status != "" && !status.Valid() {
-				return fmt.Errorf("invalid incident status %q; expected open or closed", statusName)
+				return fmt.Errorf("invalid incident status %q", statusName)
 			}
 			r, err := openRuntime(cmd.Context())
 			if err != nil {
@@ -2424,7 +2426,7 @@ func newIncidentListCommand() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&statusName, "status", "", "filter by status: open or closed")
+	cmd.Flags().StringVar(&statusName, "status", "", "filter by lifecycle status")
 	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
 	return cmd
 }
@@ -2437,7 +2439,7 @@ func newIncidentUpdateCommand() *cobra.Command {
 	var outputJSON bool
 	cmd := &cobra.Command{
 		Use:   "update <incident-id>",
-		Short: "Update mutable fields on an open incident",
+		Short: "Update mutable fields on a non-terminal incident",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var titleValue *string
@@ -2507,12 +2509,61 @@ func newIncidentUpdateCommand() *cobra.Command {
 	return cmd
 }
 
+func newIncidentStatusCommand() *cobra.Command {
+	var atValue string
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "status <incident-id> <status>",
+		Short: "Transition an incident to another lifecycle status",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			status := domain.IncidentStatus(strings.ToLower(strings.TrimSpace(args[1])))
+			if !status.Valid() {
+				return fmt.Errorf("invalid incident status %q", args[1])
+			}
+			var changedAt *time.Time
+			if strings.TrimSpace(atValue) != "" {
+				value, err := parseTelemetryTime("--at", atValue)
+				if err != nil {
+					return err
+				}
+				changedAt = &value
+			}
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			service := incidentpkg.NewService(
+				r.store,
+				incidentpkg.Config{
+					WorkspaceID: r.cfg.Catalog.WorkspaceID,
+					ProjectID:   r.cfg.Catalog.ProjectID,
+					Now:         time.Now,
+				},
+			)
+			result, err := service.Transition(cmd.Context(), incidentpkg.TransitionRequest{
+				ID:     args[0],
+				Status: status,
+				At:     changedAt,
+			})
+			if err != nil {
+				return err
+			}
+			return writeIncidentResult(cmd, result, outputJSON)
+		},
+	}
+	cmd.Flags().StringVar(&atValue, "at", "", "RFC3339 transition time; defaults to now")
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	return cmd
+}
+
 func newIncidentNoteCommand() *cobra.Command {
 	var kindName string
 	var outputJSON bool
 	cmd := &cobra.Command{
 		Use:   "note <incident-id> [text...]",
-		Short: "Append an immutable timestamped note to an open incident",
+		Short: "Append an immutable timestamped note to a non-terminal incident",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			body := strings.TrimSpace(strings.Join(args[1:], " "))
@@ -2761,7 +2812,7 @@ func newIncidentCloseCommand() *cobra.Command {
 	var outputJSON bool
 	cmd := &cobra.Command{
 		Use:   "close <incident-id>",
-		Short: "Close an open incident",
+		Short: "Close a resolved or post-incident incident",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			closedAt := time.Now().UTC()
@@ -2826,6 +2877,7 @@ func writeIncident(cmd *cobra.Command, incident domain.Incident, outputJSON bool
 		incident.Title,
 		incident.StartedAt.Format(time.RFC3339Nano),
 	)
+	fmt.Fprintf(cmd.OutOrStdout(), "Status changed: %s\n", incident.StatusChangedAt.Format(time.RFC3339Nano))
 	if incident.Severity != "" {
 		fmt.Fprintf(cmd.OutOrStdout(), "Severity: %s\n", incident.Severity)
 	}
@@ -3308,9 +3360,9 @@ func persistObservation(
 				incidentID,
 			)
 		}
-		if incident.Status != domain.IncidentStatusOpen {
+		if !incident.Status.Active() {
 			return domain.ObservationWindow{}, fmt.Errorf(
-				"incident %q is %s; telemetry can only be attached to open incidents",
+				"incident %q is %s; telemetry can only be attached to active incidents",
 				incidentID,
 				incident.Status,
 			)

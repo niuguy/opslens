@@ -77,7 +77,7 @@ func TestRenderMarkdownExport(t *testing.T) {
 		Incidents: []domain.Incident{
 			{
 				ID:        "inc-001",
-				Status:    domain.IncidentStatusOpen,
+				Status:    domain.IncidentStatusInvestigating,
 				Severity:  domain.IncidentSeverityCritical,
 				Title:     "Payment service outage",
 				Summary:   "Connection refused from upstream.",

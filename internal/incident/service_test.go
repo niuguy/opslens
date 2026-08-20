@@ -16,7 +16,7 @@ func TestServiceUpdatesIncidentAndRebuildsHistoryWithNotes(t *testing.T) {
 			ID:          "incident-1",
 			WorkspaceID: "workspace",
 			ProjectID:   "project",
-			Status:      domain.IncidentStatusOpen,
+			Status:      domain.IncidentStatusInvestigating,
 			Title:       "Checkout failure",
 			StartedAt:   now.Add(-time.Hour),
 			UpdatedAt:   now.Add(-time.Minute),
@@ -79,7 +79,7 @@ func TestServiceAppendsTypedNoteAndRefreshesIncidentHistory(t *testing.T) {
 			ID:          "incident-1",
 			WorkspaceID: "workspace",
 			ProjectID:   "project",
-			Status:      domain.IncidentStatusOpen,
+			Status:      domain.IncidentStatusInvestigating,
 			Title:       "Checkout failure",
 			StartedAt:   now.Add(-time.Hour),
 			UpdatedAt:   now.Add(-time.Minute),
@@ -156,12 +156,57 @@ func TestServiceRejectsClosedIncidentMutation(t *testing.T) {
 	}
 }
 
+func TestServiceTransitionsIncidentAndRefreshesEvidence(t *testing.T) {
+	now := time.Date(2026, 7, 29, 13, 30, 0, 0, time.UTC)
+	store := &recordingStore{incident: domain.Incident{
+		ID:              "incident-1",
+		WorkspaceID:     "workspace",
+		ProjectID:       "project",
+		Status:          domain.IncidentStatusInvestigating,
+		Title:           "Checkout failure",
+		StartedAt:       now.Add(-time.Hour),
+		UpdatedAt:       now.Add(-time.Minute),
+		StatusChangedAt: now.Add(-time.Hour),
+	}}
+	result, err := NewService(store, Config{
+		WorkspaceID: "workspace",
+		ProjectID:   "project",
+		Now:         func() time.Time { return now },
+	}).Transition(t.Context(), TransitionRequest{
+		ID:     "incident-1",
+		Status: domain.IncidentStatusMitigating,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.transitionCalls != 1 ||
+		result.Incident.Status != domain.IncidentStatusMitigating ||
+		!result.Incident.StatusChangedAt.Equal(now) ||
+		len(store.projection.Documents) != 1 {
+		t.Fatalf("unexpected transition result: %+v", result)
+	}
+}
+
 type recordingStore struct {
-	incident    domain.Incident
-	notes       []domain.IncidentNote
-	projection  domain.EvidenceProjection
-	updateCalls int
-	noteCalls   int
+	incident        domain.Incident
+	notes           []domain.IncidentNote
+	projection      domain.EvidenceProjection
+	updateCalls     int
+	noteCalls       int
+	transitionCalls int
+}
+
+func (s *recordingStore) TransitionIncident(
+	_ context.Context,
+	_, _, _ string,
+	status domain.IncidentStatus,
+	changedAt time.Time,
+) (domain.Incident, error) {
+	s.transitionCalls++
+	s.incident.Status = status
+	s.incident.UpdatedAt = changedAt
+	s.incident.StatusChangedAt = changedAt
+	return s.incident, nil
 }
 
 func (s *recordingStore) Incident(

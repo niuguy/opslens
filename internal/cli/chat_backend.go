@@ -511,7 +511,7 @@ func (b *investigationChatBackend) notePreview(
 	if !found {
 		return "", fmt.Errorf("linked incident %q was not found", session.IncidentID)
 	}
-	if incident.Status != domain.IncidentStatusOpen {
+	if !incident.Status.Mutable() {
 		return "", fmt.Errorf("incident %q is %s", incident.ID, incident.Status)
 	}
 	kind := domain.IncidentNoteKind(args[1])
@@ -589,8 +589,9 @@ func (b *investigationChatBackend) closePreview(
 		if !found {
 			return "", fmt.Errorf("incident %q was not found", args[1])
 		}
-		if incident.Status != domain.IncidentStatusOpen {
-			return "", fmt.Errorf("incident %q is already %s", incident.ID, incident.Status)
+		if !incident.Status.CanTransitionTo(domain.IncidentStatusClosed) &&
+			!incident.Status.CanTransitionTo(domain.IncidentStatusResolved) {
+			return "", fmt.Errorf("incident %q cannot be closed from %s", incident.ID, incident.Status)
 		}
 		return fmt.Sprintf("Close incident %s?\n%s", incident.ID, incident.Title), nil
 	case "issue":

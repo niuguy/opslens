@@ -240,7 +240,7 @@ WHERE workspace_id = ? AND project_id = ? AND id = ?`,
 	if incidentID != "" && resolution.Incident == nil {
 		incident, err := scanIncident(tx.QueryRowContext(ctx, `
 SELECT id, workspace_id, project_id, status, severity, title, summary,
-       affected_services_json, started_at, updated_at, closed_at
+       affected_services_json, started_at, updated_at, status_changed_at, closed_at
 FROM incident_records
 WHERE workspace_id = ? AND project_id = ? AND id = ?`,
 			resolution.WorkspaceID,
@@ -253,9 +253,9 @@ WHERE workspace_id = ? AND project_id = ? AND id = ?`,
 		if err != nil {
 			return err
 		}
-		if incident.Status != domain.IncidentStatusOpen {
+		if !incident.Status.Active() {
 			return fmt.Errorf(
-				"incident %q is %s; investigations can only attach to open incidents",
+				"incident %q is %s; investigations can only attach to active incidents",
 				incident.ID,
 				incident.Status,
 			)
@@ -266,8 +266,8 @@ WHERE workspace_id = ? AND project_id = ? AND id = ?`,
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO incident_records(
   workspace_id, project_id, id, status, title, summary, started_at, updated_at,
-  closed_at
-) VALUES(?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+  status_changed_at, closed_at
+) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
 			incident.WorkspaceID,
 			incident.ProjectID,
 			incident.ID,
@@ -276,6 +276,7 @@ INSERT INTO incident_records(
 			incident.Summary,
 			formatTime(incident.StartedAt),
 			formatTime(incident.UpdatedAt),
+			formatTime(incident.StatusChangedAt),
 		); err != nil {
 			return fmt.Errorf("create resolved incident %q: %w", incident.ID, err)
 		}

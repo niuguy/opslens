@@ -22,6 +22,7 @@ type Store interface {
 		string,
 	) (domain.Incident, bool, error)
 	UpdateIncident(context.Context, domain.Incident) error
+	TransitionIncident(context.Context, string, string, string, domain.IncidentStatus, time.Time) (domain.Incident, error)
 	AddIncidentNote(context.Context, domain.IncidentNote) (domain.Incident, error)
 	IncidentNotes(context.Context, string, string, string) ([]domain.IncidentNote, error)
 	ReplaceEvidenceProjection(context.Context, domain.EvidenceProjection) error
@@ -48,6 +49,12 @@ type NoteRequest struct {
 	IncidentID string
 	Kind       domain.IncidentNoteKind
 	Body       string
+}
+
+type TransitionRequest struct {
+	ID     string
+	Status domain.IncidentStatus
+	At     *time.Time
 }
 
 type Result struct {
@@ -172,6 +179,40 @@ func (s *Service) AddNote(
 	return result, nil
 }
 
+func (s *Service) Transition(
+	ctx context.Context,
+	request TransitionRequest,
+) (Result, error) {
+	if err := s.validate(false); err != nil {
+		return Result{}, err
+	}
+	request.ID = strings.TrimSpace(request.ID)
+	if request.ID == "" {
+		return Result{}, errors.New("incident ID is required")
+	}
+	if !request.Status.Valid() {
+		return Result{}, fmt.Errorf("invalid incident status %q", request.Status)
+	}
+	changedAt := s.config.Now().UTC()
+	if request.At != nil {
+		changedAt = request.At.UTC()
+	}
+	incident, err := s.store.TransitionIncident(
+		ctx,
+		s.config.WorkspaceID,
+		s.config.ProjectID,
+		request.ID,
+		request.Status,
+		changedAt,
+	)
+	if err != nil {
+		return Result{}, err
+	}
+	result := Result{Incident: incident}
+	result.Warnings = s.refreshEvidence(ctx, incident)
+	return result, nil
+}
+
 func (s *Service) validate(requireIDGenerator bool) error {
 	if s.store == nil ||
 		s.config.Now == nil ||
@@ -205,7 +246,7 @@ func (s *Service) openIncident(
 	if !found {
 		return domain.Incident{}, fmt.Errorf("incident %q was not found", id)
 	}
-	if incident.Status != domain.IncidentStatusOpen {
+	if !incident.Status.Mutable() {
 		return domain.Incident{}, fmt.Errorf(
 			"incident %q is already %s",
 			id,

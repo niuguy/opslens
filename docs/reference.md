@@ -707,12 +707,13 @@ opslens stats                  Display index size and embedding coverage
 opslens catalog build          Reconcile the checked-in service manifest
 opslens catalog import-prometheus  Import a checked-in Prometheus rule file
 opslens catalog list           List cataloged services, signals, and queries
-opslens incident create        Create an open incident
+opslens incident create        Create an investigating incident
 opslens incident list          List incidents, optionally filtered by status
 opslens incident show          Show an incident, notes, investigations, and observations
-opslens incident update        Update an open incident's mutable fields
+opslens incident update        Update a non-terminal incident's mutable fields
+opslens incident status        Transition an incident through its lifecycle
 opslens incident note          Append a typed immutable incident note
-opslens incident close         Close an incident and update its summary
+opslens incident close         Resolve and close an active incident
 opslens issue list             List remediation issues recorded from investigations
 opslens issue show             Show an issue and its source investigations
 opslens issue update           Update an open remediation issue
@@ -744,6 +745,9 @@ opslens inv --once "payment connection refused"
 opslens inv -s latest
 opslens inv show latest
 opslens inv resolve latest --as incident,bug
+opslens incident status <incident-id> mitigating
+opslens incident status <incident-id> monitoring
+opslens incident status <incident-id> resolved
 opslens issue update <issue-id> --kind task
 opslens issue close <issue-id>
 ```

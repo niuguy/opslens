@@ -191,9 +191,9 @@ func (s *ResolutionService) Resolve(
 				return ResolutionResult{}, err
 			}
 			if found {
-				if existing.Status != domain.IncidentStatusOpen {
+				if !existing.Status.Active() {
 					return ResolutionResult{}, fmt.Errorf(
-						"incident %q is %s; investigations can only attach to open incidents",
+						"incident %q is %s; investigations can only attach to active incidents",
 						id,
 						existing.Status,
 					)
@@ -224,14 +224,15 @@ func (s *ResolutionService) Resolve(
 				startedAt = request.IncidentStart.UTC()
 			}
 			resolution.Incident = &domain.Incident{
-				ID:          id,
-				WorkspaceID: session.WorkspaceID,
-				ProjectID:   session.ProjectID,
-				Status:      domain.IncidentStatusOpen,
-				Title:       title,
-				Summary:     summary,
-				StartedAt:   startedAt,
-				UpdatedAt:   now,
+				ID:              id,
+				WorkspaceID:     session.WorkspaceID,
+				ProjectID:       session.ProjectID,
+				Status:          domain.IncidentStatusInvestigating,
+				Title:           title,
+				Summary:         summary,
+				StartedAt:       startedAt,
+				UpdatedAt:       now,
+				StatusChangedAt: startedAt,
 			}
 			linkedIncident = resolution.Incident
 			createdIncident = true

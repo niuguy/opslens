@@ -69,13 +69,23 @@ export interface InvestigationDetail {
 
 export interface Incident {
   id: string;
-  status: "open" | "closed";
+  status:
+    | "triage"
+    | "investigating"
+    | "mitigating"
+    | "monitoring"
+    | "resolved"
+    | "post_incident"
+    | "closed"
+    | "cancelled";
   severity?: string;
   title: string;
   summary?: string;
   affectedServices?: string[];
   startedAt: string;
   updatedAt: string;
+  statusChangedAt: string;
+  closedAt?: string;
 }
 
 export interface Issue {

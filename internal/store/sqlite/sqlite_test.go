@@ -68,11 +68,11 @@ WHERE name = 'incident_id'`).Scan(&incidentIDColumnCount); err != nil {
 	if err := s.db.QueryRowContext(ctx, `
 SELECT COUNT(*)
 FROM pragma_table_info('incident_records')
-WHERE name IN ('severity', 'affected_services_json')`).Scan(&incidentManagementColumns); err != nil {
+WHERE name IN ('severity', 'affected_services_json', 'status_changed_at')`).Scan(&incidentManagementColumns); err != nil {
 		t.Fatal(err)
 	}
-	if incidentManagementColumns != 2 {
-		t.Fatalf("incident management column count = %d, want 2", incidentManagementColumns)
+	if incidentManagementColumns != 3 {
+		t.Fatalf("incident management column count = %d, want 3", incidentManagementColumns)
 	}
 	var incidentNotesTable int
 	if err := s.db.QueryRowContext(ctx, `
@@ -110,6 +110,56 @@ WHERE name = 'provider'`).Scan(&providerColumnCount); err != nil {
 	}
 	if providerColumnCount != 1 {
 		t.Fatalf("provider column count = %d, want 1", providerColumnCount)
+	}
+}
+
+func TestMigrateConvertsOpenIncidentsToInvestigating(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.db.ExecContext(ctx, `
+CREATE TABLE schema_migrations (
+  version INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  applied_at TEXT NOT NULL
+)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range schemaMigrations[:7] {
+		if _, err := s.db.ExecContext(ctx, migration.Schema); err != nil {
+			t.Fatalf("apply fixture migration %d: %v", migration.Version, err)
+		}
+		if _, err := s.db.ExecContext(ctx, `
+INSERT INTO schema_migrations(version, name, applied_at) VALUES(?, ?, ?)`,
+			migration.Version, migration.Name, "2026-08-20T10:00:00Z"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, `
+INSERT INTO incident_records(
+  workspace_id, project_id, id, status, severity, title, summary,
+  affected_services_json, started_at, updated_at, closed_at
+) VALUES('workspace', 'project', 'incident-1', 'open', '', 'Legacy', '', '[]',
+  '2026-08-20T09:00:00Z', '2026-08-20T09:30:00Z', NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var status, statusChangedAt string
+	if err := s.db.QueryRowContext(ctx, `
+SELECT status, status_changed_at FROM incident_records WHERE id = 'incident-1'`).Scan(
+		&status,
+		&statusChangedAt,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if status != string(domain.IncidentStatusInvestigating) ||
+		statusChangedAt != "2026-08-20T09:30:00Z" {
+		t.Fatalf("unexpected migrated lifecycle: status=%q changed=%q", status, statusChangedAt)
 	}
 }
 

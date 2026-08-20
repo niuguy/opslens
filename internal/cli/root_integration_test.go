@@ -430,7 +430,7 @@ func TestCLIIntegrationInvestigationExistingIncidentWorkflow(t *testing.T) {
 		"--incident", "incident-existing",
 		"--record-only",
 		"new symptom",
-	); err == nil || !strings.Contains(err.Error(), "only attach to open incidents") {
+	); err == nil || !strings.Contains(err.Error(), "only attach to active incidents") {
 		t.Fatalf("expected closed incident rejection, got %v", err)
 	}
 	if _, err := executeCLICommand(
@@ -2516,7 +2516,7 @@ func TestCLIIntegrationTelemetryReplayWorkflow(t *testing.T) {
 	if err := json.Unmarshal([]byte(detailOutput), &detail); err != nil {
 		t.Fatalf("decode incident detail: %v\n%s", err, detailOutput)
 	}
-	if detail.Incident.Status != domain.IncidentStatusOpen ||
+	if detail.Incident.Status != domain.IncidentStatusInvestigating ||
 		len(detail.Observations) != 2 ||
 		detail.Observations[0].ID != "capture-1" ||
 		detail.Observations[1].ID != "capture-2" ||
@@ -2590,7 +2590,7 @@ func TestCLIIntegrationTelemetryReplayWorkflow(t *testing.T) {
 		"--incident", "incident-1",
 		"--id", "capture-after-close",
 	)
-	if replayErr == nil || !strings.Contains(replayErr.Error(), "telemetry can only be attached to open incidents") {
+	if replayErr == nil || !strings.Contains(replayErr.Error(), "telemetry can only be attached to active incidents") {
 		t.Fatalf("expected closed incident capture rejection, got %v", replayErr)
 	}
 	incidentSearchOutput := runCLICommand(

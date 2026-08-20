@@ -13,13 +13,14 @@ func TestIncidentAnswerRoundTripAndScopeIsolation(t *testing.T) {
 	s := openMigratedStore(t)
 	now := time.Date(2026, 7, 26, 9, 30, 0, 0, time.UTC)
 	incident := domain.Incident{
-		ID:          "incident-1",
-		WorkspaceID: "workspace-a",
-		ProjectID:   "checkout",
-		Status:      domain.IncidentStatusOpen,
-		Title:       "Payment failure",
-		StartedAt:   now.Add(-30 * time.Minute),
-		UpdatedAt:   now.Add(-30 * time.Minute),
+		ID:              "incident-1",
+		WorkspaceID:     "workspace-a",
+		ProjectID:       "checkout",
+		Status:          domain.IncidentStatusInvestigating,
+		Title:           "Payment failure",
+		StartedAt:       now.Add(-30 * time.Minute),
+		UpdatedAt:       now.Add(-30 * time.Minute),
+		StatusChangedAt: now.Add(-30 * time.Minute),
 	}
 	if err := s.CreateIncident(ctx, incident); err != nil {
 		t.Fatal(err)

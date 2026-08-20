@@ -141,7 +141,7 @@ func TestRunnerIncludesLinkedIncidentContextWithoutClaimingItAsProof(t *testing.
 		NewRecordID: sequentialRecordID(),
 		Incident: &domain.Incident{
 			ID:      "incident-1",
-			Status:  domain.IncidentStatusOpen,
+			Status:  domain.IncidentStatusInvestigating,
 			Title:   "Checkout unavailable",
 			Summary: "Payment requests are timing out.",
 		},

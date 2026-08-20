@@ -263,7 +263,7 @@ func TestIncidentLifecycleRoundTripAndScopeIsolation(t *testing.T) {
 		ID:          "incident-1",
 		WorkspaceID: "workspace-a",
 		ProjectID:   "checkout",
-		Status:      domain.IncidentStatusOpen,
+		Status:      domain.IncidentStatusInvestigating,
 		Severity:    domain.IncidentSeverityHigh,
 		Title:       "Checkout payment failures",
 		Summary:     "Customers cannot complete checkout.",
@@ -271,8 +271,9 @@ func TestIncidentLifecycleRoundTripAndScopeIsolation(t *testing.T) {
 			"shop/checkout",
 			"shop/payment",
 		},
-		StartedAt: start,
-		UpdatedAt: start,
+		StartedAt:       start,
+		UpdatedAt:       start,
+		StatusChangedAt: start,
 	}
 	if err := s.CreateIncident(ctx, want); err != nil {
 		t.Fatal(err)
@@ -292,7 +293,7 @@ func TestIncidentLifecycleRoundTripAndScopeIsolation(t *testing.T) {
 	incidents, err := s.Incidents(ctx, domain.IncidentFilter{
 		WorkspaceID: "workspace-a",
 		ProjectID:   "checkout",
-		Status:      domain.IncidentStatusOpen,
+		Status:      domain.IncidentStatusInvestigating,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -386,7 +387,7 @@ func TestIncidentLifecycleRoundTripAndScopeIsolation(t *testing.T) {
 		"incident-1",
 		"",
 		closedAt.Add(time.Minute),
-	); err == nil || !strings.Contains(err.Error(), "already closed") {
+	); err == nil || !strings.Contains(err.Error(), "cannot transition from closed to closed") {
 		t.Fatalf("expected already-closed error, got %v", err)
 	}
 	if _, err := s.AddIncidentNote(ctx, domain.IncidentNote{

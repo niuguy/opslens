@@ -15,15 +15,15 @@ export default function Overview({
   const activeSessions = snapshot.investigations.filter(
     (session) => session.status === "active",
   ).length;
-  const openIncidents = snapshot.incidents.filter(
-    (incident) => incident.status === "open",
+  const activeIncidents = snapshot.incidents.filter(
+    (incident) => ["triage", "investigating", "mitigating", "monitoring"].includes(incident.status),
   ).length;
   const openIssues = snapshot.issues.filter((issue) => issue.status === "open").length;
   const recentSessions = snapshot.investigations.slice(0, 5);
 
   const metrics = [
     { label: "Active investigations", value: activeSessions, view: "investigations" as const },
-    { label: "Open incidents", value: openIncidents, view: "incidents" as const },
+    { label: "Active incidents", value: activeIncidents, view: "incidents" as const },
     { label: "Open issues", value: openIssues, view: "issues" as const },
     { label: "Reviewed playbooks", value: snapshot.playbooks.length, view: "playbooks" as const },
   ];

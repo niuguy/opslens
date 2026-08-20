@@ -1687,7 +1687,7 @@ func TestOpsLensBinaryOpenAIWorkflow(t *testing.T) {
 	if err := json.Unmarshal([]byte(detailJSON), &detail); err != nil {
 		t.Fatalf("decode incident detail: %v\n%s", err, detailJSON)
 	}
-	if detail.Incident.Status != domain.IncidentStatusOpen ||
+	if detail.Incident.Status != domain.IncidentStatusInvestigating ||
 		len(detail.Observations) != 1 ||
 		detail.Observations[0].ID != "e2e-capture" ||
 		len(detail.Answers) != 1 ||

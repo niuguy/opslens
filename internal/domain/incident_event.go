@@ -8,10 +8,12 @@ import (
 type IncidentEventType string
 
 const (
-	IncidentEventCreated        IncidentEventType = "incident_created"
-	IncidentEventDetailsUpdated IncidentEventType = "incident_details_updated"
-	IncidentEventStatusChanged  IncidentEventType = "incident_status_changed"
-	IncidentEventNoteAdded      IncidentEventType = "incident_note_added"
+	IncidentEventCreated           IncidentEventType = "incident_created"
+	IncidentEventDetailsUpdated    IncidentEventType = "incident_details_updated"
+	IncidentEventStatusChanged     IncidentEventType = "incident_status_changed"
+	IncidentEventNoteAdded         IncidentEventType = "incident_note_added"
+	IncidentEventHypothesisCreated IncidentEventType = "incident_hypothesis_created"
+	IncidentEventHypothesisUpdated IncidentEventType = "incident_hypothesis_updated"
 )
 
 func (eventType IncidentEventType) Valid() bool {
@@ -19,7 +21,9 @@ func (eventType IncidentEventType) Valid() bool {
 	case IncidentEventCreated,
 		IncidentEventDetailsUpdated,
 		IncidentEventStatusChanged,
-		IncidentEventNoteAdded:
+		IncidentEventNoteAdded,
+		IncidentEventHypothesisCreated,
+		IncidentEventHypothesisUpdated:
 		return true
 	default:
 		return false

@@ -606,6 +606,81 @@ func TestCLIIntegrationIncidentUpdateAndNotes(t *testing.T) {
 	}
 }
 
+func TestCLIIntegrationStructuredHypotheses(t *testing.T) {
+	project := newIntegrationProject(t)
+	runCLICommand(t, "init", project)
+	chdirForTest(t, project)
+	runCLICommand(
+		t,
+		"incident", "create", "Checkout unavailable",
+		"--id", "incident-hypotheses",
+		"--json",
+	)
+	createdJSON := runCLICommand(
+		t,
+		"incident", "hypothesis", "add",
+		"incident-hypotheses",
+		"The payment deployment introduced a routing regression.",
+		"--confidence", "0.55",
+		"--author-type", "agent",
+		"--author", "test-agent",
+		"--json",
+	)
+	var created incidentpkg.HypothesisResult
+	if err := json.Unmarshal([]byte(createdJSON), &created); err != nil {
+		t.Fatalf("decode created hypothesis: %v\n%s", err, createdJSON)
+	}
+	if created.Hypothesis.Status != domain.HypothesisStatusCandidate ||
+		created.Hypothesis.Version != 1 ||
+		created.Hypothesis.AuthorType != domain.HypothesisAuthorAgent {
+		t.Fatalf("unexpected created hypothesis: %+v", created)
+	}
+	updatedJSON := runCLICommand(
+		t,
+		"incident", "hypothesis", "update",
+		"incident-hypotheses",
+		created.Hypothesis.ID,
+		"--status", "validated",
+		"--rationale", "The deploy and first error timestamps align.",
+		"--confidence", "0.94",
+		"--support", "observation=evidence:observation:capture-1",
+		"--json",
+	)
+	var updated incidentpkg.HypothesisResult
+	if err := json.Unmarshal([]byte(updatedJSON), &updated); err != nil {
+		t.Fatalf("decode updated hypothesis: %v\n%s", err, updatedJSON)
+	}
+	if updated.Hypothesis.Status != domain.HypothesisStatusValidated ||
+		updated.Hypothesis.Version != 2 ||
+		len(updated.Hypothesis.SupportingEvidence) != 1 {
+		t.Fatalf("unexpected updated hypothesis: %+v", updated)
+	}
+	listJSON := runCLICommand(
+		t,
+		"incident", "hypothesis", "list",
+		"incident-hypotheses",
+		"--status", "validated",
+		"--json",
+	)
+	var hypotheses []domain.IncidentHypothesis
+	if err := json.Unmarshal([]byte(listJSON), &hypotheses); err != nil {
+		t.Fatalf("decode hypotheses: %v\n%s", err, listJSON)
+	}
+	if len(hypotheses) != 1 || hypotheses[0].ID != created.Hypothesis.ID {
+		t.Fatalf("unexpected hypothesis list: %+v", hypotheses)
+	}
+	showJSON := runCLICommand(t, "incident", "show", "incident-hypotheses", "--json")
+	var detail incidentDetail
+	if err := json.Unmarshal([]byte(showJSON), &detail); err != nil {
+		t.Fatalf("decode incident hypothesis detail: %v\n%s", err, showJSON)
+	}
+	if len(detail.Hypotheses) != 1 || len(detail.Events) != 3 ||
+		detail.Events[1].Type != domain.IncidentEventHypothesisCreated ||
+		detail.Events[2].Type != domain.IncidentEventHypothesisUpdated {
+		t.Fatalf("unexpected hypothesis detail: %+v", detail)
+	}
+}
+
 func TestCLIIntegrationAgentReceivesExistingIncidentContext(t *testing.T) {
 	fakeOpenAI := testutil.NewOpenAIServer()
 	defer fakeOpenAI.Close()

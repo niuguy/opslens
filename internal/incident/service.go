@@ -25,6 +25,9 @@ type Store interface {
 	TransitionIncident(context.Context, string, string, string, domain.IncidentStatus, time.Time) (domain.Incident, error)
 	AddIncidentNote(context.Context, domain.IncidentNote) (domain.Incident, error)
 	IncidentNotes(context.Context, string, string, string) ([]domain.IncidentNote, error)
+	CreateIncidentHypothesis(context.Context, domain.IncidentHypothesis) error
+	UpdateIncidentHypothesis(context.Context, domain.IncidentHypothesis) error
+	IncidentHypothesis(context.Context, string, string, string, string) (domain.IncidentHypothesis, bool, error)
 	ReplaceEvidenceProjection(context.Context, domain.EvidenceProjection) error
 }
 
@@ -57,6 +60,29 @@ type TransitionRequest struct {
 	At     *time.Time
 }
 
+type CreateHypothesisRequest struct {
+	IncidentID            string
+	Status                domain.HypothesisStatus
+	Claim                 string
+	Rationale             string
+	Confidence            float64
+	SupportingEvidence    []domain.EvidenceReference
+	ContradictingEvidence []domain.EvidenceReference
+	AuthorType            domain.HypothesisAuthorType
+	Author                string
+}
+
+type UpdateHypothesisRequest struct {
+	IncidentID            string
+	ID                    string
+	Status                *domain.HypothesisStatus
+	Claim                 *string
+	Rationale             *string
+	Confidence            *float64
+	SupportingEvidence    *[]domain.EvidenceReference
+	ContradictingEvidence *[]domain.EvidenceReference
+}
+
 type Result struct {
 	Incident domain.Incident `json:"incident"`
 	Warnings []string        `json:"warnings,omitempty"`
@@ -66,6 +92,10 @@ type NoteResult struct {
 	Incident domain.Incident     `json:"incident"`
 	Note     domain.IncidentNote `json:"note"`
 	Warnings []string            `json:"warnings,omitempty"`
+}
+
+type HypothesisResult struct {
+	Hypothesis domain.IncidentHypothesis `json:"hypothesis"`
 }
 
 type Service struct {
@@ -211,6 +241,119 @@ func (s *Service) Transition(
 	result := Result{Incident: incident}
 	result.Warnings = s.refreshEvidence(ctx, incident)
 	return result, nil
+}
+
+func (s *Service) CreateHypothesis(
+	ctx context.Context,
+	request CreateHypothesisRequest,
+) (HypothesisResult, error) {
+	if err := s.validate(true); err != nil {
+		return HypothesisResult{}, err
+	}
+	request.IncidentID = strings.TrimSpace(request.IncidentID)
+	request.Claim = strings.TrimSpace(request.Claim)
+	request.Rationale = strings.TrimSpace(request.Rationale)
+	request.Author = strings.TrimSpace(request.Author)
+	if request.Status == "" {
+		request.Status = domain.HypothesisStatusCandidate
+	}
+	if request.AuthorType == "" {
+		request.AuthorType = domain.HypothesisAuthorOperator
+	}
+	if _, err := s.openIncident(ctx, request.IncidentID); err != nil {
+		return HypothesisResult{}, err
+	}
+	now := s.config.Now().UTC()
+	id, err := s.config.NewRecordID("hypothesis", now)
+	if err != nil {
+		return HypothesisResult{}, fmt.Errorf("create hypothesis ID: %w", err)
+	}
+	hypothesis := domain.IncidentHypothesis{
+		ID:                    id,
+		WorkspaceID:           s.config.WorkspaceID,
+		ProjectID:             s.config.ProjectID,
+		IncidentID:            request.IncidentID,
+		Version:               1,
+		Status:                request.Status,
+		Claim:                 request.Claim,
+		Rationale:             request.Rationale,
+		Confidence:            request.Confidence,
+		SupportingEvidence:    append([]domain.EvidenceReference(nil), request.SupportingEvidence...),
+		ContradictingEvidence: append([]domain.EvidenceReference(nil), request.ContradictingEvidence...),
+		AuthorType:            request.AuthorType,
+		Author:                request.Author,
+		CreatedAt:             now,
+		UpdatedAt:             now,
+	}
+	if err := s.store.CreateIncidentHypothesis(ctx, hypothesis); err != nil {
+		return HypothesisResult{}, err
+	}
+	return HypothesisResult{Hypothesis: hypothesis}, nil
+}
+
+func (s *Service) UpdateHypothesis(
+	ctx context.Context,
+	request UpdateHypothesisRequest,
+) (HypothesisResult, error) {
+	if err := s.validate(false); err != nil {
+		return HypothesisResult{}, err
+	}
+	request.IncidentID = strings.TrimSpace(request.IncidentID)
+	request.ID = strings.TrimSpace(request.ID)
+	if request.IncidentID == "" || request.ID == "" {
+		return HypothesisResult{}, errors.New("incident and hypothesis IDs are required")
+	}
+	if request.Status == nil && request.Claim == nil && request.Rationale == nil &&
+		request.Confidence == nil && request.SupportingEvidence == nil &&
+		request.ContradictingEvidence == nil {
+		return HypothesisResult{}, errors.New("at least one hypothesis field must be selected for update")
+	}
+	if _, err := s.openIncident(ctx, request.IncidentID); err != nil {
+		return HypothesisResult{}, err
+	}
+	hypothesis, found, err := s.store.IncidentHypothesis(
+		ctx,
+		s.config.WorkspaceID,
+		s.config.ProjectID,
+		request.IncidentID,
+		request.ID,
+	)
+	if err != nil {
+		return HypothesisResult{}, err
+	}
+	if !found {
+		return HypothesisResult{}, fmt.Errorf("incident hypothesis %q was not found", request.ID)
+	}
+	if request.Status != nil {
+		hypothesis.Status = *request.Status
+	}
+	if request.Claim != nil {
+		hypothesis.Claim = strings.TrimSpace(*request.Claim)
+	}
+	if request.Rationale != nil {
+		hypothesis.Rationale = strings.TrimSpace(*request.Rationale)
+	}
+	if request.Confidence != nil {
+		hypothesis.Confidence = *request.Confidence
+	}
+	if request.SupportingEvidence != nil {
+		hypothesis.SupportingEvidence = append(
+			[]domain.EvidenceReference(nil),
+			(*request.SupportingEvidence)...,
+		)
+	}
+	if request.ContradictingEvidence != nil {
+		hypothesis.ContradictingEvidence = append(
+			[]domain.EvidenceReference(nil),
+			(*request.ContradictingEvidence)...,
+		)
+	}
+	hypothesis.Version++
+	hypothesis.UpdatedAt = s.config.Now().UTC()
+	if err := s.store.UpdateIncidentHypothesis(ctx, hypothesis); err != nil {
+		return HypothesisResult{}, err
+	}
+	return HypothesisResult{Hypothesis: hypothesis}, nil
 }
 
 func (s *Service) validate(requireIDGenerator bool) error {

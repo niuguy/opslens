@@ -43,6 +43,10 @@ type IncidentStore interface {
 	Incident(context.Context, string, string, string) (domain.Incident, bool, error)
 	Incidents(context.Context, domain.IncidentFilter) ([]domain.Incident, error)
 	IncidentEvents(context.Context, domain.IncidentEventFilter) ([]domain.IncidentEvent, error)
+	CreateIncidentHypothesis(context.Context, domain.IncidentHypothesis) error
+	UpdateIncidentHypothesis(context.Context, domain.IncidentHypothesis) error
+	IncidentHypothesis(context.Context, string, string, string, string) (domain.IncidentHypothesis, bool, error)
+	IncidentHypotheses(context.Context, domain.IncidentHypothesisFilter) ([]domain.IncidentHypothesis, error)
 	TransitionIncident(context.Context, string, string, string, domain.IncidentStatus, time.Time) (domain.Incident, error)
 	AddIncidentNote(context.Context, domain.IncidentNote) (domain.Incident, error)
 	IncidentNotes(context.Context, string, string, string) ([]domain.IncidentNote, error)

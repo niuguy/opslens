@@ -460,6 +460,34 @@ BEGIN
 END;
 `,
 	},
+	{
+		Version: 10,
+		Name:    "structured_incident_hypotheses",
+		Schema: `
+CREATE TABLE incident_hypotheses (
+  workspace_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  incident_id TEXT NOT NULL,
+  version INTEGER NOT NULL CHECK(version > 0),
+  status TEXT NOT NULL,
+  claim TEXT NOT NULL,
+  rationale TEXT NOT NULL,
+  confidence REAL NOT NULL CHECK(confidence >= 0 AND confidence <= 1),
+  supporting_evidence_json TEXT NOT NULL CHECK(json_valid(supporting_evidence_json)),
+  contradicting_evidence_json TEXT NOT NULL CHECK(json_valid(contradicting_evidence_json)),
+  author_type TEXT NOT NULL,
+  author TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(workspace_id, project_id, id),
+  FOREIGN KEY(workspace_id, project_id, incident_id)
+    REFERENCES incident_records(workspace_id, project_id, id)
+);
+CREATE INDEX idx_incident_hypotheses_incident_status_time
+  ON incident_hypotheses(workspace_id, project_id, incident_id, status, updated_at);
+`,
+	},
 }
 
 func (s *Store) Migrate(ctx context.Context) error {

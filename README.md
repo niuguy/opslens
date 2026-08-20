@@ -3,7 +3,9 @@
 OpsLens is a local-first incident investigation CLI. Start with an alert, exact
 error, symptom, or log dump. OpsLens opens an iterative terminal chat, retrieves
 project and incident context, runs bounded read-only evidence tools, and keeps a
-cited investigation trail for follow-up.
+cited investigation trail for follow-up. Incident records include guarded
+lifecycle states, append-only operational events, and versioned evidence-backed
+hypotheses.
 
 It ships as a single CGo-free Go binary. Project state stays in local SQLite.
 OpenAI provides embeddings and standalone answers; the investigation agent can

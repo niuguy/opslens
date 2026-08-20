@@ -1956,6 +1956,7 @@ func newIncidentCommand() *cobra.Command {
 		newIncidentShowCommand(),
 		newIncidentUpdateCommand(),
 		newIncidentStatusCommand(),
+		newIncidentHypothesisCommand(),
 		newIncidentNoteCommand(),
 		newIncidentCloseCommand(),
 	)
@@ -2558,6 +2559,238 @@ func newIncidentStatusCommand() *cobra.Command {
 	return cmd
 }
 
+func newIncidentHypothesisCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "hypothesis",
+		Short: "Record and assess evidence-backed incident hypotheses",
+	}
+	cmd.AddCommand(
+		newIncidentHypothesisAddCommand(),
+		newIncidentHypothesisListCommand(),
+		newIncidentHypothesisUpdateCommand(),
+	)
+	return cmd
+}
+
+func newIncidentHypothesisAddCommand() *cobra.Command {
+	var statusName string
+	var rationale string
+	var confidence float64
+	var supporting []string
+	var contradicting []string
+	var authorTypeName string
+	var author string
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "add <incident-id> <claim>",
+		Short: "Add a structured hypothesis to a non-terminal incident",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			status, err := parseHypothesisStatus(statusName)
+			if err != nil {
+				return err
+			}
+			authorType, err := parseHypothesisAuthorType(authorTypeName)
+			if err != nil {
+				return err
+			}
+			supportingEvidence, err := parseHypothesisEvidence(supporting)
+			if err != nil {
+				return fmt.Errorf("parse --support: %w", err)
+			}
+			contradictingEvidence, err := parseHypothesisEvidence(contradicting)
+			if err != nil {
+				return fmt.Errorf("parse --contradict: %w", err)
+			}
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			service := incidentpkg.NewService(r.store, incidentpkg.Config{
+				WorkspaceID: r.cfg.Catalog.WorkspaceID,
+				ProjectID:   r.cfg.Catalog.ProjectID,
+				Now:         time.Now,
+				NewRecordID: newRecordID,
+			})
+			result, err := service.CreateHypothesis(
+				cmd.Context(),
+				incidentpkg.CreateHypothesisRequest{
+					IncidentID:            args[0],
+					Status:                status,
+					Claim:                 args[1],
+					Rationale:             rationale,
+					Confidence:            confidence,
+					SupportingEvidence:    supportingEvidence,
+					ContradictingEvidence: contradictingEvidence,
+					AuthorType:            authorType,
+					Author:                author,
+				},
+			)
+			if err != nil {
+				return err
+			}
+			return writeHypothesisResult(cmd, result, outputJSON)
+		},
+	}
+	cmd.Flags().StringVar(&statusName, "status", string(domain.HypothesisStatusCandidate), "candidate, validated, invalidated, or inconclusive")
+	cmd.Flags().StringVar(&rationale, "rationale", "", "assessment rationale")
+	cmd.Flags().Float64Var(&confidence, "confidence", 0.5, "confidence from 0 to 1")
+	cmd.Flags().StringSliceVar(&supporting, "support", nil, "supporting evidence as kind=evidence-id; repeat to add more")
+	cmd.Flags().StringSliceVar(&contradicting, "contradict", nil, "contradicting evidence as kind=evidence-id; repeat to add more")
+	cmd.Flags().StringVar(&authorTypeName, "author-type", string(domain.HypothesisAuthorOperator), "operator, agent, or system")
+	cmd.Flags().StringVar(&author, "author", "", "optional author identifier")
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	return cmd
+}
+
+func newIncidentHypothesisListCommand() *cobra.Command {
+	var statusName string
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "list <incident-id>",
+		Short: "List current hypotheses for an incident",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var status domain.HypothesisStatus
+			var err error
+			if strings.TrimSpace(statusName) != "" {
+				status, err = parseHypothesisStatus(statusName)
+				if err != nil {
+					return err
+				}
+			}
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			hypotheses, err := r.store.IncidentHypotheses(
+				cmd.Context(),
+				domain.IncidentHypothesisFilter{
+					WorkspaceID: r.cfg.Catalog.WorkspaceID,
+					ProjectID:   r.cfg.Catalog.ProjectID,
+					IncidentID:  args[0],
+					Status:      status,
+				},
+			)
+			if err != nil {
+				return err
+			}
+			if hypotheses == nil {
+				hypotheses = []domain.IncidentHypothesis{}
+			}
+			if outputJSON {
+				encoder := json.NewEncoder(cmd.OutOrStdout())
+				encoder.SetIndent("", "  ")
+				return encoder.Encode(hypotheses)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Hypotheses (%d):\n", len(hypotheses))
+			for _, hypothesis := range hypotheses {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"- %s  %s  confidence=%.2f  v%d  %s\n",
+					hypothesis.ID,
+					hypothesis.Status,
+					hypothesis.Confidence,
+					hypothesis.Version,
+					hypothesis.Claim,
+				)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&statusName, "status", "", "filter by hypothesis status")
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	return cmd
+}
+
+func newIncidentHypothesisUpdateCommand() *cobra.Command {
+	var statusName string
+	var claim string
+	var rationale string
+	var confidence float64
+	var supporting []string
+	var contradicting []string
+	var outputJSON bool
+	cmd := &cobra.Command{
+		Use:   "update <incident-id> <hypothesis-id>",
+		Short: "Revise or assess an incident hypothesis",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var status *domain.HypothesisStatus
+			if cmd.Flags().Changed("status") {
+				value, err := parseHypothesisStatus(statusName)
+				if err != nil {
+					return err
+				}
+				status = &value
+			}
+			var claimValue, rationaleValue *string
+			if cmd.Flags().Changed("claim") {
+				claimValue = &claim
+			}
+			if cmd.Flags().Changed("rationale") {
+				rationaleValue = &rationale
+			}
+			var confidenceValue *float64
+			if cmd.Flags().Changed("confidence") {
+				confidenceValue = &confidence
+			}
+			var supportingEvidence, contradictingEvidence *[]domain.EvidenceReference
+			if cmd.Flags().Changed("support") {
+				value, err := parseHypothesisEvidence(supporting)
+				if err != nil {
+					return fmt.Errorf("parse --support: %w", err)
+				}
+				supportingEvidence = &value
+			}
+			if cmd.Flags().Changed("contradict") {
+				value, err := parseHypothesisEvidence(contradicting)
+				if err != nil {
+					return fmt.Errorf("parse --contradict: %w", err)
+				}
+				contradictingEvidence = &value
+			}
+			r, err := openRuntime(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer r.close()
+			service := incidentpkg.NewService(r.store, incidentpkg.Config{
+				WorkspaceID: r.cfg.Catalog.WorkspaceID,
+				ProjectID:   r.cfg.Catalog.ProjectID,
+				Now:         time.Now,
+			})
+			result, err := service.UpdateHypothesis(
+				cmd.Context(),
+				incidentpkg.UpdateHypothesisRequest{
+					IncidentID:            args[0],
+					ID:                    args[1],
+					Status:                status,
+					Claim:                 claimValue,
+					Rationale:             rationaleValue,
+					Confidence:            confidenceValue,
+					SupportingEvidence:    supportingEvidence,
+					ContradictingEvidence: contradictingEvidence,
+				},
+			)
+			if err != nil {
+				return err
+			}
+			return writeHypothesisResult(cmd, result, outputJSON)
+		},
+	}
+	cmd.Flags().StringVar(&statusName, "status", "", "candidate, validated, invalidated, or inconclusive")
+	cmd.Flags().StringVar(&claim, "claim", "", "replacement claim")
+	cmd.Flags().StringVar(&rationale, "rationale", "", "replacement assessment rationale")
+	cmd.Flags().Float64Var(&confidence, "confidence", 0, "replacement confidence from 0 to 1")
+	cmd.Flags().StringSliceVar(&supporting, "support", nil, "replacement supporting evidence as kind=evidence-id")
+	cmd.Flags().StringSliceVar(&contradicting, "contradict", nil, "replacement contradicting evidence as kind=evidence-id")
+	cmd.Flags().BoolVar(&outputJSON, "json", false, "write machine-readable JSON")
+	return cmd
+}
+
 func newIncidentNoteCommand() *cobra.Command {
 	var kindName string
 	var outputJSON bool
@@ -2628,6 +2861,7 @@ func newIncidentNoteCommand() *cobra.Command {
 type incidentDetail struct {
 	Incident       domain.Incident               `json:"incident"`
 	Events         []domain.IncidentEvent        `json:"events"`
+	Hypotheses     []domain.IncidentHypothesis   `json:"hypotheses"`
 	Notes          []domain.IncidentNote         `json:"notes"`
 	Investigations []domain.InvestigationSession `json:"investigations"`
 	Observations   []domain.ObservationWindow    `json:"observations"`
@@ -2671,6 +2905,20 @@ func newIncidentShowCommand() *cobra.Command {
 			}
 			if events == nil {
 				events = []domain.IncidentEvent{}
+			}
+			hypotheses, err := r.store.IncidentHypotheses(
+				cmd.Context(),
+				domain.IncidentHypothesisFilter{
+					WorkspaceID: incident.WorkspaceID,
+					ProjectID:   incident.ProjectID,
+					IncidentID:  incident.ID,
+				},
+			)
+			if err != nil {
+				return err
+			}
+			if hypotheses == nil {
+				hypotheses = []domain.IncidentHypothesis{}
 			}
 			notes, err := r.store.IncidentNotes(
 				cmd.Context(),
@@ -2743,6 +2991,7 @@ func newIncidentShowCommand() *cobra.Command {
 				return encoder.Encode(incidentDetail{
 					Incident:       incident,
 					Events:         events,
+					Hypotheses:     hypotheses,
 					Notes:          notes,
 					Investigations: sessions,
 					Observations:   observations,
@@ -2761,6 +3010,18 @@ func newIncidentShowCommand() *cobra.Command {
 					event.OccurredAt.Format(time.RFC3339Nano),
 					event.Type,
 					strings.TrimSpace(string(event.Payload)),
+				)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Hypotheses (%d):\n", len(hypotheses))
+			for _, hypothesis := range hypotheses {
+				fmt.Fprintf(
+					cmd.OutOrStdout(),
+					"- %s  %s  confidence=%.2f  v%d  %s\n",
+					hypothesis.ID,
+					hypothesis.Status,
+					hypothesis.Confidence,
+					hypothesis.Version,
+					hypothesis.Claim,
 				)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Notes (%d):\n", len(notes))
@@ -2985,6 +3246,74 @@ func parseIncidentNoteKind(value string) (domain.IncidentNoteKind, error) {
 		)
 	}
 	return kind, nil
+}
+
+func parseHypothesisStatus(value string) (domain.HypothesisStatus, error) {
+	status := domain.HypothesisStatus(strings.ToLower(strings.TrimSpace(value)))
+	if !status.Valid() {
+		return "", fmt.Errorf(
+			"invalid hypothesis status %q; expected candidate, validated, invalidated, or inconclusive",
+			value,
+		)
+	}
+	return status, nil
+}
+
+func parseHypothesisAuthorType(value string) (domain.HypothesisAuthorType, error) {
+	authorType := domain.HypothesisAuthorType(strings.ToLower(strings.TrimSpace(value)))
+	if !authorType.Valid() {
+		return "", fmt.Errorf(
+			"invalid hypothesis author type %q; expected operator, agent, or system",
+			value,
+		)
+	}
+	return authorType, nil
+}
+
+func parseHypothesisEvidence(values []string) ([]domain.EvidenceReference, error) {
+	references := make([]domain.EvidenceReference, 0, len(values))
+	for _, value := range values {
+		kindName, evidenceID, found := strings.Cut(value, "=")
+		kind := domain.EvidenceKind(strings.ToLower(strings.TrimSpace(kindName)))
+		evidenceID = strings.TrimSpace(evidenceID)
+		if !found || evidenceID == "" ||
+			(kind != domain.EvidenceKindDocument && !kind.Valid()) {
+			return nil, fmt.Errorf(
+				"invalid evidence reference %q; expected kind=evidence-id",
+				value,
+			)
+		}
+		references = append(references, domain.EvidenceReference{
+			EvidenceID: evidenceID,
+			Kind:       kind,
+		})
+	}
+	return references, nil
+}
+
+func writeHypothesisResult(
+	cmd *cobra.Command,
+	result incidentpkg.HypothesisResult,
+	outputJSON bool,
+) error {
+	if outputJSON {
+		encoder := json.NewEncoder(cmd.OutOrStdout())
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(result)
+	}
+	hypothesis := result.Hypothesis
+	fmt.Fprintf(cmd.OutOrStdout(), "Hypothesis: %s\n", hypothesis.ID)
+	fmt.Fprintf(cmd.OutOrStdout(), "Incident: %s\n", hypothesis.IncidentID)
+	fmt.Fprintf(cmd.OutOrStdout(), "Version: %d\n", hypothesis.Version)
+	fmt.Fprintf(cmd.OutOrStdout(), "Status: %s\n", hypothesis.Status)
+	fmt.Fprintf(cmd.OutOrStdout(), "Confidence: %.2f\n", hypothesis.Confidence)
+	fmt.Fprintf(cmd.OutOrStdout(), "Claim: %s\n", hypothesis.Claim)
+	if hypothesis.Rationale != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), "Rationale: %s\n", hypothesis.Rationale)
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Supporting evidence: %d\n", len(hypothesis.SupportingEvidence))
+	fmt.Fprintf(cmd.OutOrStdout(), "Contradicting evidence: %d\n", len(hypothesis.ContradictingEvidence))
+	return nil
 }
 
 func newIncidentID(startedAt time.Time) (string, error) {

@@ -187,13 +187,105 @@ func TestServiceTransitionsIncidentAndRefreshesEvidence(t *testing.T) {
 	}
 }
 
+func TestServiceCreatesAndAssessesHypothesis(t *testing.T) {
+	now := time.Date(2026, 7, 29, 14, 0, 0, 0, time.UTC)
+	store := &recordingStore{incident: domain.Incident{
+		ID:              "incident-1",
+		WorkspaceID:     "workspace",
+		ProjectID:       "project",
+		Status:          domain.IncidentStatusInvestigating,
+		Title:           "Checkout failure",
+		StartedAt:       now.Add(-time.Hour),
+		UpdatedAt:       now.Add(-time.Minute),
+		StatusChangedAt: now.Add(-time.Hour),
+	}}
+	service := NewService(store, Config{
+		WorkspaceID: "workspace",
+		ProjectID:   "project",
+		Now:         func() time.Time { return now },
+		NewRecordID: func(prefix string, _ time.Time) (string, error) {
+			return prefix + "-1", nil
+		},
+	})
+	created, err := service.CreateHypothesis(t.Context(), CreateHypothesisRequest{
+		IncidentID: "incident-1",
+		Claim:      "A bad deployment broke payment routing.",
+		Confidence: 0.55,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.hypothesisCreateCalls != 1 ||
+		created.Hypothesis.ID != "hypothesis-1" ||
+		created.Hypothesis.Version != 1 ||
+		created.Hypothesis.Status != domain.HypothesisStatusCandidate ||
+		created.Hypothesis.AuthorType != domain.HypothesisAuthorOperator {
+		t.Fatalf("unexpected created hypothesis: %+v", created)
+	}
+	status := domain.HypothesisStatusValidated
+	rationale := "The failing deployment and error onset have matching timestamps."
+	confidence := 0.91
+	supporting := []domain.EvidenceReference{{
+		EvidenceID: "capture-1",
+		Kind:       domain.EvidenceKindObservation,
+	}}
+	updated, err := service.UpdateHypothesis(t.Context(), UpdateHypothesisRequest{
+		IncidentID:         "incident-1",
+		ID:                 created.Hypothesis.ID,
+		Status:             &status,
+		Rationale:          &rationale,
+		Confidence:         &confidence,
+		SupportingEvidence: &supporting,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.hypothesisUpdateCalls != 1 ||
+		updated.Hypothesis.Version != 2 ||
+		updated.Hypothesis.Status != domain.HypothesisStatusValidated ||
+		len(updated.Hypothesis.SupportingEvidence) != 1 {
+		t.Fatalf("unexpected updated hypothesis: %+v", updated)
+	}
+}
+
 type recordingStore struct {
-	incident        domain.Incident
-	notes           []domain.IncidentNote
-	projection      domain.EvidenceProjection
-	updateCalls     int
-	noteCalls       int
-	transitionCalls int
+	incident              domain.Incident
+	notes                 []domain.IncidentNote
+	projection            domain.EvidenceProjection
+	updateCalls           int
+	noteCalls             int
+	transitionCalls       int
+	hypothesisCreateCalls int
+	hypothesisUpdateCalls int
+	hypothesis            domain.IncidentHypothesis
+}
+
+func (s *recordingStore) CreateIncidentHypothesis(
+	_ context.Context,
+	hypothesis domain.IncidentHypothesis,
+) error {
+	s.hypothesisCreateCalls++
+	s.hypothesis = hypothesis
+	return nil
+}
+
+func (s *recordingStore) UpdateIncidentHypothesis(
+	_ context.Context,
+	hypothesis domain.IncidentHypothesis,
+) error {
+	s.hypothesisUpdateCalls++
+	s.hypothesis = hypothesis
+	return nil
+}
+
+func (s *recordingStore) IncidentHypothesis(
+	context.Context,
+	string,
+	string,
+	string,
+	string,
+) (domain.IncidentHypothesis, bool, error) {
+	return s.hypothesis, s.hypothesis.ID != "", nil
 }
 
 func (s *recordingStore) TransitionIncident(

@@ -438,6 +438,14 @@ opslens incident update incident-123 \
 opslens incident note incident-123 --kind observation \
   "Payment connection refusals confirmed."
 opslens incident note incident-123 --kind mitigation < mitigation.txt
+opslens incident hypothesis add incident-123 \
+  "The payment deployment introduced the failure." \
+  --confidence 0.55
+opslens incident hypothesis update incident-123 <hypothesis-id> \
+  --status validated \
+  --confidence 0.94 \
+  --rationale "The deploy and first error timestamps align." \
+  --support observation=evidence:observation:capture-1
 opslens incident status incident-123 mitigating
 opslens incident status incident-123 monitoring
 opslens incident status incident-123 resolved
@@ -469,6 +477,15 @@ lifecycle record, investigations, bounded observations, and recorded answers.
 Incident creation, detail updates, lifecycle transitions, and notes also append
 to a per-incident event stream. Sequence numbers preserve write order, and
 SQLite triggers reject event updates or deletion.
+
+Hypotheses are versioned current-state projections with an append-only revision
+history in the incident event stream. Their status is `candidate`, `validated`,
+`invalidated`, or `inconclusive`, and confidence is a number from 0 to 1.
+Assessed hypotheses require a rationale; validated hypotheses require supporting
+evidence, and invalidated hypotheses require contradicting evidence. Evidence
+flags use `kind=evidence-id` so IDs may safely contain colons. A validated or
+invalidated hypothesis must be reopened as `candidate` before changing its
+assessment.
 
 `ask --incident <id>` without an evidence-kind restriction assembles a complete
 investigation context: the lifecycle record, every attached compact observation,
@@ -721,6 +738,7 @@ opslens incident list          List incidents, optionally filtered by status
 opslens incident show          Show an incident, notes, investigations, and observations
 opslens incident update        Update a non-terminal incident's mutable fields
 opslens incident status        Transition an incident through its lifecycle
+opslens incident hypothesis    Record and assess evidence-backed hypotheses
 opslens incident note          Append a typed immutable incident note
 opslens incident close         Resolve and close an active incident
 opslens issue list             List remediation issues recorded from investigations

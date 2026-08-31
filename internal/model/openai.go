@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
 )
 
 type OpenAI struct {
@@ -36,7 +38,14 @@ func NewOpenAI(baseURL, apiKey, embeddingModel, responseModel string) *OpenAI {
 	}
 }
 
-func (o *OpenAI) Models(ctx context.Context) ([]string, error) {
+func (o *OpenAI) Models(ctx context.Context) (models []string, err error) {
+	ctx, span := startModelSpan(
+		ctx,
+		"openai.models",
+		attribute.String("llm.provider", "openai"),
+	)
+	defer func() { finishModelSpan(span, err) }()
+
 	var result struct {
 		Data []struct {
 			ID string `json:"id"`
@@ -45,7 +54,7 @@ func (o *OpenAI) Models(ctx context.Context) ([]string, error) {
 	if err := o.do(ctx, http.MethodGet, "/models", nil, &result); err != nil {
 		return nil, err
 	}
-	models := make([]string, 0, len(result.Data))
+	models = make([]string, 0, len(result.Data))
 	for _, item := range result.Data {
 		models = append(models, item.ID)
 	}
@@ -53,7 +62,16 @@ func (o *OpenAI) Models(ctx context.Context) ([]string, error) {
 	return models, nil
 }
 
-func (o *OpenAI) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+func (o *OpenAI) Embed(ctx context.Context, texts []string) (vectors [][]float32, err error) {
+	ctx, span := startModelSpan(
+		ctx,
+		"openai.embeddings",
+		attribute.String("llm.provider", "openai"),
+		attribute.String("llm.request.model", o.embeddingModel),
+		attribute.Int("llm.request.input_count", len(texts)),
+	)
+	defer func() { finishModelSpan(span, err) }()
+
 	if len(texts) == 0 {
 		return nil, nil
 	}
@@ -78,7 +96,7 @@ func (o *OpenAI) Embed(ctx context.Context, texts []string) ([][]float32, error)
 	if len(result.Data) != len(texts) {
 		return nil, fmt.Errorf("openai returned %d embeddings for %d inputs", len(result.Data), len(texts))
 	}
-	vectors := make([][]float32, len(texts))
+	vectors = make([][]float32, len(texts))
 	for _, item := range result.Data {
 		if item.Index < 0 || item.Index >= len(vectors) {
 			return nil, fmt.Errorf("openai returned invalid embedding index %d", item.Index)
@@ -94,7 +112,15 @@ func (o *OpenAI) Embed(ctx context.Context, texts []string) ([][]float32, error)
 	return vectors, nil
 }
 
-func (o *OpenAI) Generate(ctx context.Context, instructions, prompt string) (string, error) {
+func (o *OpenAI) Generate(ctx context.Context, instructions, prompt string) (output string, err error) {
+	ctx, span := startModelSpan(
+		ctx,
+		"openai.responses",
+		attribute.String("llm.provider", "openai"),
+		attribute.String("llm.request.model", o.responseModel),
+	)
+	defer func() { finishModelSpan(span, err) }()
+
 	body := struct {
 		Model        string `json:"model"`
 		Instructions string `json:"instructions"`

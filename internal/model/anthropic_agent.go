@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
 )
 
 const anthropicAPIVersion = "2023-06-01"
@@ -96,7 +98,22 @@ type anthropicResponse struct {
 func (a *AnthropicAgent) Turn(
 	ctx context.Context,
 	request AgentRequest,
-) (AgentResponse, error) {
+) (result AgentResponse, err error) {
+	ctx, span := startModelSpan(
+		ctx,
+		"anthropic.messages",
+		attribute.String("llm.provider", "anthropic"),
+		attribute.String("llm.request.model", a.model),
+		attribute.Int("llm.request.tool_count", len(request.Tools)),
+		attribute.Int("llm.request.max_output_tokens", request.MaxTokens),
+	)
+	defer func() {
+		if result.Usage != (TokenUsage{}) {
+			setTokenUsage(span, result.Usage)
+		}
+		finishModelSpan(span, err)
+	}()
+
 	if strings.TrimSpace(a.model) == "" {
 		return AgentResponse{}, fmt.Errorf("Anthropic agent model is required")
 	}

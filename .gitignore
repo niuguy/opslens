@@ -6,3 +6,6 @@ node_modules/
 coverage.out
 *.db-shm
 *.db-wal
+# Added by Braintrust Wizard
+.env.braintrust
+.braintrust.json

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"go.opentelemetry.io/otel/attribute"
 )
 
 type OpenAIAgent struct {
@@ -59,7 +61,22 @@ type openAIResponseTool struct {
 func (a *OpenAIAgent) Turn(
 	ctx context.Context,
 	request AgentRequest,
-) (AgentResponse, error) {
+) (response AgentResponse, err error) {
+	ctx, span := startModelSpan(
+		ctx,
+		"openai.agent_turn",
+		attribute.String("llm.provider", "openai"),
+		attribute.String("llm.request.model", a.model),
+		attribute.Int("llm.request.tool_count", len(request.Tools)),
+		attribute.Int("llm.request.max_output_tokens", request.MaxTokens),
+	)
+	defer func() {
+		if response.Usage != (TokenUsage{}) {
+			setTokenUsage(span, response.Usage)
+		}
+		finishModelSpan(span, err)
+	}()
+
 	if strings.TrimSpace(a.model) == "" {
 		return AgentResponse{}, errors.New("OpenAI agent model is required")
 	}
@@ -108,7 +125,7 @@ func (a *OpenAIAgent) Turn(
 		Store:             false,
 		Include:           []string{"reasoning.encrypted_content"},
 	}
-	var response struct {
+	var apiResponse struct {
 		ID     string            `json:"id"`
 		Status string            `json:"status"`
 		Output []json.RawMessage `json:"output"`
@@ -117,10 +134,10 @@ func (a *OpenAIAgent) Turn(
 			OutputTokens int `json:"output_tokens"`
 		} `json:"usage"`
 	}
-	if err := a.client.do(ctx, "POST", "/responses", body, &response); err != nil {
+	if err := a.client.do(ctx, "POST", "/responses", body, &apiResponse); err != nil {
 		return AgentResponse{}, fmt.Errorf("openai agent turn with %q: %w", a.model, err)
 	}
-	return parseOpenAIAgentResponse(response.Status, response.Output, response.Usage.InputTokens, response.Usage.OutputTokens)
+	return parseOpenAIAgentResponse(apiResponse.Status, apiResponse.Output, apiResponse.Usage.InputTokens, apiResponse.Usage.OutputTokens)
 }
 
 func openAIInput(messages []Message, continuationRaw json.RawMessage) ([]any, error) {

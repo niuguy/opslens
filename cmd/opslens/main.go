@@ -15,12 +15,24 @@ var (
 )
 
 func main() {
+	os.Exit(run())
+}
+
+func run() int {
+	shutdownTracing, err := initBraintrustTracing()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 1
+	}
+	defer shutdownTracing()
+
 	if err := cli.Execute(buildVersion()); err != nil {
 		if !cli.ErrorWasPresented(err) {
 			fmt.Fprintln(os.Stderr, "error:", err)
 		}
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func buildVersion() string {
